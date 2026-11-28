@@ -25,11 +25,16 @@ func (u *CompanyUsecase) Create(ctx context.Context, comp domain.Company) (int64
 	if comp.NoReplyThreshold < 0 {
 		return 0, fmt.Errorf("%w: no_reply_threshold cannot be negative", domain.ErrValidation)
 	}
-	if comp.Timezone != "" {
-		if _, err := time.LoadLocation(comp.Timezone); err != nil {
-			return 0, fmt.Errorf("%w: invalid timezone '%s'", domain.ErrValidation, comp.Timezone)
+	tz := strings.TrimSpace(comp.Timezone)
+	if tz != "" {
+		if strings.EqualFold(tz, "Local") {
+			return 0, fmt.Errorf("%w: invalid timezone '%s'", domain.ErrValidation, tz)
+		}
+		if _, err := time.LoadLocation(tz); err != nil {
+			return 0, fmt.Errorf("%w: invalid timezone '%s'", domain.ErrValidation, tz)
 		}
 	}
+	comp.Timezone = tz
 	comp.Name = name
 	return u.companies.Create(ctx, comp)
 }

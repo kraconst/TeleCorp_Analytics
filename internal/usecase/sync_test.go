@@ -211,3 +211,35 @@ func TestSyncWorkerSkipsFailedAccountAndCancelsInFlight(t *testing.T) {
 		t.Fatal("worker did not stop")
 	}
 }
+
+func TestSyncAccountSkipsInitialEmptyAndCutoffDialogsWithoutIncrementingChatsProcessed(t *testing.T) {
+	importCalls := 0
+	store := syncRepositoryStub{
+		status:     activeForSync,
+		checkpoint: func(context.Context, int64, int64, int64) (int64, error) { return 0, nil },
+		importChat: func(context.Context, int64, int64, usecase.TelegramDialog, []domain.Message) (usecase.SyncDialogResult, error) {
+			importCalls++
+			return usecase.SyncDialogResult{ChatID: 99, NewMessages: 0}, nil
+		},
+	}
+	reader := telegramHistoryStub{
+		dialogs: []usecase.TelegramDialog{
+			{TelegramUserID: 101, LastMessageAt: time.Now().AddDate(0, 0, -60)}, // cutoff old dialog
+			{TelegramUserID: 102}, // zero LastMessageAt empty/service dialog
+		},
+		history: func(usecase.TelegramDialog, int64) ([]domain.Message, error) {
+			return nil, nil
+		},
+	}
+	u := usecase.NewSyncUsecase(store, syncClientFunc(func(ctx context.Context, _, _ int64, fn func(context.Context, usecase.TelegramAccountReader) error) error {
+		return fn(ctx, reader)
+	}), usecase.SyncOptions{})
+
+	got, err := u.SyncAccount(t.Context(), 1, 1)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if importCalls != 0 || got.ChatsProcessed != 0 || got.NewMessages != 0 {
+		t.Fatalf("expected skipped dialogs not to be imported or counted, got imports=%d result=%+v", importCalls, got)
+	}
+}

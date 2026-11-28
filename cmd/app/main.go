@@ -94,7 +94,10 @@ func run(ctx context.Context, args []string) error {
 	log.Println("Connected to PostgreSQL successfully")
 
 	// Run pending migrations automatically with advisory lock before CLI import or HTTP server startup.
-	if err := postgres.RunMigrations(db, "migrations"); err != nil {
+	migCtx, migCancel := context.WithTimeout(ctx, 2*time.Minute)
+	err = postgres.RunMigrations(migCtx, db, "migrations")
+	migCancel()
+	if err != nil {
 		return fmt.Errorf("database migrations failed: %w", err)
 	}
 	log.Println("Database migrations applied successfully")

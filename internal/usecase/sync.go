@@ -89,12 +89,15 @@ func (u *SyncUsecase) SyncAccount(ctx context.Context, companyID, accountID int6
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			imported, err := u.syncDialog(ctx, ref, reader, dialog)
+			imported, skipped, err := u.syncDialog(ctx, ref, reader, dialog)
 			if err != nil {
 				if ctx.Err() != nil || errors.Is(err, ErrTelegramSessionInvalid) || errors.Is(err, domain.ErrConflict) {
 					return err
 				}
 				dialogErrs = append(dialogErrs, fmt.Errorf("dialog %d: %w", dialog.TelegramUserID, err))
+				continue
+			}
+			if skipped {
 				continue
 			}
 			result.ChatsProcessed++
@@ -112,17 +115,17 @@ func (u *SyncUsecase) SyncAccount(ctx context.Context, companyID, accountID int6
 	return result, err
 }
 
-func (u *SyncUsecase) syncDialog(ctx context.Context, ref SyncAccountRef, reader TelegramAccountReader, dialog TelegramDialog) (SyncDialogResult, error) {
+func (u *SyncUsecase) syncDialog(ctx context.Context, ref SyncAccountRef, reader TelegramAccountReader, dialog TelegramDialog) (SyncDialogResult, bool, error) {
 	if dialog.TelegramUserID <= 0 || dialog.UnreadCount < 0 {
-		return SyncDialogResult{}, fmt.Errorf("invalid dialog metadata from Telegram")
+		return SyncDialogResult{}, false, fmt.Errorf("invalid dialog metadata from Telegram")
 	}
 	checkpoint, err := u.repo.DialogCheckpoint(ctx, ref.CompanyID, ref.AccountID, dialog.TelegramUserID)
 	if err != nil {
-		return SyncDialogResult{}, fmt.Errorf("read message checkpoint: %w", err)
+		return SyncDialogResult{}, false, fmt.Errorf("read message checkpoint: %w", err)
 	}
 	history, err := reader.ListHistory(ctx, dialog, checkpoint)
 	if err != nil {
-		return SyncDialogResult{}, fmt.Errorf("read history for sync: %w", err)
+		return SyncDialogResult{}, false, fmt.Errorf("read history for sync: %w", err)
 	}
 	newMessages := make([]domain.Message, 0, len(history))
 	for _, message := range history {
@@ -130,18 +133,18 @@ func (u *SyncUsecase) syncDialog(ctx context.Context, ref SyncAccountRef, reader
 			continue
 		}
 		if message.SentAt.IsZero() || (message.Direction != domain.MessageDirectionIn && message.Direction != domain.MessageDirectionOut) {
-			return SyncDialogResult{}, fmt.Errorf("invalid message metadata from Telegram")
+			return SyncDialogResult{}, false, fmt.Errorf("invalid message metadata from Telegram")
 		}
 		newMessages = append(newMessages, message)
 	}
-	if checkpoint == 0 && len(newMessages) == 0 && !dialog.LastMessageAt.IsZero() {
-		return SyncDialogResult{}, nil
+	if checkpoint == 0 && len(newMessages) == 0 {
+		return SyncDialogResult{}, true, nil
 	}
 	imported, err := u.repo.ImportDialog(ctx, ref.CompanyID, ref.AccountID, dialog, newMessages)
 	if err != nil {
-		return SyncDialogResult{}, fmt.Errorf("import Telegram dialog: %w", err)
+		return SyncDialogResult{}, false, fmt.Errorf("import Telegram dialog: %w", err)
 	}
-	return imported, nil
+	return imported, false, nil
 }
 
 func (u *SyncUsecase) claim(ref SyncAccountRef) bool {

@@ -292,11 +292,13 @@ func handleUsecaseError(c *gin.Context, err error, notFoundMsg string) {
 		return
 	}
 	if errors.Is(err, domain.ErrConflict) {
-		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		_ = c.Error(err)
+		c.JSON(http.StatusConflict, gin.H{"error": "resource conflict"})
 		return
 	}
 	if errors.Is(err, domain.ErrNotFound) {
-		msg := err.Error()
+		_ = c.Error(err)
+		msg := "resource not found"
 		if notFoundMsg != "" {
 			msg = notFoundMsg
 		}

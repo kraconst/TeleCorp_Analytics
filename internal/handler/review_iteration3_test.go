@@ -102,6 +102,9 @@ func TestMedium2_CreateUser_ConflictReturns409(t *testing.T) {
 	if w.Code != http.StatusConflict {
 		t.Fatalf("expected 409 Conflict, got %d, body: %s", w.Code, w.Body.String())
 	}
+	if bodyStr := w.Body.String(); bodyStr != `{"error":"resource conflict"}` {
+		t.Fatalf("expected sanitized 409 body without internal/PG details, got %s", bodyStr)
+	}
 }
 
 // TestMinor2_ConcurrentMockAccess tests that concurrent reads and writes to mock data do not race

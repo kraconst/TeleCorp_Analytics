@@ -37,8 +37,13 @@ func New(dsn string) (*sqlx.DB, error) {
 }
 
 // RunMigrations applies all *.up.sql files from migrationsDir in alphabetical order.
-func RunMigrations(db *sqlx.DB, migrationsDir string) error {
-	ctx := context.Background()
+func RunMigrations(ctx context.Context, db *sqlx.DB, migrationsDir string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	// Получаем выделенное TCP-соединение из пула, так как advisory_lock привязан к конкретной сессии
 	conn, err := db.Connx(ctx)
@@ -52,7 +57,9 @@ func RunMigrations(db *sqlx.DB, migrationsDir string) error {
 		return fmt.Errorf("acquire migration advisory lock: %w", err)
 	}
 	defer func() {
-		_, _ = conn.ExecContext(ctx, fmt.Sprintf("SELECT pg_advisory_unlock(%d)", migrationLockID))
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = conn.ExecContext(unlockCtx, fmt.Sprintf("SELECT pg_advisory_unlock(%d)", migrationLockID))
 	}()
 
 	entries, err := os.ReadDir(migrationsDir)
