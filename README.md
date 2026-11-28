@@ -70,7 +70,8 @@ docker compose up -d postgres
 
 | Метод | Путь             | Ответ                                         |
 |-------|------------------|-----------------------------------------------|
-| GET   | `/health`        | `200` — сервис жив                            |
+| GET   | `/health`        | `200` — сервис и база доступны, `503` — база недоступна |
+| GET   | `/metrics`       | `200` — метрики в текстовом формате Prometheus    |
 | GET   | `/accounts`      | `200` — список аккаунтов                      |
 | GET   | `/accounts/:id`  | `200` — аккаунт, `404` — нет такого, `400` — id не число |
 | POST  | `/accounts`      | `201` — аккаунт создан, `400` — не хватает полей |
@@ -88,6 +89,23 @@ curl -X POST http://localhost:8080/accounts \
 ```powershell
 Invoke-RestMethod -Method Post -Uri http://localhost:8080/accounts -ContentType "application/json" -Body '{"phone":"+79990000000","username":"@new","employee_name":"Ира"}'
 ```
+
+## Наблюдаемость
+
+- `GET /health` проверяет подключение к PostgreSQL (до 2 секунд) и отвечает `200 {"status":"ok","db":"ok"}`. Если база недоступна — `503 {"status":"degraded","db":"unavailable"}`; текст ошибки пишется только в лог. Адрес рассчитан на `HEALTHCHECK` образа и проверку Caddy (задача 3B).
+- Логи пишутся в stdout одной JSON-строкой на запись (`log/slog`). У каждого запроса есть `request_id`: он приходит в заголовке `X-Request-ID` (1–64 символа `[A-Za-z0-9._-]`) или генерируется сервером и возвращается в ответе. В access-log попадают `method`, `route`, `path`, `status`, `duration_ms`, `request_id`, `client_ip` и причина ошибки, если обработчик её прикрепил (ответы `404`, `409`, `500`, `502`, `503` и неуспешный `/health`). Query string, тела запросов и заголовки не логируются. Успешные запросы к `/health` и `/metrics` не логируются (уровень `DEBUG`).
+- `GET /metrics` отдаёт текстовый формат Prometheus:
+
+| Метрика | Смысл |
+|---------|-------|
+| `telecorp_http_requests_total{method,route,status}` | число HTTP-запросов; `route` — шаблон маршрута (для ненайденных — `unknown`), `method` — стандартный метод (для остальных — `other`) |
+| `telecorp_http_request_duration_seconds_sum`, `_count{method,route}` | сумма и число замеров длительности |
+| `telecorp_http_errors_total{status_class}` | ответы `4xx` и `5xx` |
+| `telecorp_ai_summary_queue_depth` | задачи генерации саммари, ожидающие обработки |
+| `telecorp_telegram_sync_runs_total{result}` | запуски плановой синхронизации Telegram по аккаунту |
+| `telecorp_telegram_sync_last_success_timestamp_seconds{company_id,account_id}` | время последнего успешного запуска; отставание — `time() − значение` |
+
+Заголовок `X-Forwarded-For` не доверяется: `client_ip` — это адрес соединения. За обратным прокси (Caddy) там будет адрес прокси.
 
 ## Уведомления
 

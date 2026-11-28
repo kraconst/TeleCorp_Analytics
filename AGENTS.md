@@ -34,7 +34,7 @@ go build ./...
 
 Для read-only Tester: `gofmt -l <изменённые Go-файлы>` вместо записывающего форматирования. `gofmt -w .` из старых README/CONTRIBUTING не рекурсивен; используйте `go fmt ./...` или явный список файлов.
 
-PostgreSQL: `docker compose up -d postgres`; API: `go run ./cmd/app` (`:8080`). Процесс не загружает `.env` автоматически. При неудачном DB ping сервер может стартовать с mock-данными, поэтому `/health` не доказывает работу PostgreSQL. Compose монтирует только начальную миграцию при инициализации volume; новые миграции в существующий volume автоматически не применяются.
+PostgreSQL: `docker compose up -d postgres`; API: `go run ./cmd/app` (`:8080`). Процесс не загружает `.env` автоматически. Без PostgreSQL сервер не стартует; миграции применяются при старте приложения. `GET /health` проверяет подключение к БД (до 2 секунд) и отвечает `503`, когда база недоступна; `GET /metrics` отдаёт метрики Prometheus. Логи — JSON в stdout, у каждого запроса есть `X-Request-ID` (RFC 06).
 
 ## Единый pipeline
 
