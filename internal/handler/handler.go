@@ -3,6 +3,7 @@ package handler
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"sort"
@@ -30,6 +31,9 @@ type Handler struct {
 	userUsecase              *usecase.UserUsecase
 	accountSync              AccountSyncService
 	demoAlerts               *demoAlertStore
+	health                   HealthChecker // nil — проверка БД для /health не подключена
+	logger                   *slog.Logger  // nil — slog.Default() на момент запроса
+	metrics                  *Metrics
 }
 
 func New(
@@ -56,6 +60,7 @@ func New(
 		summaryUsecase:           summaryUsecase,
 		userUsecase:              userUsecase,
 		demoAlerts:               newDemoAlertStore(),
+		metrics:                  NewMetrics(),
 	}
 }
 
@@ -204,7 +209,14 @@ type updateChatStatusRequest struct {
 const maxRequestBodyBytes int64 = 1 << 20 // 1 MiB
 
 func (h *Handler) InitRoutes() *gin.Engine {
-	r := gin.Default()
+	// gin.New вместо gin.Default(): штатный логгер gin пишет текстом и добавляет query string
+	// к пути, а его Recovery отвечает пустым 500. Логирование и восстановление — observability.go.
+	r := gin.New()
+	if err := r.SetTrustedProxies(nil); err != nil {
+		// Пустой список не может не разобраться; паника допустима только при построении роутера.
+		panic(fmt.Sprintf("handler: disable trusted proxies: %v", err))
+	}
+	r.Use(h.RequestID(), h.ObserveRequest(), h.RecoverPanics())
 	r.Use(func(c *gin.Context) {
 		if c.Request.Body != nil {
 			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxRequestBodyBytes)
@@ -212,6 +224,7 @@ func (h *Handler) InitRoutes() *gin.Engine {
 		c.Next()
 	})
 	r.GET("/health", h.Health)
+	r.GET("/metrics", h.ServeMetrics)
 
 	// Accounts
 	r.GET("/accounts", h.List)
@@ -267,7 +280,18 @@ func (h *Handler) InitRoutes() *gin.Engine {
 }
 
 func (h *Handler) Health(c *gin.Context) {
-	c.JSON(200, gin.H{"status": "ok"})
+	if h.health == nil {
+		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+		return
+	}
+	if err := h.health(c.Request.Context()); err != nil {
+		// Причина попадает в access-log (поле error), как в handleUsecaseError;
+		// в ответе — фиксированное тело без DSN и внутренних деталей.
+		_ = c.Error(err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"status": "degraded", "db": "unavailable"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "ok", "db": "ok"})
 }
 
 func parseCompanyID(c *gin.Context) (int64, error) {
