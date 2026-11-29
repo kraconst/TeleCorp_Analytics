@@ -1,0 +1,18 @@
+# Локальный запуск: слушаем :80 без автоматического TLS (ACME).
+# Для VPS с автоматическим HTTPS замените ":80" на ваш домен, например:
+# app.example.com {
+:80 {
+	# handle_path срезает префикс /api перед проксированием в Go API:
+	#   GET  /api/health     -> http://app:8080/health
+	#   POST /api/auth/login -> http://app:8080/auth/login
+	handle_path /api/* {
+		reverse_proxy app:8080
+	}
+
+	# Статика собранного SPA-фронтенда (frontend/dist -> /srv/frontend).
+	handle {
+		root * /srv/frontend
+		try_files {path} /index.html
+		file_server
+	}
+}

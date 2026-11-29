@@ -282,6 +282,19 @@ func parseCompanyID(c *gin.Context) (int64, error) {
 	return id, nil
 }
 
+func bindJSON(c *gin.Context, dst any) bool {
+	if err := c.ShouldBindJSON(dst); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "request body too large"})
+			return false
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return false
+	}
+	return true
+}
+
 func handleUsecaseError(c *gin.Context, err error, notFoundMsg string) {
 	if errors.Is(err, domain.ErrValidation) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -390,8 +403,7 @@ func (h *Handler) GetByID(c *gin.Context) {
 
 func (h *Handler) Create(c *gin.Context) {
 	var req createAccountRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 
@@ -452,8 +464,7 @@ func (h *Handler) AssignEmployee(c *gin.Context) {
 	}
 
 	var req assignAccountEmployeeRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 	if req.EmployeeID <= 0 {
@@ -558,8 +569,7 @@ func (h *Handler) GetEmployeeByID(c *gin.Context) {
 
 func (h *Handler) CreateEmployee(c *gin.Context) {
 	var req createEmployeeRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 
@@ -613,8 +623,7 @@ func (h *Handler) UpdateEmployee(c *gin.Context) {
 	}
 
 	var req updateEmployeeRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 
@@ -967,8 +976,7 @@ func (h *Handler) UpdateChatStatus(c *gin.Context) {
 	}
 
 	var req updateChatStatusRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 
@@ -1237,8 +1245,7 @@ func (h *Handler) GetAccountRatings(c *gin.Context) {
 
 func (h *Handler) CreateCompany(c *gin.Context) {
 	var req createCompanyRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 
@@ -1324,8 +1331,7 @@ func (h *Handler) UpsertChatSummary(c *gin.Context) {
 	}
 
 	var req upsertChatSummaryRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 
@@ -1455,8 +1461,7 @@ func (h *Handler) GetUserByID(c *gin.Context) {
 
 func (h *Handler) CreateUser(c *gin.Context) {
 	var req createUserRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 

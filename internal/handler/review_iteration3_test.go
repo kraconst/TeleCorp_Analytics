@@ -197,3 +197,25 @@ func TestDeactivateEmployee_MockNotFound(t *testing.T) {
 		t.Fatalf("expected 404 Not Found for non-existent employee, got %d, body: %s", w.Code, w.Body.String())
 	}
 }
+
+func TestRequestBodyTooLargeReturns413(t *testing.T) {
+	h := handler.New(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	r := h.InitRoutes()
+
+	oversized := bytes.NewBuffer(nil)
+	oversized.WriteString(`{"name":"`)
+	oversized.Write(bytes.Repeat([]byte("a"), (1<<20)+64))
+	oversized.WriteString(`"}`)
+
+	req, _ := http.NewRequest(http.MethodPost, "/employees", oversized)
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 Payload Too Large, got %d, body: %s", w.Code, w.Body.String())
+	}
+	if w.Body.String() != `{"error":"request body too large"}` {
+		t.Fatalf("unexpected 413 body: %s", w.Body.String())
+	}
+}
