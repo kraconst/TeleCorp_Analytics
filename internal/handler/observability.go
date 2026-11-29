@@ -304,7 +304,9 @@ func (m *Metrics) ObserveRequest(method, route string, status int, duration time
 	}
 	durationStat := stats.(*durationStats)
 	durationStat.count.Add(1)
-	durationStat.nanos.Add(uint64(duration))
+	if duration > 0 {
+		durationStat.nanos.Add(uint64(duration))
+	}
 	switch {
 	case status >= http.StatusInternalServerError:
 		counterFor(&m.httpErrors, "5xx").Add(1)

@@ -4,7 +4,7 @@
 :80 {
 	# Не публикуем внутренние Prometheus-метрики наружу через reverse proxy
 	# (внутри сети Docker Compose они доступны напрямую на http://app:8080/metrics).
-	handle /api/metrics {
+	handle /api/metrics* {
 		respond 404
 	}
 
