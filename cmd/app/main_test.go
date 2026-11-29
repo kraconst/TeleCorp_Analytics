@@ -1,11 +1,22 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
+	"log/slog"
+	"reflect"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/kraconst/GO_server/internal/handler"
+	"github.com/kraconst/GO_server/internal/usecase"
 )
 
 type stubNoReplyChecker struct {
@@ -59,5 +70,220 @@ func TestRunNoReplyAlertWorker_PeriodicAndGracefulShutdown(t *testing.T) {
 
 	if checker.calls.Load() < 2 {
 		t.Fatalf("expected at least 2 checks, got %d", checker.calls.Load())
+	}
+}
+
+// --- GET /health: проверка БД (RFC 06) ---
+
+// stubPinger подменяет *sqlx.DB в проверке здоровья.
+type stubPinger struct {
+	err   error
+	block bool // ждать отмены контекста, как подключение к неотвечающей базе
+}
+
+func (s stubPinger) PingContext(ctx context.Context) error {
+	if s.block {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return s.err
+}
+
+func TestHealthChecker(t *testing.T) {
+	t.Run("ok", func(t *testing.T) {
+		if err := healthChecker(stubPinger{}, time.Second)(context.Background()); err != nil {
+			t.Fatalf("expected nil, got %v", err)
+		}
+	})
+
+	t.Run("returns ping error", func(t *testing.T) {
+		want := errors.New("ping postgres: connection refused")
+		if err := healthChecker(stubPinger{err: want}, time.Second)(context.Background()); !errors.Is(err, want) {
+			t.Fatalf("expected the ping error, got %v", err)
+		}
+	})
+
+	t.Run("timeout", func(t *testing.T) {
+		start := time.Now()
+		err := healthChecker(stubPinger{block: true}, 20*time.Millisecond)(context.Background())
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+		}
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("ping was not limited by the timeout: %s", elapsed)
+		}
+	})
+
+	t.Run("request cancel", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- healthChecker(stubPinger{block: true}, time.Minute)(ctx) }()
+
+		cancel()
+
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected context.Canceled, got %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("ping ignored request cancellation")
+		}
+	})
+}
+
+// --- остановка фоновых воркеров (RFC 06) ---
+
+func TestWaitWorkers(t *testing.T) {
+	t.Run("finished", func(t *testing.T) {
+		var workers sync.WaitGroup
+		workers.Go(func() {})
+
+		if err := waitWorkers(&workers, time.Second); err != nil {
+			t.Fatalf("expected nil, got %v", err)
+		}
+	})
+
+	t.Run("stuck", func(t *testing.T) {
+		release := make(chan struct{})
+		var workers sync.WaitGroup
+		workers.Go(func() { <-release })
+		start := time.Now()
+
+		err := waitWorkers(&workers, 20*time.Millisecond)
+
+		close(release)
+		if !errors.Is(err, errWorkersStuck) {
+			t.Fatalf("expected errWorkersStuck, got %v", err)
+		}
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("wait was not limited by the timeout: %s", elapsed)
+		}
+	})
+}
+
+// Итог остановки: ошибка ожидания воркеров не теряется и делает результат ненулевым.
+func TestFinishShutdown(t *testing.T) {
+	stuckWorkers := func(t *testing.T) *sync.WaitGroup {
+		release := make(chan struct{})
+		var workers sync.WaitGroup
+		workers.Go(func() { <-release })
+		t.Cleanup(func() { close(release) })
+		return &workers
+	}
+
+	t.Run("clean stop returns nil", func(t *testing.T) {
+		captureSlog(t)
+		var workers sync.WaitGroup
+		workers.Go(func() {})
+
+		if err := finishShutdown(func() {}, &workers, time.Second, nil, nil); err != nil {
+			t.Fatalf("expected nil, got %v", err)
+		}
+	})
+
+	t.Run("stuck workers make the result an error", func(t *testing.T) {
+		err := finishShutdown(func() {}, stuckWorkers(t), 20*time.Millisecond, nil, nil)
+
+		if !errors.Is(err, errWorkersStuck) {
+			t.Fatalf("expected errWorkersStuck, got %v", err)
+		}
+	})
+
+	t.Run("server and shutdown errors are kept", func(t *testing.T) {
+		serveErr := errors.New("serve failed")
+		shutdownErr := errors.New("shutdown failed")
+
+		err := finishShutdown(func() {}, stuckWorkers(t), 20*time.Millisecond, serveErr, shutdownErr)
+
+		for _, want := range []error{serveErr, shutdownErr, errWorkersStuck} {
+			if !errors.Is(err, want) {
+				t.Fatalf("result must contain %v, got %v", want, err)
+			}
+		}
+	})
+
+	t.Run("cancels the application context", func(t *testing.T) {
+		captureSlog(t)
+		canceled := false
+
+		if err := finishShutdown(func() { canceled = true }, &sync.WaitGroup{}, time.Second, nil, nil); err != nil {
+			t.Fatalf("expected nil, got %v", err)
+		}
+
+		if !canceled {
+			t.Fatal("application context was not canceled")
+		}
+	})
+}
+
+// --- логирование и метрики синхронизации ---
+
+// captureSlog подменяет логгер по умолчанию на JSON в буфер и восстанавливает его после теста.
+func captureSlog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(newJSONLogger(&logs))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return &logs
+}
+
+func decodeJSONLines(t *testing.T, logs *bytes.Buffer) []map[string]any {
+	t.Helper()
+	var records []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("log line is not a JSON object: %v\n%s", err, line)
+		}
+		records = append(records, record)
+	}
+	return records
+}
+
+// После установки логгера main оставшиеся вызовы log.* выходят JSON-строками, а не текстом.
+func TestStandardLogGoesThroughSlogDefault(t *testing.T) {
+	logs := captureSlog(t)
+
+	log.Println("legacy log line")
+
+	records := decodeJSONLines(t, logs)
+	if len(records) != 1 || records[0]["msg"] != "legacy log line" || records[0]["level"] != "INFO" {
+		t.Fatalf("expected one INFO JSON record for log.Println, got %v", records)
+	}
+}
+
+func TestReportTelegramSync(t *testing.T) {
+	logs := captureSlog(t)
+	metrics := handler.NewMetrics()
+
+	reportTelegramSync(metrics, usecase.SyncAccountRef{CompanyID: 1, AccountID: 2},
+		usecase.SyncResult{ChatsProcessed: 3, NewMessages: 5, NotificationsDropped: 1}, nil)
+	reportTelegramSync(metrics, usecase.SyncAccountRef{CompanyID: 1, AccountID: 3},
+		usecase.SyncResult{}, errors.New("flood wait"))
+	// Нулевой аккаунт: список аккаунтов не получен.
+	reportTelegramSync(metrics, usecase.SyncAccountRef{}, usecase.SyncResult{}, errors.New("list accounts"))
+
+	out := string(metrics.Render(0))
+	for _, line := range []string{
+		`telecorp_telegram_sync_runs_total{result="ok"} 1`,
+		`telecorp_telegram_sync_runs_total{result="error"} 2`,
+	} {
+		if !strings.Contains(out, line+"\n") {
+			t.Fatalf("metrics are missing line %q:\n%s", line, out)
+		}
+	}
+	if strings.Contains(out, `account_id="3"`) || strings.Contains(out, `account_id="0"`) {
+		t.Fatalf("failed runs must not update the last success timestamp:\n%s", out)
+	}
+
+	var messages []string
+	for _, record := range decodeJSONLines(t, logs) {
+		messages = append(messages, fmt.Sprint(record["msg"]))
+	}
+	want := []string{"Telegram sync dropped chat notifications", "Telegram sync failed", "Telegram sync could not list accounts"}
+	if !reflect.DeepEqual(messages, want) {
+		t.Fatalf("log messages\n got: %v\nwant: %v", messages, want)
 	}
 }

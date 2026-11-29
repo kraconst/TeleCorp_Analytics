@@ -24,6 +24,9 @@ func New(dsn string) (*sqlx.DB, error) {
 	db.SetMaxOpenConns(25)
 	db.SetMaxIdleConns(10)
 	db.SetConnMaxLifetime(15 * time.Minute)
+	// Соединения, простоявшие дольше 5 минут, закрываются: запрос после паузы
+	// не получит устаревшее соединение, разорванное базой или сетью.
+	db.SetConnMaxIdleTime(5 * time.Minute)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

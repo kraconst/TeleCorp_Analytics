@@ -2,6 +2,12 @@
 # Для VPS с автоматическим HTTPS замените ":80" на ваш домен, например:
 # app.example.com {
 :80 {
+	# Не публикуем внутренние Prometheus-метрики наружу через reverse proxy
+	# (внутри сети Docker Compose они доступны напрямую на http://app:8080/metrics).
+	handle /api/metrics {
+		respond 404
+	}
+
 	# handle_path срезает префикс /api перед проксированием в Go API:
 	#   GET  /api/health     -> http://app:8080/health
 	#   POST /api/auth/login -> http://app:8080/auth/login

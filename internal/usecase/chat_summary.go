@@ -391,6 +391,15 @@ func (u *ChatSummaryUsecase) Enqueue(_ context.Context, companyID, chatID int64)
 	}
 }
 
+// QueueLen возвращает число задач, ожидающих обработки в очереди саммари.
+// 0, если очередь не создана или AI отключён.
+func (u *ChatSummaryUsecase) QueueLen() int {
+	if u == nil || u.queue == nil {
+		return 0
+	}
+	return len(u.queue)
+}
+
 // Run — единственный фоновый воркер очереди. Блокирует до ctx.Done(); оставшиеся задачи отбрасываются.
 func (u *ChatSummaryUsecase) Run(ctx context.Context) {
 	for {

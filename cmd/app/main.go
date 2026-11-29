@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -15,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/kraconst/GO_server/internal/ai"
 	"github.com/kraconst/GO_server/internal/config"
 	"github.com/kraconst/GO_server/internal/handler"
@@ -29,6 +32,8 @@ const (
 	workerStopTimeout = 5 * time.Second
 	// requestReserve — запас сверх AI_TIMEOUT для синхронного generate (RFC 02, Q4).
 	requestReserve = 5 * time.Second
+	// healthCheckTimeout — предел проверки подключения к БД в GET /health (RFC 06).
+	healthCheckTimeout = 2 * time.Second
 )
 
 type noReplyAlertChecker interface {
@@ -55,7 +60,7 @@ func runNoReplyAlertWorker(ctx context.Context, checker noReplyAlertChecker, int
 			created, err := checker.CheckNoReplyAlerts(checkCtx)
 			cancel()
 			if err != nil && !errors.Is(err, context.Canceled) {
-				log.Printf("No-reply alert check error: %v", err)
+				slog.Warn("No-reply alert check error", "error", err)
 			} else if created > 0 {
 				log.Printf("Created %d no-reply alert(s)", created)
 			}
@@ -64,19 +69,31 @@ func runNoReplyAlertWorker(ctx context.Context, checker noReplyAlertChecker, int
 }
 
 func main() {
+	// JSON в stdout: новые записи пишутся через slog, а оставшиеся log.* идут через тот же обработчик.
+	slog.SetDefault(newJSONLogger(os.Stdout))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil {
-		log.Print(err)
+		// slog, а не log: через мост log → slog ошибка получила бы уровень INFO.
+		slog.Error("Server failed", "error", err)
 		os.Exit(1)
 	}
 }
 
+// newJSONLogger — логгер сервиса: по одной JSON-строке на запись.
+func newJSONLogger(w io.Writer) *slog.Logger {
+	return slog.New(slog.NewJSONHandler(w, nil))
+}
+
 func run(ctx context.Context, args []string) error {
-	cfg := config.Must()
+	// Ошибка конфигурации возвращается, а не завершает процесс внутри config:
+	// main запишет её с уровнем ERROR (log.Fatalf вышел бы через мост log → slog как INFO).
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("invalid configuration: %w", err)
+	}
 	var enrollment telegramImportArgs
 	if len(args) > 0 {
-		var err error
 		enrollment, err = parseTelegramImportArgs(args)
 		if err != nil {
 			return err
@@ -148,6 +165,7 @@ func run(ctx context.Context, args []string) error {
 		summaryUsecase,
 		userUsecase,
 	)
+	h.SetHealthChecker(healthChecker(db, healthCheckTimeout))
 	// appCtx отделён от сигнального ctx, чтобы srv.Shutdown успел завершить in-flight HTTP-запросы
 	// в пределах requestBudget, и только потом cancelApp() останавливал фоновые воркеры.
 	appCtx, cancelApp := context.WithCancel(context.Background())
@@ -155,7 +173,7 @@ func run(ctx context.Context, args []string) error {
 	var workers sync.WaitGroup
 	client, err := telegram.NewSyncClient(cfg.Telegram, accountRepo)
 	if err != nil {
-		log.Printf("Telegram sync disabled: %v", err)
+		slog.Warn("Telegram sync disabled", "error", err)
 	} else {
 		syncer := usecase.NewSyncUsecase(postgres.NewTelegramSyncStorage(db), client, usecase.SyncOptions{
 			OnChatUpdated: summaryUsecase.Enqueue,
@@ -164,7 +182,9 @@ func run(ctx context.Context, args []string) error {
 		workers.Go(func() { syncer.RunNotifications(appCtx) })
 		if cfg.Telegram.SyncEnabled {
 			workers.Go(func() {
-				syncer.RunWorker(appCtx, cfg.Telegram.SyncInterval, reportTelegramSync)
+				syncer.RunWorker(appCtx, cfg.Telegram.SyncInterval, func(account usecase.SyncAccountRef, result usecase.SyncResult, err error) {
+					reportTelegramSync(h.Metrics(), account, result, err)
+				})
 			})
 		} else {
 			log.Print("Telegram scheduled sync disabled; manual sync is available")
@@ -175,6 +195,8 @@ func run(ctx context.Context, args []string) error {
 	// успевает завершиться (AI_TIMEOUT ≤ 5m гарантирует config, переполнения нет).
 	requestBudget := cfg.AI.Timeout + requestReserve
 
+	// В release-режиме gin не печатает таблицу маршрутов текстом, и stdout остаётся чистым JSON.
+	gin.SetMode(gin.ReleaseMode)
 	srv := &http.Server{
 		Addr:         cfg.Addr,
 		Handler:      h.InitRoutes(),
@@ -215,33 +237,76 @@ func run(ctx context.Context, args []string) error {
 	if shutdownErr != nil {
 		shutdownErr = errors.Join(shutdownErr, srv.Close())
 	}
+	return finishShutdown(cancelApp, &workers, workerStopTimeout, serveErr, shutdownErr)
+}
+
+// finishShutdown останавливает фоновые воркеры и собирает итог остановки сервера.
+// Ошибка ожидания входит в итог и делает код выхода ненулевым: процесс не завершится
+// «успешно» с зависшими воркерами.
+func finishShutdown(cancelApp context.CancelFunc, workers *sync.WaitGroup, timeout time.Duration, serveErr, shutdownErr error) error {
 	cancelApp()
-	workersDone := make(chan struct{})
-	go func() {
-		workers.Wait()
-		close(workersDone)
-	}()
-	select {
-	case <-workersDone:
-		log.Println("Background workers stopped")
-	case <-time.After(workerStopTimeout):
-		log.Printf("Background workers did not stop within %s", workerStopTimeout)
+	if err := waitWorkers(workers, timeout); err != nil {
+		return errors.Join(serveErr, shutdownErr, err)
 	}
+	slog.Info("Background workers stopped")
 	return errors.Join(serveErr, shutdownErr)
 }
 
-func reportTelegramSync(account usecase.SyncAccountRef, result usecase.SyncResult, err error) {
-	if err != nil {
-		if account.AccountID == 0 {
-			log.Printf("Telegram sync could not list accounts: %v", err)
-			return
-		}
-		log.Printf("Telegram sync failed for company %d account %d after %d chats and %d messages: %v",
-			account.CompanyID, account.AccountID, result.ChatsProcessed, result.NewMessages, err)
+// errWorkersStuck возвращается, когда фоновые воркеры не остановились за отведённое время.
+var errWorkersStuck = errors.New("background workers did not stop in time")
+
+// waitWorkers ждёт завершения фоновых воркеров не дольше timeout.
+func waitWorkers(workers *sync.WaitGroup, timeout time.Duration) error {
+	done := make(chan struct{})
+	go func() {
+		workers.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return nil
+	case <-timer.C:
+		return fmt.Errorf("%w: waited %s", errWorkersStuck, timeout)
+	}
+}
+
+// reportTelegramSync учитывает запуск плановой синхронизации в метриках и пишет его результат в лог.
+func reportTelegramSync(metrics *handler.Metrics, account usecase.SyncAccountRef, result usecase.SyncResult, err error) {
+	metrics.ObserveSyncRun(account.CompanyID, account.AccountID, err)
+	switch {
+	case err != nil && account.AccountID == 0:
+		slog.Warn("Telegram sync could not list accounts", "error", err)
+	case err != nil:
+		slog.Warn("Telegram sync failed",
+			"company_id", account.CompanyID,
+			"account_id", account.AccountID,
+			"chats_processed", result.ChatsProcessed,
+			"new_messages", result.NewMessages,
+			"error", err,
+		)
 	}
 	if result.NotificationsDropped > 0 {
-		log.Printf("Telegram sync dropped %d chat notifications for company %d account %d",
-			result.NotificationsDropped, account.CompanyID, account.AccountID)
+		slog.Warn("Telegram sync dropped chat notifications",
+			"company_id", account.CompanyID,
+			"account_id", account.AccountID,
+			"notifications_dropped", result.NotificationsDropped,
+		)
+	}
+}
+
+// pinger — минимальный контракт *sqlx.DB, нужный для проверки здоровья.
+type pinger interface {
+	PingContext(ctx context.Context) error
+}
+
+// healthChecker возвращает проверку БД для GET /health с ограничением по времени.
+func healthChecker(p pinger, timeout time.Duration) handler.HealthChecker {
+	return func(ctx context.Context) error {
+		checkCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		return p.PingContext(checkCtx)
 	}
 }
 
