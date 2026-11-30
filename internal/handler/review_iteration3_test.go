@@ -91,7 +91,7 @@ func TestMedium2_CreateUser_ConflictReturns409(t *testing.T) {
 	body := []byte(`{
 		"company_id": 1,
 		"email": "existing@example.com",
-		"password_hash": "hashed123",
+		"password": "test-password",
 		"role": "manager"
 	}`)
 	req, _ := http.NewRequest(http.MethodPost, "/users", bytes.NewBuffer(body))

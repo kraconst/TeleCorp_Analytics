@@ -152,6 +152,14 @@ func run(ctx context.Context, args []string) error {
 		usecase.AIAnalysisHandler(alertUsecase.ApplyAIAnalysis), cfg.AI.MaxMessages,
 	)
 	userUsecase := usecase.NewUserUsecase(userRepo, employeeRepo)
+	var authUsecase *usecase.AuthUsecase
+	if cfg.Auth.JWTSecret != "" {
+		authTokens, err := usecase.NewJWT(cfg.Auth.JWTSecret, cfg.Auth.JWTTTL)
+		if err != nil {
+			return err
+		}
+		authUsecase = usecase.NewAuthUsecase(userRepo, companyRepo, authTokens)
+	}
 
 	h := handler.New(
 		accountUsecase,
@@ -165,6 +173,7 @@ func run(ctx context.Context, args []string) error {
 		summaryUsecase,
 		userUsecase,
 	)
+	h.SetAuth(authUsecase, cfg.Auth.Required, cfg.Auth.CORSAllowedOrigins)
 	h.SetHealthChecker(healthChecker(db, healthCheckTimeout))
 	// appCtx отделён от сигнального ctx, чтобы srv.Shutdown успел завершить in-flight HTTP-запросы
 	// в пределах requestBudget, и только потом cancelApp() останавливал фоновые воркеры.

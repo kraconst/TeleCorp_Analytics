@@ -29,6 +29,9 @@ type Handler struct {
 	companyUsecase           *usecase.CompanyUsecase
 	summaryUsecase           *usecase.ChatSummaryUsecase
 	userUsecase              *usecase.UserUsecase
+	authUsecase              *usecase.AuthUsecase
+	authRequired             bool
+	corsOrigins              []string
 	accountSync              AccountSyncService
 	demoAlerts               *demoAlertStore
 	health                   HealthChecker // nil — проверка БД для /health не подключена
@@ -181,11 +184,11 @@ type createCompanyRequest struct {
 }
 
 type createUserRequest struct {
-	CompanyID    int64           `json:"company_id"`
-	Email        string          `json:"email" binding:"required"`
-	PasswordHash string          `json:"password_hash" binding:"required"`
-	Role         domain.UserRole `json:"role"`
-	EmployeeID   *int64          `json:"employee_id"`
+	CompanyID  int64           `json:"company_id"`
+	Email      string          `json:"email" binding:"required"`
+	Password   string          `json:"password" binding:"required"`
+	Role       domain.UserRole `json:"role"`
+	EmployeeID *int64          `json:"employee_id"`
 }
 
 type upsertChatSummaryRequest struct {
@@ -212,11 +215,14 @@ func (h *Handler) InitRoutes() *gin.Engine {
 	// gin.New вместо gin.Default(): штатный логгер gin пишет текстом и добавляет query string
 	// к пути, а его Recovery отвечает пустым 500. Логирование и восстановление — observability.go.
 	r := gin.New()
+	// Gin sends trailing-slash redirects before running the authentication middleware.
+	r.RedirectTrailingSlash = false
 	if err := r.SetTrustedProxies(nil); err != nil {
 		// Пустой список не может не разобраться; паника допустима только при построении роутера.
 		panic(fmt.Sprintf("handler: disable trusted proxies: %v", err))
 	}
 	r.Use(h.RequestID(), h.ObserveRequest(), h.RecoverPanics())
+	r.Use(cors(h.corsOrigins), h.authenticate())
 	r.Use(func(c *gin.Context) {
 		if c.Request.Body != nil {
 			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxRequestBodyBytes)
@@ -225,6 +231,9 @@ func (h *Handler) InitRoutes() *gin.Engine {
 	})
 	r.GET("/health", h.Health)
 	r.GET("/metrics", h.ServeMetrics)
+	r.POST("/auth/register", h.Register)
+	r.POST("/auth/login", h.Login)
+	r.GET("/me", h.Me)
 
 	// Accounts
 	r.GET("/accounts", h.List)
@@ -249,6 +258,7 @@ func (h *Handler) InitRoutes() *gin.Engine {
 	r.GET("/users", h.ListUsers)
 	r.GET("/users/:id", h.GetUserByID)
 	r.POST("/users", h.CreateUser)
+	r.POST("/users/invite", h.InviteManager)
 
 	// Chats
 	r.GET("/chats", h.ListChats)
@@ -1484,13 +1494,24 @@ func (h *Handler) GetUserByID(c *gin.Context) {
 }
 
 func (h *Handler) CreateUser(c *gin.Context) {
+	claims, authenticated := AuthClaimsFromGin(c)
+	if !authenticated && (h.authUsecase != nil || h.authRequired) {
+		unauthorized(c)
+		return
+	}
+	if authenticated && claims.Role != domain.RoleOwner {
+		handleUsecaseError(c, domain.ErrForbidden, "")
+		return
+	}
 	var req createUserRequest
 	if !bindJSON(c, &req) {
 		return
 	}
 
 	companyID := req.CompanyID
-	if companyID <= 0 {
+	if authenticated {
+		companyID = claims.CompanyID
+	} else if companyID == 0 {
 		var err error
 		companyID, err = parseCompanyID(c)
 		if err != nil {
@@ -1505,18 +1526,17 @@ func (h *Handler) CreateUser(c *gin.Context) {
 	}
 
 	user := domain.User{
-		CompanyID:    companyID,
-		Email:        req.Email,
-		PasswordHash: req.PasswordHash,
-		Role:         req.Role,
-		EmployeeID:   req.EmployeeID,
-		CreatedAt:    time.Now().UTC(),
+		CompanyID:  companyID,
+		Email:      req.Email,
+		Role:       req.Role,
+		EmployeeID: req.EmployeeID,
+		CreatedAt:  time.Now().UTC(),
 	}
 
-	id, err := h.userUsecase.Create(c.Request.Context(), user)
+	id, err := h.userUsecase.CreateWithPassword(c.Request.Context(), user, req.Password)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
 	}
-	c.JSON(201, gin.H{"id": id, "email": user.Email})
+	c.JSON(http.StatusCreated, gin.H{"id": id, "email": strings.ToLower(strings.TrimSpace(user.Email))})
 }

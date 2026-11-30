@@ -357,25 +357,33 @@ func TestAccessLog_JSONFieldsAndNoQuery(t *testing.T) {
 }
 
 func TestAccessLog_SecretsAreNotLogged(t *testing.T) {
-	e := newObsEnv(newMockHandler())
 	// Тело с «паролем», токен и поисковый запрос: ничего из этого не должно попасть в лог.
 	body := []byte(`{"company_id":1,"employee_id":1,"phone":"+79990000000","username":"@u","password":"hunter2"}`)
-	headers := map[string]string{
-		"Authorization": "Bearer secret-token",
-		"X-Api-Key":     "secret-key",
-		"Content-Type":  "application/json",
-	}
-
-	w := e.serveBody(http.MethodPost, "/accounts?q=secret-term", body, headers)
-
-	requireStatus(t, w, http.StatusCreated)
-	record := e.findLogRecord(t, "http request")
-	requireLogField(t, record, "method", http.MethodPost)
-	requireLogField(t, record, "path", "/accounts")
-	for _, secret := range []string{"hunter2", "secret-token", "secret-key", "secret-term", "+79990000000", "Authorization"} {
-		if strings.Contains(e.logs.String(), secret) {
-			t.Fatalf("log contains %q:\n%s", secret, e.logs.String())
-		}
+	for _, test := range []struct {
+		name          string
+		authorization string
+		status        int
+	}{
+		{"dev session", "", http.StatusCreated},
+		{"invalid bearer", "Bearer secret-token", http.StatusUnauthorized},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			e := newObsEnv(newMockHandler())
+			headers := map[string]string{"X-Api-Key": "secret-key", "Content-Type": "application/json"}
+			if test.authorization != "" {
+				headers["Authorization"] = test.authorization
+			}
+			w := e.serveBody(http.MethodPost, "/accounts?q=secret-term", body, headers)
+			requireStatus(t, w, test.status)
+			record := e.findLogRecord(t, "http request")
+			requireLogField(t, record, "method", http.MethodPost)
+			requireLogField(t, record, "path", "/accounts")
+			for _, secret := range []string{"hunter2", "secret-token", "secret-key", "secret-term", "+79990000000", "Authorization"} {
+				if strings.Contains(e.logs.String(), secret) {
+					t.Fatalf("log contains %q:\n%s", secret, e.logs.String())
+				}
+			}
+		})
 	}
 }
 

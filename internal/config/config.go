@@ -27,6 +27,8 @@ const (
 const (
 	DefaultAlertCheckInterval      = time.Minute
 	DefaultTelegramSyncInitialDays = 30
+	DefaultJWTTTL                  = 24 * time.Hour
+	DefaultCORSOrigin              = "http://localhost:5173"
 )
 
 type DBConfig struct {
@@ -78,6 +80,23 @@ type AlertConfig struct {
 	CheckInterval time.Duration
 }
 
+type AuthConfig struct {
+	JWTSecret          string
+	JWTTTL             time.Duration
+	Required           bool
+	CORSAllowedOrigins []string
+}
+
+func (c AuthConfig) String() string {
+	return fmt.Sprintf("{JWTSecret:%s JWTTTL:%s Required:%t CORSAllowedOrigins:%v}",
+		maskSecret(c.JWTSecret), c.JWTTTL, c.Required, c.CORSAllowedOrigins)
+}
+
+func (c AuthConfig) GoString() string {
+	return fmt.Sprintf("config.AuthConfig{JWTSecret:%q, JWTTTL:%d, Required:%t, CORSAllowedOrigins:%#v}",
+		maskSecret(c.JWTSecret), int64(c.JWTTTL), c.Required, c.CORSAllowedOrigins)
+}
+
 // Enabled сообщает, задан ли API-ключ.
 func (c AIConfig) Enabled() bool {
 	return strings.TrimSpace(c.APIKey) != ""
@@ -108,6 +127,7 @@ type Config struct {
 	Telegram TelegramConfig
 	AI       AIConfig
 	Alerts   AlertConfig
+	Auth     AuthConfig
 }
 
 type TelegramConfig struct {
@@ -184,6 +204,10 @@ func Load() (Config, error) {
 	if err != nil {
 		errs = append(errs, err)
 	}
+	auth, err := loadAuth()
+	if err != nil {
+		errs = append(errs, err)
+	}
 	if len(errs) > 0 {
 		return Config{}, errors.Join(errs...)
 	}
@@ -210,6 +234,7 @@ func Load() (Config, error) {
 		Alerts: AlertConfig{
 			CheckInterval: getDurationEnvFirst(DefaultAlertCheckInterval, "NO_REPLY_CHECK_INTERVAL", "ALERT_CHECK_INTERVAL"),
 		},
+		Auth: auth,
 	}, nil
 }
 
@@ -220,6 +245,48 @@ func Must() Config {
 		log.Fatalf("invalid configuration: %v", err)
 	}
 	return cfg
+}
+
+func loadAuth() (AuthConfig, error) {
+	var cfg AuthConfig
+	if raw := strings.TrimSpace(os.Getenv("AUTH_REQUIRED")); raw != "" {
+		required, err := strconv.ParseBool(raw)
+		if err != nil {
+			return AuthConfig{}, errors.New("config: AUTH_REQUIRED must be a boolean")
+		}
+		cfg.Required = required
+	}
+	cfg.JWTSecret = strings.TrimSpace(os.Getenv("JWT_SECRET"))
+	if cfg.Required && cfg.JWTSecret == "" {
+		return AuthConfig{}, errors.New("config: JWT_SECRET is required when AUTH_REQUIRED=true")
+	}
+	if cfg.JWTSecret != "" && len(cfg.JWTSecret) < 32 {
+		return AuthConfig{}, errors.New("config: JWT_SECRET must contain at least 32 bytes")
+	}
+
+	ttl, err := positiveDurationEnv("JWT_TTL", DefaultJWTTTL)
+	if err != nil {
+		return AuthConfig{}, err
+	}
+	if ttl < time.Second {
+		return AuthConfig{}, errors.New("config: JWT_TTL must be at least 1s")
+	}
+	cfg.JWTTTL = ttl
+
+	origins := strings.TrimSpace(os.Getenv("CORS_ALLOWED_ORIGINS"))
+	if origins == "" {
+		origins = DefaultCORSOrigin
+	}
+	for _, raw := range strings.Split(origins, ",") {
+		origin := strings.TrimSpace(raw)
+		u, err := url.Parse(origin)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
+			u.User != nil || u.Path != "" || u.ForceQuery || u.RawQuery != "" || strings.Contains(origin, "#") {
+			return AuthConfig{}, errors.New("config: CORS_ALLOWED_ORIGINS must be a comma-separated list of HTTP(S) origins")
+		}
+		cfg.CORSAllowedOrigins = append(cfg.CORSAllowedOrigins, origin)
+	}
+	return cfg, nil
 }
 
 func loadTelegram() TelegramConfig {
