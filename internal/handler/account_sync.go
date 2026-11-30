@@ -27,7 +27,7 @@ func (h *Handler) SyncAccount(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid account id"})
 		return
 	}
-	companyID, err := parseCompanyID(c)
+	companyID, err := h.requestCompany(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -161,10 +162,10 @@ var mockAccountRatings = []domain.AccountRating{
 }
 
 type createAccountRequest struct {
-	CompanyID  int64  `json:"company_id"`
-	EmployeeID int64  `json:"employee_id"`
-	Phone      string `json:"phone" binding:"required"`
-	Username   string `json:"username"`
+	CompanyID  json.RawMessage `json:"company_id"`
+	EmployeeID *int64          `json:"employee_id"`
+	Phone      string          `json:"phone" binding:"required"`
+	Username   string          `json:"username"`
 }
 
 type assignAccountEmployeeRequest struct {
@@ -172,9 +173,9 @@ type assignAccountEmployeeRequest struct {
 }
 
 type createEmployeeRequest struct {
-	CompanyID int64  `json:"company_id"`
-	Name      string `json:"name" binding:"required"`
-	Position  string `json:"position"`
+	CompanyID json.RawMessage `json:"company_id"`
+	Name      string          `json:"name" binding:"required"`
+	Position  string          `json:"position"`
 }
 
 type createCompanyRequest struct {
@@ -184,7 +185,7 @@ type createCompanyRequest struct {
 }
 
 type createUserRequest struct {
-	CompanyID  int64           `json:"company_id"`
+	CompanyID  json.RawMessage `json:"company_id"`
 	Email      string          `json:"email" binding:"required"`
 	Password   string          `json:"password" binding:"required"`
 	Role       domain.UserRole `json:"role"`
@@ -234,31 +235,32 @@ func (h *Handler) InitRoutes() *gin.Engine {
 	r.POST("/auth/register", h.Register)
 	r.POST("/auth/login", h.Login)
 	r.GET("/me", h.Me)
+	ownerOnly := h.RequireRole(domain.RoleOwner)
 
 	// Accounts
 	r.GET("/accounts", h.List)
 	r.GET("/accounts/:id", h.GetByID)
-	r.POST("/accounts", h.Create)
-	r.POST("/accounts/:id/assign", h.AssignEmployee)
-	r.POST("/accounts/:id/sync", h.SyncAccount)
+	r.POST("/accounts", ownerOnly, h.Create)
+	r.POST("/accounts/:id/assign", ownerOnly, h.AssignEmployee)
+	r.POST("/accounts/:id/sync", ownerOnly, h.SyncAccount)
 
 	// Employees
-	r.GET("/employees", h.ListEmployees)
-	r.GET("/employees/:id", h.GetEmployeeByID)
-	r.POST("/employees", h.CreateEmployee)
-	r.PUT("/employees/:id", h.UpdateEmployee)
-	r.PATCH("/employees/:id", h.UpdateEmployee)
-	r.POST("/employees/:id/deactivate", h.DeactivateEmployee)
+	r.GET("/employees", ownerOnly, h.ListEmployees)
+	r.GET("/employees/:id", ownerOnly, h.GetEmployeeByID)
+	r.POST("/employees", ownerOnly, h.CreateEmployee)
+	r.PUT("/employees/:id", ownerOnly, h.UpdateEmployee)
+	r.PATCH("/employees/:id", ownerOnly, h.UpdateEmployee)
+	r.POST("/employees/:id/deactivate", ownerOnly, h.DeactivateEmployee)
 
 	// Companies
 	r.GET("/companies/:id", h.GetCompanyByID)
-	r.POST("/companies", h.CreateCompany)
+	r.POST("/companies", ownerOnly, h.CreateCompany)
 
 	// Users
-	r.GET("/users", h.ListUsers)
-	r.GET("/users/:id", h.GetUserByID)
-	r.POST("/users", h.CreateUser)
-	r.POST("/users/invite", h.InviteManager)
+	r.GET("/users", ownerOnly, h.ListUsers)
+	r.GET("/users/:id", ownerOnly, h.GetUserByID)
+	r.POST("/users", ownerOnly, h.CreateUser)
+	r.POST("/users/invite", ownerOnly, h.InviteManager)
 
 	// Chats
 	r.GET("/chats", h.ListChats)
@@ -279,8 +281,8 @@ func (h *Handler) InitRoutes() *gin.Engine {
 	r.GET("/chats/:id/analytics", h.GetChatAnalytics)
 
 	// Analytics
-	r.GET("/analytics/dashboard", h.GetDashboard)
-	r.GET("/analytics/accounts", h.GetAccountRatings)
+	r.GET("/analytics/dashboard", ownerOnly, h.GetDashboard)
+	r.GET("/analytics/accounts", ownerOnly, h.GetAccountRatings)
 
 	// Alerts
 	r.GET("/alerts", h.ListAlerts)
@@ -330,6 +332,10 @@ func bindJSON(c *gin.Context, dst any) bool {
 }
 
 func handleUsecaseError(c *gin.Context, err error, notFoundMsg string) {
+	if errors.Is(err, errAuthenticationRequired) {
+		unauthorized(c)
+		return
+	}
 	if errors.Is(err, domain.ErrValidation) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -370,13 +376,16 @@ func handleUsecaseError(c *gin.Context, err error, notFoundMsg string) {
 // --- Accounts ---
 
 func (h *Handler) List(c *gin.Context) {
-	companyID, err := parseCompanyID(c)
+	companyID, err := h.requestCompany(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
 	}
 
 	if h.accountUsecase == nil {
+		if !h.allowDemo(c) {
+			return
+		}
 		mockMu.RLock()
 		accounts := make([]domain.Account, len(mockAccounts))
 		copy(accounts, mockAccounts)
@@ -402,13 +411,16 @@ func (h *Handler) GetByID(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "id must be a positive number"})
 		return
 	}
-	companyID, err := parseCompanyID(c)
+	companyID, err := h.requestCompany(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
 	}
 
 	if h.accountUsecase == nil {
+		if !h.allowDemo(c) {
+			return
+		}
 		mockMu.RLock()
 		var found *domain.Account
 		for _, a := range mockAccounts {
@@ -441,21 +453,26 @@ func (h *Handler) Create(c *gin.Context) {
 		return
 	}
 
-	companyID := req.CompanyID
-	if companyID <= 0 {
-		var err error
-		companyID, err = parseCompanyID(c)
-		if err != nil {
-			handleUsecaseError(c, err, "")
-			return
-		}
+	companyID, err := h.createCompanyID(c, req.CompanyID)
+	if err != nil {
+		handleUsecaseError(c, err, "")
+		return
 	}
-	employeeID := req.EmployeeID
-	if employeeID <= 0 {
+	var employeeID int64
+	if req.EmployeeID != nil {
+		employeeID = *req.EmployeeID
+	} else if _, authenticated := AuthClaimsFromGin(c); !authenticated {
 		employeeID = 1
+	}
+	if employeeID <= 0 {
+		handleUsecaseError(c, fmt.Errorf("%w: employee_id must be a positive number", domain.ErrValidation), "")
+		return
 	}
 
 	if h.accountUsecase == nil {
+		if !h.allowDemo(c) {
+			return
+		}
 		mockMu.Lock()
 		acc := domain.Account{
 			ID:         int64(len(mockAccounts) + 1),
@@ -491,7 +508,7 @@ func (h *Handler) AssignEmployee(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "id must be a positive number"})
 		return
 	}
-	companyID, err := parseCompanyID(c)
+	companyID, err := h.requestCompany(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
@@ -507,6 +524,9 @@ func (h *Handler) AssignEmployee(c *gin.Context) {
 	}
 
 	if h.accountUsecase == nil {
+		if !h.allowDemo(c) {
+			return
+		}
 		mockMu.Lock()
 		found := false
 		for i := range mockAccounts {
@@ -536,13 +556,16 @@ func (h *Handler) AssignEmployee(c *gin.Context) {
 // --- Employees ---
 
 func (h *Handler) ListEmployees(c *gin.Context) {
-	companyID, err := parseCompanyID(c)
+	companyID, err := h.requestCompany(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
 	}
 
 	if h.employeeUsecase == nil {
+		if !h.allowDemo(c) {
+			return
+		}
 		mockMu.RLock()
 		employees := make([]domain.Employee, len(mockEmployees))
 		copy(employees, mockEmployees)
@@ -568,13 +591,16 @@ func (h *Handler) GetEmployeeByID(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "id must be a positive number"})
 		return
 	}
-	companyID, err := parseCompanyID(c)
+	companyID, err := h.requestCompany(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
 	}
 
 	if h.employeeUsecase == nil {
+		if !h.allowDemo(c) {
+			return
+		}
 		mockMu.RLock()
 		var found *domain.Employee
 		for _, e := range mockEmployees {
@@ -607,17 +633,16 @@ func (h *Handler) CreateEmployee(c *gin.Context) {
 		return
 	}
 
-	companyID := req.CompanyID
-	if companyID <= 0 {
-		var err error
-		companyID, err = parseCompanyID(c)
-		if err != nil {
-			handleUsecaseError(c, err, "")
-			return
-		}
+	companyID, err := h.createCompanyID(c, req.CompanyID)
+	if err != nil {
+		handleUsecaseError(c, err, "")
+		return
 	}
 
 	if h.employeeUsecase == nil {
+		if !h.allowDemo(c) {
+			return
+		}
 		mockMu.Lock()
 		emp := domain.Employee{
 			ID:        int64(len(mockEmployees) + 1),
@@ -650,7 +675,7 @@ func (h *Handler) UpdateEmployee(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "id must be a positive number"})
 		return
 	}
-	companyID, err := parseCompanyID(c)
+	companyID, err := h.requestCompany(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
@@ -662,6 +687,9 @@ func (h *Handler) UpdateEmployee(c *gin.Context) {
 	}
 
 	if h.employeeUsecase == nil {
+		if !h.allowDemo(c) {
+			return
+		}
 		mockMu.Lock()
 		found := false
 		for i := range mockEmployees {
@@ -700,13 +728,16 @@ func (h *Handler) DeactivateEmployee(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "id must be a positive number"})
 		return
 	}
-	companyID, err := parseCompanyID(c)
+	companyID, err := h.requestCompany(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
 	}
 
 	if h.employeeUsecase == nil {
+		if !h.allowDemo(c) {
+			return
+		}
 		mockMu.Lock()
 		found := false
 		for i := range mockEmployees {
@@ -735,14 +766,14 @@ func (h *Handler) DeactivateEmployee(c *gin.Context) {
 
 // --- Chats ---
 
-func parseChatFilter(c *gin.Context) (domain.ChatFilter, error) {
-	companyID, err := parseCompanyID(c)
+func (h *Handler) parseChatFilter(c *gin.Context) (domain.ChatFilter, error) {
+	claims, err := h.requestAuth(c)
 	if err != nil {
 		return domain.ChatFilter{}, err
 	}
 
 	filter := domain.ChatFilter{
-		CompanyID: companyID,
+		CompanyID: claims.CompanyID,
 		Query:     strings.TrimSpace(c.Query("q")),
 		SortBy:    domain.ChatSortLastMessage,
 		Limit:     50,
@@ -765,7 +796,9 @@ func parseChatFilter(c *gin.Context) (domain.ChatFilter, error) {
 		}
 	}
 
-	if empStr := c.Query("employee_id"); empStr != "" {
+	if empStr := c.Query("employee_id"); claims.Role == domain.RoleManager {
+		filter.EmployeeID = claims.EmployeeID
+	} else if empStr != "" {
 		empID, err := strconv.ParseInt(empStr, 10, 64)
 		if err != nil || empID <= 0 {
 			return domain.ChatFilter{}, fmt.Errorf("%w: employee_id must be a positive number", domain.ErrValidation)
@@ -927,13 +960,16 @@ func filterMockChats(filter domain.ChatFilter) []domain.Chat {
 }
 
 func (h *Handler) ListChats(c *gin.Context) {
-	filter, err := parseChatFilter(c)
+	filter, err := h.parseChatFilter(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
 	}
 
 	if h.chatUsecase == nil {
+		if !h.allowDemo(c) {
+			return
+		}
 		c.JSON(http.StatusOK, filterMockChats(filter))
 		return
 	}
@@ -955,13 +991,16 @@ func (h *Handler) GetChatByID(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "id must be a positive number"})
 		return
 	}
-	companyID, err := parseCompanyID(c)
+	companyID, err := h.requestCompany(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
 	}
 
 	if h.chatUsecase == nil {
+		if !h.allowDemo(c) {
+			return
+		}
 		mockMu.RLock()
 		var found *usecase.ChatDetails
 		for _, chat := range mockChats {
@@ -1003,7 +1042,7 @@ func (h *Handler) UpdateChatStatus(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "id must be a positive number"})
 		return
 	}
-	companyID, err := parseCompanyID(c)
+	companyID, err := h.requestCompany(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
@@ -1015,6 +1054,9 @@ func (h *Handler) UpdateChatStatus(c *gin.Context) {
 	}
 
 	if h.chatUsecase == nil {
+		if !h.allowDemo(c) {
+			return
+		}
 		switch req.Status {
 		case domain.ChatStatusNewLead,
 			domain.ChatStatusNegotiation,
@@ -1058,13 +1100,16 @@ func (h *Handler) UpdateChatStatus(c *gin.Context) {
 // --- Contacts ---
 
 func (h *Handler) ListContacts(c *gin.Context) {
-	companyID, err := parseCompanyID(c)
+	companyID, err := h.requestCompany(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
 	}
 
 	if h.contactUsecase == nil {
+		if !h.allowDemo(c) {
+			return
+		}
 		mockMu.RLock()
 		contacts := make([]domain.Contact, len(mockContacts))
 		copy(contacts, mockContacts)
@@ -1090,13 +1135,16 @@ func (h *Handler) GetContactByID(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "id must be a positive number"})
 		return
 	}
-	companyID, err := parseCompanyID(c)
+	companyID, err := h.requestCompany(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
 	}
 
 	if h.contactUsecase == nil {
+		if !h.allowDemo(c) {
+			return
+		}
 		mockMu.RLock()
 		var found *domain.Contact
 		for _, contact := range mockContacts {
@@ -1131,7 +1179,7 @@ func (h *Handler) ListMessagesByChat(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "id must be a positive number"})
 		return
 	}
-	companyID, err := parseCompanyID(c)
+	companyID, err := h.requestCompany(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
@@ -1158,6 +1206,9 @@ func (h *Handler) ListMessagesByChat(c *gin.Context) {
 	}
 
 	if h.messageUsecase == nil {
+		if !h.allowDemo(c) {
+			return
+		}
 		mockMu.RLock()
 		res := make([]domain.Message, 0)
 		for _, m := range mockMessages {
@@ -1220,13 +1271,16 @@ func (h *Handler) GetDashboard(c *gin.Context) {
 		return
 	}
 
-	companyID, err := parseCompanyID(c)
+	companyID, err := h.requestCompany(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
 	}
 
 	if h.accountDailyStatsUsecase == nil {
+		if !h.allowDemo(c) {
+			return
+		}
 		mockMu.RLock()
 		stats := mockDashboard
 		mockMu.RUnlock()
@@ -1249,13 +1303,16 @@ func (h *Handler) GetAccountRatings(c *gin.Context) {
 		return
 	}
 
-	companyID, err := parseCompanyID(c)
+	companyID, err := h.requestCompany(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
 	}
 
 	if h.accountDailyStatsUsecase == nil {
+		if !h.allowDemo(c) {
+			return
+		}
 		mockMu.RLock()
 		ratings := make([]domain.AccountRating, len(mockAccountRatings))
 		copy(ratings, mockAccountRatings)
@@ -1311,6 +1368,17 @@ func (h *Handler) GetCompanyByID(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "id must be a positive number"})
 		return
 	}
+	if _, authenticated := AuthClaimsFromGin(c); authenticated || h.authRequired {
+		companyID, err := h.requestCompany(c)
+		if err != nil {
+			handleUsecaseError(c, err, "")
+			return
+		}
+		if id != companyID {
+			handleUsecaseError(c, domain.ErrNotFound, "company not found")
+			return
+		}
+	}
 
 	if h.companyUsecase == nil {
 		c.JSON(500, gin.H{"error": "company service unavailable"})
@@ -1333,7 +1401,7 @@ func (h *Handler) GetChatSummary(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "id must be a positive number"})
 		return
 	}
-	companyID, err := parseCompanyID(c)
+	companyID, err := h.requestCompany(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
@@ -1358,7 +1426,7 @@ func (h *Handler) UpsertChatSummary(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "id must be a positive number"})
 		return
 	}
-	companyID, err := parseCompanyID(c)
+	companyID, err := h.requestCompany(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
@@ -1424,7 +1492,7 @@ func (h *Handler) GenerateChatSummary(c *gin.Context) {
 		}
 	}
 
-	companyID, err := parseCompanyID(c)
+	companyID, err := h.requestCompany(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
@@ -1446,7 +1514,7 @@ func (h *Handler) GenerateChatSummary(c *gin.Context) {
 // --- Users ---
 
 func (h *Handler) ListUsers(c *gin.Context) {
-	companyID, err := parseCompanyID(c)
+	companyID, err := h.requestCompany(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
@@ -1474,7 +1542,7 @@ func (h *Handler) GetUserByID(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "id must be a positive number"})
 		return
 	}
-	companyID, err := parseCompanyID(c)
+	companyID, err := h.requestCompany(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
@@ -1494,13 +1562,9 @@ func (h *Handler) GetUserByID(c *gin.Context) {
 }
 
 func (h *Handler) CreateUser(c *gin.Context) {
-	claims, authenticated := AuthClaimsFromGin(c)
+	_, authenticated := AuthClaimsFromGin(c)
 	if !authenticated && (h.authUsecase != nil || h.authRequired) {
 		unauthorized(c)
-		return
-	}
-	if authenticated && claims.Role != domain.RoleOwner {
-		handleUsecaseError(c, domain.ErrForbidden, "")
 		return
 	}
 	var req createUserRequest
@@ -1508,16 +1572,10 @@ func (h *Handler) CreateUser(c *gin.Context) {
 		return
 	}
 
-	companyID := req.CompanyID
-	if authenticated {
-		companyID = claims.CompanyID
-	} else if companyID == 0 {
-		var err error
-		companyID, err = parseCompanyID(c)
-		if err != nil {
-			handleUsecaseError(c, err, "")
-			return
-		}
+	companyID, err := h.createCompanyID(c, req.CompanyID)
+	if err != nil {
+		handleUsecaseError(c, err, "")
+		return
 	}
 
 	if h.userUsecase == nil {
