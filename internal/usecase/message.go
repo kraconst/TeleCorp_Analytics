@@ -101,6 +101,9 @@ func (u *MessageUsecase) ListByChat(ctx context.Context, companyID, chatID int64
 			return nil, err
 		}
 		if err := u.logs.RecordMessageRead(ctx, claims.CompanyID, claims.UserID, chatID); err != nil {
+			if errors.Is(err, domain.ErrForbidden) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return nil, fmt.Errorf("record message history access: %w", err)
+			}
 			return nil, fmt.Errorf("record message history access: %v", err)
 		}
 	}

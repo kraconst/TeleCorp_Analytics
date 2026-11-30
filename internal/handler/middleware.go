@@ -81,8 +81,9 @@ func cors(origins []string) gin.HandlerFunc {
 		origin := c.GetHeader("Origin")
 		if _, ok := allowed[origin]; origin != "" && ok {
 			c.Header("Access-Control-Allow-Origin", origin)
+			c.Header("Access-Control-Expose-Headers", "X-Request-ID")
 			if c.Request.Method == http.MethodOptions {
-				c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+				c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-ID")
 				c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 			}
 		}
@@ -96,8 +97,12 @@ func cors(origins []string) gin.HandlerFunc {
 
 func (h *Handler) authenticate() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if publicAuthRoute(c.Request.Method, c.Request.URL.Path) {
+			c.Next()
+			return
+		}
 		headers := c.Request.Header.Values("Authorization")
-		if len(headers) == 0 && (!h.authRequired || publicAuthRoute(c.Request.Method, c.Request.URL.Path)) {
+		if len(headers) == 0 && !h.authRequired {
 			c.Next()
 			return
 		}
@@ -123,7 +128,7 @@ func (h *Handler) authenticate() gin.HandlerFunc {
 }
 
 func publicAuthRoute(method, path string) bool {
-	return method == http.MethodGet && path == "/health" ||
+	return method == http.MethodGet && (path == "/health" || path == "/metrics") ||
 		method == http.MethodPost && (path == "/auth/register" || path == "/auth/login")
 }
 

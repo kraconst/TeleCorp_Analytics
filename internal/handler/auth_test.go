@@ -245,11 +245,16 @@ func TestAuthHTTPPublicRoutesAndErrors(t *testing.T) {
 	repo.registerErr = domain.ErrConflict
 	router := newHTTPAuthRouter(t, repo, &httpLegacyUserRepo{}, true, true)
 	assertAuthStatus(t, authHTTPRequest(router, http.MethodGet, "/health", "", ""), http.StatusOK)
-	assertAuthStatus(t, authHTTPRequest(router, http.MethodGet, "/metrics", "", ""), http.StatusUnauthorized)
+	assertAuthStatus(t, authHTTPRequest(router, http.MethodGet, "/health", "", "", "Bearer malformed"), http.StatusOK)
+	assertAuthStatus(t, authHTTPRequest(router, http.MethodGet, "/metrics", "", ""), http.StatusOK)
+	assertAuthStatus(t, authHTTPRequest(router, http.MethodGet, "/metrics", "", "", "Bearer malformed"), http.StatusOK)
 	for _, path := range []string{"/auth/register", "/auth/login"} {
 		assertAuthStatus(t, authHTTPRequest(router, http.MethodPost, path, "{", ""), http.StatusBadRequest)
-		assertAuthStatus(t, authHTTPRequest(router, http.MethodPost, path, "{}", "", "Bearer malformed"), http.StatusUnauthorized)
+		assertAuthStatus(t, authHTTPRequest(router, http.MethodPost, path, "{", "", "Bearer malformed"), http.StatusBadRequest)
 	}
+	// Stale/expired Authorization header from frontend localStorage must not block re-login.
+	validLoginBody := `{"email":"owner@example.test","password":"` + authTestPassword + `"}`
+	assertAuthStatus(t, authHTTPRequest(router, http.MethodPost, "/auth/login", validLoginBody, "", "Bearer stale.expired.token"), http.StatusOK)
 	register := `{"company_name":"Example Company","owner_name":"Owner","email":"owner@example.test","password":"` + authTestPassword + `"}`
 	assertAuthStatus(t, authHTTPRequest(router, http.MethodPost, "/auth/register", register, ""), http.StatusConflict)
 	for _, email := range []string{"owner@example.test", "missing@example.test"} {
@@ -366,20 +371,23 @@ func TestAuthHTTPCORSPreflightRunsBeforeStrictAuth(t *testing.T) {
 		}
 		if origin == authTestOrigin {
 			if headers.Get("Access-Control-Allow-Origin") != origin ||
+				headers.Get("Access-Control-Expose-Headers") != "X-Request-ID" ||
 				!strings.Contains(headers.Get("Access-Control-Allow-Headers"), "Authorization") ||
 				!strings.Contains(headers.Get("Access-Control-Allow-Headers"), "Content-Type") ||
+				!strings.Contains(headers.Get("Access-Control-Allow-Headers"), "X-Request-ID") ||
 				!strings.Contains(headers.Get("Access-Control-Allow-Methods"), "POST") {
-				t.Fatal("allowed origin cannot preflight an authenticated JSON POST")
+				t.Fatal("allowed origin cannot preflight an authenticated JSON POST with X-Request-ID")
 			}
 		} else if headers.Get("Access-Control-Allow-Origin") != "" || headers.Get("Access-Control-Allow-Headers") != "" ||
-			headers.Get("Access-Control-Allow-Methods") != "" {
+			headers.Get("Access-Control-Allow-Methods") != "" || headers.Get("Access-Control-Expose-Headers") != "" {
 			t.Fatal("disallowed or missing origin received CORS permission")
 		}
 	}
 	actual := authHTTPRequest(router, http.MethodGet, "/me", "", authTestOrigin)
 	assertAuthStatus(t, actual, http.StatusUnauthorized)
-	if actual.Header().Get("Access-Control-Allow-Origin") != authTestOrigin {
-		t.Fatal("allowed frontend cannot read the authorization error")
+	if actual.Header().Get("Access-Control-Allow-Origin") != authTestOrigin ||
+		actual.Header().Get("Access-Control-Expose-Headers") != "X-Request-ID" {
+		t.Fatal("allowed frontend cannot read the authorization error or X-Request-ID")
 	}
 }
 
