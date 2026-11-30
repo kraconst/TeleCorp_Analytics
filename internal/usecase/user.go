@@ -24,12 +24,12 @@ func (u *UserUsecase) Create(ctx context.Context, user domain.User) (int64, erro
 	if user.CompanyID <= 0 {
 		return 0, fmt.Errorf("%w: invalid company_id", domain.ErrValidation)
 	}
-	email := strings.TrimSpace(user.Email)
+	email := normalizeEmail(user.Email)
 	if email == "" {
 		return 0, fmt.Errorf("%w: email is required", domain.ErrValidation)
 	}
 	user.Email = email
-	if user.PasswordHash == "" {
+	if strings.TrimSpace(user.PasswordHash) == "" {
 		return 0, fmt.Errorf("%w: password_hash is required", domain.ErrValidation)
 	}
 	if user.Role == "" {
@@ -59,6 +59,20 @@ func (u *UserUsecase) Create(ctx context.Context, user domain.User) (int64, erro
 	return u.users.Create(ctx, user)
 }
 
+func (u *UserUsecase) CreateWithPassword(ctx context.Context, user domain.User, password string) (int64, error) {
+	email, err := validateEmail(user.Email)
+	if err != nil {
+		return 0, err
+	}
+	hash, err := hashPassword(password)
+	if err != nil {
+		return 0, err
+	}
+	user.Email = email
+	user.PasswordHash = hash
+	return u.Create(ctx, user)
+}
+
 func (u *UserUsecase) GetByID(ctx context.Context, companyID, id int64) (*domain.User, error) {
 	if companyID <= 0 {
 		return nil, fmt.Errorf("%w: invalid company_id", domain.ErrValidation)
@@ -77,7 +91,7 @@ func (u *UserUsecase) GetByID(ctx context.Context, companyID, id int64) (*domain
 }
 
 func (u *UserUsecase) GetByEmail(ctx context.Context, email string) (*domain.User, error) {
-	email = strings.TrimSpace(email)
+	email = normalizeEmail(email)
 	if email == "" {
 		return nil, fmt.Errorf("%w: email is required", domain.ErrValidation)
 	}

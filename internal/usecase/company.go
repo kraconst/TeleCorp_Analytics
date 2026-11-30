@@ -18,25 +18,33 @@ func NewCompanyUsecase(companies CompanyRepository) *CompanyUsecase {
 }
 
 func (u *CompanyUsecase) Create(ctx context.Context, comp domain.Company) (int64, error) {
+	comp, err := normalizeCompany(comp)
+	if err != nil {
+		return 0, err
+	}
+	return u.companies.Create(ctx, comp)
+}
+
+func normalizeCompany(comp domain.Company) (domain.Company, error) {
 	name := strings.TrimSpace(comp.Name)
 	if name == "" {
-		return 0, fmt.Errorf("%w: company name is required", domain.ErrValidation)
+		return domain.Company{}, fmt.Errorf("%w: company name is required", domain.ErrValidation)
 	}
 	if comp.NoReplyThreshold < 0 {
-		return 0, fmt.Errorf("%w: no_reply_threshold cannot be negative", domain.ErrValidation)
+		return domain.Company{}, fmt.Errorf("%w: no_reply_threshold cannot be negative", domain.ErrValidation)
 	}
 	tz := strings.TrimSpace(comp.Timezone)
 	if tz != "" {
 		if strings.EqualFold(tz, "Local") {
-			return 0, fmt.Errorf("%w: invalid timezone '%s'", domain.ErrValidation, tz)
+			return domain.Company{}, fmt.Errorf("%w: invalid timezone '%s'", domain.ErrValidation, tz)
 		}
 		if _, err := time.LoadLocation(tz); err != nil {
-			return 0, fmt.Errorf("%w: invalid timezone '%s'", domain.ErrValidation, tz)
+			return domain.Company{}, fmt.Errorf("%w: invalid timezone '%s'", domain.ErrValidation, tz)
 		}
 	}
 	comp.Timezone = tz
 	comp.Name = name
-	return u.companies.Create(ctx, comp)
+	return comp, nil
 }
 
 func (u *CompanyUsecase) GetByID(ctx context.Context, id int64) (*domain.Company, error) {

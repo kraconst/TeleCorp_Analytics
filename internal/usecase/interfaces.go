@@ -98,6 +98,14 @@ type UserRepository interface {
 	ListByCompany(ctx context.Context, companyID int64) ([]domain.User, error)
 }
 
+// AuthRepository owns the transactions that create companies and credentials.
+type AuthRepository interface {
+	Register(ctx context.Context, company domain.Company, employee domain.Employee, owner domain.User) (domain.Company, domain.User, error)
+	GetByEmail(ctx context.Context, email string) (*domain.User, error)
+	GetByCompanyAndID(ctx context.Context, companyID, userID int64) (*domain.User, error)
+	InviteManager(ctx context.Context, user domain.User) (domain.User, error)
+}
+
 // MessageRepository определяет контракт доступа к сообщениям диалогов.
 type MessageRepository interface {
 	Create(ctx context.Context, msg domain.Message) (int64, error)
