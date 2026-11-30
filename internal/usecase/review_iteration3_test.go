@@ -28,13 +28,13 @@ func (m *mockAccountRepoStub) GetByID(ctx context.Context, id int64) (*domain.Ac
 func (m *mockAccountRepoStub) ListByCompany(ctx context.Context, companyID int64) ([]domain.Account, error) {
 	return nil, nil
 }
-func (m *mockAccountRepoStub) ListByEmployee(ctx context.Context, employeeID int64) ([]domain.Account, error) {
+func (m *mockAccountRepoStub) ListByEmployee(ctx context.Context, companyID, employeeID int64) ([]domain.Account, error) {
 	return nil, nil
 }
 func (m *mockAccountRepoStub) UpdateStatus(ctx context.Context, companyID, id int64, status domain.AccountStatus) error {
 	return nil
 }
-func (m *mockAccountRepoStub) AssignEmployee(ctx context.Context, accountID, employeeID int64) error {
+func (m *mockAccountRepoStub) AssignEmployee(ctx context.Context, companyID, accountID, employeeID int64) error {
 	if m.assign != nil {
 		return m.assign(ctx, accountID, employeeID)
 	}
@@ -60,7 +60,7 @@ func (m *mockChatRepoStub) ListByCompany(ctx context.Context, companyID int64, s
 func (m *mockChatRepoStub) ListByFilter(ctx context.Context, filter domain.ChatFilter) ([]domain.Chat, error) {
 	return nil, nil
 }
-func (m *mockChatRepoStub) UpdateStatus(ctx context.Context, id int64, status domain.ChatStatus, source domain.StatusSource) error {
+func (m *mockChatRepoStub) UpdateStatus(ctx context.Context, companyID, id int64, status domain.ChatStatus, source domain.StatusSource) error {
 	return nil
 }
 func (m *mockChatRepoStub) UpdateAutoStatus(ctx context.Context, companyID, chatID int64, status domain.ChatStatus) error {
@@ -71,7 +71,7 @@ type mockSummaryRepoStub struct {
 	upsert func(ctx context.Context, summary domain.ChatSummary) error
 }
 
-func (m *mockSummaryRepoStub) Upsert(ctx context.Context, summary domain.ChatSummary) error {
+func (m *mockSummaryRepoStub) Upsert(ctx context.Context, _ int64, summary domain.ChatSummary) error {
 	if m.upsert != nil {
 		return m.upsert(ctx, summary)
 	}
@@ -325,14 +325,14 @@ func TestAlertUsecase_Create_CompanyIsolation(t *testing.T) {
 
 	uc := usecase.NewAlertUsecase(nil, chatRepo, accountRepo)
 
-	// Alert for company 2 pointing to chat of company 1 must fail with ErrForbidden
+	// An alert cannot reference a chat in a different company.
 	_, err := uc.Create(ctx, domain.Alert{
 		CompanyID: 2,
 		ChatID:    10,
 		Type:      domain.AlertTypeNoReply,
 	})
-	if !errors.Is(err, domain.ErrForbidden) {
-		t.Fatalf("expected ErrForbidden for cross-company alert, got %v", err)
+	if !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for cross-company alert, got %v", err)
 	}
 }
 

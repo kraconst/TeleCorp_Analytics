@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -32,6 +33,9 @@ func (u *EmployeeUsecase) Create(ctx context.Context, input CreateEmployeeInput)
 	if name == "" {
 		return nil, fmt.Errorf("%w: name is required", domain.ErrValidation)
 	}
+	if err := u.requireCompanyOwner(ctx, input.CompanyID); err != nil {
+		return nil, err
+	}
 
 	emp := domain.Employee{
 		CompanyID: input.CompanyID,
@@ -45,7 +49,7 @@ func (u *EmployeeUsecase) Create(ctx context.Context, input CreateEmployeeInput)
 		return nil, fmt.Errorf("usecase create employee: %w", err)
 	}
 
-	created, err := u.employees.GetByID(ctx, id)
+	created, err := u.GetByID(ctx, input.CompanyID, id)
 	if err != nil {
 		return nil, fmt.Errorf("get created employee: %w", err)
 	}
@@ -59,11 +63,14 @@ func (u *EmployeeUsecase) GetByID(ctx context.Context, companyID, id int64) (*do
 	if id <= 0 {
 		return nil, fmt.Errorf("%w: invalid id", domain.ErrValidation)
 	}
+	if err := u.requireCompanyOwner(ctx, companyID); err != nil {
+		return nil, err
+	}
 	emp, err := u.employees.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	if emp.CompanyID != companyID {
+	if emp == nil || emp.CompanyID != companyID {
 		return nil, fmt.Errorf("%w: employee not found", domain.ErrNotFound)
 	}
 	return emp, nil
@@ -72,6 +79,9 @@ func (u *EmployeeUsecase) GetByID(ctx context.Context, companyID, id int64) (*do
 func (u *EmployeeUsecase) List(ctx context.Context, companyID int64) ([]domain.Employee, error) {
 	if companyID <= 0 {
 		return nil, fmt.Errorf("%w: invalid company_id", domain.ErrValidation)
+	}
+	if err := u.requireCompanyOwner(ctx, companyID); err != nil {
+		return nil, err
 	}
 	return u.employees.ListByCompany(ctx, companyID)
 }
@@ -87,6 +97,9 @@ func (u *EmployeeUsecase) Update(ctx context.Context, emp domain.Employee) error
 	if name == "" {
 		return fmt.Errorf("%w: name is required", domain.ErrValidation)
 	}
+	if err := u.requireCompanyOwner(ctx, emp.CompanyID); err != nil {
+		return err
+	}
 	emp.Name = name
 	emp.Position = strings.TrimSpace(emp.Position)
 	return u.employees.Update(ctx, emp)
@@ -99,12 +112,18 @@ func (u *EmployeeUsecase) Deactivate(ctx context.Context, companyID, id int64) e
 	if id <= 0 {
 		return fmt.Errorf("%w: invalid id", domain.ErrValidation)
 	}
-	emp, err := u.employees.GetByID(ctx, id)
-	if err != nil {
+	if _, err := u.GetByID(ctx, companyID, id); err != nil {
 		return err
 	}
-	if emp.CompanyID != companyID {
-		return fmt.Errorf("%w: employee not found", domain.ErrNotFound)
-	}
 	return u.employees.Deactivate(ctx, companyID, id)
+}
+
+func (u *EmployeeUsecase) requireCompanyOwner(ctx context.Context, companyID int64) error {
+	if err := requireOwner(ctx, companyID); err != nil {
+		return err
+	}
+	if isNilDependency(u.employees) {
+		return errors.New("employee repository is not configured")
+	}
+	return nil
 }

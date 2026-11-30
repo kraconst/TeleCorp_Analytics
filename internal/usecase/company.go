@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -21,6 +22,14 @@ func (u *CompanyUsecase) Create(ctx context.Context, comp domain.Company) (int64
 	comp, err := normalizeCompany(comp)
 	if err != nil {
 		return 0, err
+	}
+	if claims, ok := domain.AuthClaimsFrom(ctx); ok {
+		if err := requireOwner(ctx, claims.CompanyID); err != nil {
+			return 0, err
+		}
+	}
+	if isNilDependency(u.companies) {
+		return 0, errors.New("company repository is not configured")
 	}
 	return u.companies.Create(ctx, comp)
 }
@@ -50,6 +59,15 @@ func normalizeCompany(comp domain.Company) (domain.Company, error) {
 func (u *CompanyUsecase) GetByID(ctx context.Context, id int64) (*domain.Company, error) {
 	if id <= 0 {
 		return nil, fmt.Errorf("%w: invalid company id", domain.ErrValidation)
+	}
+	if claims, ok := domain.AuthClaimsFrom(ctx); ok && claims.CompanyID != id {
+		return nil, fmt.Errorf("%w: company not found", domain.ErrNotFound)
+	}
+	if _, err := domain.ManagerEmployee(ctx, id); err != nil {
+		return nil, err
+	}
+	if isNilDependency(u.companies) {
+		return nil, errors.New("company repository is not configured")
 	}
 	return u.companies.GetByID(ctx, id)
 }

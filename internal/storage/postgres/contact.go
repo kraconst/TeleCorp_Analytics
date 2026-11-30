@@ -18,8 +18,18 @@ func NewContactStorage(db *sqlx.DB) *ContactStorage {
 	return &ContactStorage{db: db}
 }
 
+const contactColumns = `SELECT ct.id, ct.company_id, ct.telegram_user_id, ct.name, ct.username FROM contacts ct`
+
+const contactManagerScope = `EXISTS (
+	SELECT 1 FROM chats c
+	JOIN accounts a ON a.id = c.account_id AND a.company_id = ct.company_id
+	WHERE c.contact_id = ct.id AND a.employee_id = `
+
 // Create inserts a new contact or updates name/username on (company_id, telegram_user_id) conflict, returning the ID.
 func (s *ContactStorage) Create(ctx context.Context, c domain.Contact) (int64, error) {
+	if err := requireOwnerScope(ctx, c.CompanyID); err != nil {
+		return 0, err
+	}
 	query := `
 		INSERT INTO contacts (company_id, telegram_user_id, name, username)
 		VALUES ($1, $2, $3, $4)
@@ -40,15 +50,24 @@ func (s *ContactStorage) Create(ctx context.Context, c domain.Contact) (int64, e
 	return id, nil
 }
 
-// GetByID returns a contact by its primary key ID.
+// GetByID applies the tenant in authenticated callers' context.
 func (s *ContactStorage) GetByID(ctx context.Context, id int64) (*domain.Contact, error) {
-	query := `
-		SELECT id, company_id, telegram_user_id, name, username
-		FROM contacts
-		WHERE id = $1
-	`
+	query := contactColumns + ` WHERE ct.id = $1`
+	args := []any{id}
+	if claims, ok := domain.AuthClaimsFrom(ctx); ok {
+		manager, err := domain.ManagerEmployee(ctx, claims.CompanyID)
+		if err != nil {
+			return nil, err
+		}
+		query += ` AND ct.company_id = $2`
+		args = append(args, claims.CompanyID)
+		if manager != nil {
+			query += ` AND ` + contactManagerScope + `$3)`
+			args = append(args, *manager)
+		}
+	}
 	var contact domain.Contact
-	err := s.db.GetContext(ctx, &contact, query, id)
+	err := s.db.GetContext(ctx, &contact, query, args...)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.ErrNotFound
@@ -60,13 +79,18 @@ func (s *ContactStorage) GetByID(ctx context.Context, id int64) (*domain.Contact
 
 // GetByTelegramID returns a contact by company ID and Telegram user ID.
 func (s *ContactStorage) GetByTelegramID(ctx context.Context, companyID, tgUserID int64) (*domain.Contact, error) {
-	query := `
-		SELECT id, company_id, telegram_user_id, name, username
-		FROM contacts
-		WHERE company_id = $1 AND telegram_user_id = $2
-	`
+	manager, err := domain.ManagerEmployee(ctx, companyID)
+	if err != nil {
+		return nil, err
+	}
+	query := contactColumns + ` WHERE ct.company_id = $1 AND ct.telegram_user_id = $2`
+	args := []any{companyID, tgUserID}
+	if manager != nil {
+		query += ` AND ` + contactManagerScope + `$3)`
+		args = append(args, *manager)
+	}
 	var contact domain.Contact
-	err := s.db.GetContext(ctx, &contact, query, companyID, tgUserID)
+	err = s.db.GetContext(ctx, &contact, query, args...)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.ErrNotFound
@@ -78,14 +102,19 @@ func (s *ContactStorage) GetByTelegramID(ctx context.Context, companyID, tgUserI
 
 // ListByCompany returns all contacts belonging to the given company.
 func (s *ContactStorage) ListByCompany(ctx context.Context, companyID int64) ([]domain.Contact, error) {
-	query := `
-		SELECT id, company_id, telegram_user_id, name, username
-		FROM contacts
-		WHERE company_id = $1
-		ORDER BY id ASC
-	`
+	manager, err := domain.ManagerEmployee(ctx, companyID)
+	if err != nil {
+		return nil, err
+	}
+	query := contactColumns + ` WHERE ct.company_id = $1`
+	args := []any{companyID}
+	if manager != nil {
+		query += ` AND ` + contactManagerScope + `$2)`
+		args = append(args, *manager)
+	}
+	query += ` ORDER BY ct.id ASC`
 	contacts := make([]domain.Contact, 0)
-	err := s.db.SelectContext(ctx, &contacts, query, companyID)
+	err = s.db.SelectContext(ctx, &contacts, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list contacts by company: %w", err)
 	}

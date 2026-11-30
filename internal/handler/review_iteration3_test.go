@@ -38,7 +38,7 @@ type mockSummaryRepoForHandler struct {
 	lastSaved domain.ChatSummary
 }
 
-func (m *mockSummaryRepoForHandler) Upsert(ctx context.Context, summary domain.ChatSummary) error {
+func (m *mockSummaryRepoForHandler) Upsert(ctx context.Context, _ int64, summary domain.ChatSummary) error {
 	m.lastSaved = summary
 	return nil
 }
@@ -49,7 +49,7 @@ func (m *mockSummaryRepoForHandler) GetByChatID(ctx context.Context, companyID, 
 // TestMinor1_UpsertChatSummary_PreservesLastMessageID verifies LastMessageID is not overwritten to 0
 func TestMinor1_UpsertChatSummary_PreservesLastMessageID(t *testing.T) {
 	summaryRepo := &mockSummaryRepoForHandler{}
-	sumUC := usecase.NewChatSummaryUsecase(summaryRepo, nil, nil)
+	sumUC := usecase.NewChatSummaryUsecase(summaryRepo, analyticsChatRepo{}, analyticsAccountRepo{})
 
 	h := handler.New(nil, nil, nil, nil, nil, nil, nil, nil, sumUC, nil)
 	r := h.InitRoutes()

@@ -54,7 +54,7 @@ type genSummaryRepo struct {
 	upsertCalls int
 }
 
-func (m *genSummaryRepo) Upsert(_ context.Context, s domain.ChatSummary) error {
+func (m *genSummaryRepo) Upsert(_ context.Context, _ int64, s domain.ChatSummary) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.upsertCalls++

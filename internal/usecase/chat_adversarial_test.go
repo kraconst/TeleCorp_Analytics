@@ -123,10 +123,10 @@ func TestChatUsecase_Adversarial_BoundaryIDs(t *testing.T) {
 					t.Errorf("expected max int64 %d, got %d", int64(math.MaxInt64), id)
 				}
 				repoCalled = true
-				return &domain.Chat{ID: id}, nil
+				return &domain.Chat{ID: id, AccountID: 1}, nil
 			},
 		}
-		uc := usecase.NewChatUsecase(repo, nil, nil, nil)
+		uc := usecase.NewChatUsecase(repo, nil, nil, testAccountsInCompany(1))
 		chat, err := uc.GetByID(ctx, 1, math.MaxInt64)
 		if err != nil || !repoCalled || chat.ID != math.MaxInt64 {
 			t.Fatalf("expected successful call with MaxInt64, got err=%v, chat=%+v", err, chat)

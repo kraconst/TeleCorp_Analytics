@@ -2,7 +2,7 @@ package usecase
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"time"
 
 	"github.com/kraconst/GO_server/internal/domain"
@@ -10,27 +10,11 @@ import (
 
 // Analytics reads messages through the same company-scoped access checks as history.
 func (u *MessageUsecase) Analytics(ctx context.Context, companyID, chatID int64) (*domain.ChatAnalytics, error) {
-	if companyID <= 0 {
-		return nil, fmt.Errorf("%w: invalid company_id", domain.ErrValidation)
+	if _, err := chatForCompany(ctx, u.chats, u.accounts, companyID, chatID); err != nil {
+		return nil, err
 	}
-	if chatID <= 0 {
-		return nil, fmt.Errorf("%w: invalid chat_id", domain.ErrValidation)
-	}
-
-	if u.chats != nil {
-		chat, err := u.chats.GetByID(ctx, chatID)
-		if err != nil {
-			return nil, err
-		}
-		if u.accounts != nil {
-			acc, err := u.accounts.GetByID(ctx, chat.AccountID)
-			if err != nil {
-				return nil, err
-			}
-			if acc.CompanyID != companyID {
-				return nil, fmt.Errorf("%w: chat not found", domain.ErrNotFound)
-			}
-		}
+	if isNilDependency(u.messages) {
+		return nil, errors.New("message repository is not configured")
 	}
 
 	a := newChatAnalytics(chatID)
@@ -39,9 +23,6 @@ func (u *MessageUsecase) Analytics(ctx context.Context, companyID, chatID int64)
 	for offset := 0; ; offset += pageSize {
 		if err := ctx.Err(); err != nil {
 			return nil, err
-		}
-		if u.messages == nil {
-			break
 		}
 		messages, err := u.messages.ListByChat(ctx, companyID, chatID, pageSize, offset)
 		if err != nil {
@@ -53,6 +34,9 @@ func (u *MessageUsecase) Analytics(ctx context.Context, companyID, chatID int64)
 		if len(messages) < pageSize {
 			break
 		}
+	}
+	if err := recheckManagerChatAccess(ctx, u.chats, u.accounts, companyID, chatID); err != nil {
+		return nil, err
 	}
 	return a, nil
 }

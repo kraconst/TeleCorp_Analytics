@@ -25,3 +25,25 @@ func AuthClaimsFrom(ctx context.Context) (AuthClaims, bool) {
 	claims, ok := ctx.Value(authClaimsKey{}).(AuthClaims)
 	return claims, ok
 }
+
+// ManagerEmployee restricts an authenticated operation to its tenant and, for
+// a manager, to the employee recorded in the verified token. Internal and
+// local development callers have no claims and supply their own tenant ID.
+func ManagerEmployee(ctx context.Context, companyID int64) (*int64, error) {
+	claims, ok := AuthClaimsFrom(ctx)
+	if !ok {
+		return nil, nil
+	}
+	if claims.CompanyID != companyID {
+		return nil, ErrForbidden
+	}
+	switch claims.Role {
+	case RoleOwner:
+		return nil, nil
+	case RoleManager:
+		if claims.EmployeeID != nil && *claims.EmployeeID > 0 {
+			return claims.EmployeeID, nil
+		}
+	}
+	return nil, ErrForbidden
+}

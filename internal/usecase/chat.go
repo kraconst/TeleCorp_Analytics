@@ -77,7 +77,7 @@ func (u *ChatUsecase) SetManualStatus(ctx context.Context, companyID, chatID int
 		return err
 	}
 
-	return u.chats.UpdateStatus(ctx, chatID, status, domain.StatusSourceManual)
+	return u.chats.UpdateStatus(ctx, companyID, chatID, status, domain.StatusSourceManual)
 }
 
 func (u *ChatUsecase) UpdateAutoStatus(ctx context.Context, companyID, chatID int64, status domain.ChatStatus) error {
@@ -104,10 +104,19 @@ func (u *ChatUsecase) ListByCompany(ctx context.Context, companyID int64, status
 	if status != nil && !isValidChatStatus(*status) {
 		return nil, fmt.Errorf("%w: invalid chat status '%s'", domain.ErrValidation, *status)
 	}
+	employee, err := domain.ManagerEmployee(ctx, companyID)
+	if err != nil {
+		return nil, err
+	}
+	if employee != nil {
+		employeeID = employee
+	}
 	if employeeID != nil && *employeeID <= 0 {
 		return nil, fmt.Errorf("%w: invalid employee_id", domain.ErrValidation)
 	}
-
+	if isNilDependency(u.chats) {
+		return nil, errors.New("chat repository is not configured")
+	}
 	return u.chats.ListByCompany(ctx, companyID, status, employeeID)
 }
 
@@ -117,6 +126,13 @@ func (u *ChatUsecase) ListByFilter(ctx context.Context, filter domain.ChatFilter
 	}
 	if filter.Status != nil && !isValidChatStatus(*filter.Status) {
 		return nil, fmt.Errorf("%w: invalid chat status '%s'", domain.ErrValidation, *filter.Status)
+	}
+	employee, err := domain.ManagerEmployee(ctx, filter.CompanyID)
+	if err != nil {
+		return nil, err
+	}
+	if employee != nil {
+		filter.EmployeeID = employee
 	}
 	if filter.EmployeeID != nil && *filter.EmployeeID <= 0 {
 		return nil, fmt.Errorf("%w: invalid employee_id", domain.ErrValidation)
@@ -148,6 +164,9 @@ func (u *ChatUsecase) ListByFilter(ctx context.Context, filter domain.ChatFilter
 	if filter.Offset < 0 {
 		return nil, fmt.Errorf("%w: invalid offset %d", domain.ErrValidation, filter.Offset)
 	}
+	if isNilDependency(u.chats) {
+		return nil, errors.New("chat repository is not configured")
+	}
 
 	chats, err := u.chats.ListByFilter(ctx, filter)
 	if err != nil {
@@ -160,26 +179,7 @@ func (u *ChatUsecase) ListByFilter(ctx context.Context, filter domain.ChatFilter
 }
 
 func (u *ChatUsecase) GetByID(ctx context.Context, companyID, id int64) (*domain.Chat, error) {
-	if companyID <= 0 {
-		return nil, fmt.Errorf("%w: invalid company_id", domain.ErrValidation)
-	}
-	if id <= 0 {
-		return nil, fmt.Errorf("%w: invalid id", domain.ErrValidation)
-	}
-	chat, err := u.chats.GetByID(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if u.accounts != nil {
-		acc, err := u.accounts.GetByID(ctx, chat.AccountID)
-		if err != nil {
-			return nil, err
-		}
-		if acc.CompanyID != companyID {
-			return nil, fmt.Errorf("%w: chat not found", domain.ErrNotFound)
-		}
-	}
-	return chat, nil
+	return chatForCompany(ctx, u.chats, u.accounts, companyID, id)
 }
 
 func (u *ChatUsecase) GetDetails(ctx context.Context, companyID, id int64) (*ChatDetails, error) {
@@ -192,17 +192,17 @@ func (u *ChatUsecase) GetDetails(ctx context.Context, companyID, id int64) (*Cha
 		Chat: *chat,
 	}
 
-	if u.contacts != nil && chat.ContactID > 0 {
+	if !isNilDependency(u.contacts) && chat.ContactID > 0 {
 		contact, err := u.contacts.GetByID(ctx, chat.ContactID)
 		if err != nil && !errors.Is(err, domain.ErrNotFound) {
 			return nil, fmt.Errorf("get contact for chat details: %w", err)
 		}
-		if err == nil && contact.CompanyID == companyID {
+		if err == nil && contact != nil && contact.CompanyID == companyID {
 			details.Contact = contact
 		}
 	}
 
-	if u.summaries != nil {
+	if !isNilDependency(u.summaries) {
 		summary, err := u.summaries.GetByChatID(ctx, companyID, id)
 		if err != nil && !errors.Is(err, domain.ErrNotFound) {
 			return nil, fmt.Errorf("get summary for chat details: %w", err)
@@ -212,6 +212,9 @@ func (u *ChatUsecase) GetDetails(ctx context.Context, companyID, id int64) (*Cha
 		}
 	}
 
+	if err := recheckManagerChatAccess(ctx, u.chats, u.accounts, companyID, id); err != nil {
+		return nil, err
+	}
 	return details, nil
 }
 
@@ -221,20 +224,6 @@ func (u *ChatUsecase) Create(ctx context.Context, chat domain.Chat) (*domain.Cha
 	}
 	if chat.ContactID <= 0 {
 		return nil, fmt.Errorf("%w: invalid contact_id", domain.ErrValidation)
-	}
-
-	if u.accounts != nil && u.contacts != nil {
-		acc, err := u.accounts.GetByID(ctx, chat.AccountID)
-		if err != nil {
-			return nil, err
-		}
-		contact, err := u.contacts.GetByID(ctx, chat.ContactID)
-		if err != nil {
-			return nil, err
-		}
-		if acc.CompanyID != contact.CompanyID {
-			return nil, fmt.Errorf("%w: account and contact belong to different companies", domain.ErrForbidden)
-		}
 	}
 
 	if chat.Status == "" {
@@ -259,12 +248,33 @@ func (u *ChatUsecase) Create(ctx context.Context, chat domain.Chat) (*domain.Cha
 		chat.LastMessageAt = time.Now().UTC()
 	}
 
+	if isNilDependency(u.chats) || isNilDependency(u.contacts) {
+		return nil, errors.New("chat or contact repository is not configured")
+	}
+	acc, err := loadAccount(ctx, u.accounts, chat.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireOwner(ctx, acc.CompanyID); err != nil {
+		return nil, err
+	}
+	contact, err := u.contacts.GetByID(ctx, chat.ContactID)
+	if err != nil {
+		return nil, err
+	}
+	if contact == nil {
+		return nil, fmt.Errorf("%w: contact not found", domain.ErrNotFound)
+	}
+	if acc.CompanyID != contact.CompanyID {
+		return nil, fmt.Errorf("%w: account and contact belong to different companies", domain.ErrForbidden)
+	}
+
 	id, err := u.chats.Create(ctx, chat)
 	if err != nil {
 		return nil, fmt.Errorf("usecase create chat: %w", err)
 	}
 
-	created, err := u.chats.GetByID(ctx, id)
+	created, err := loadChat(ctx, u.chats, id)
 	if err != nil {
 		return nil, fmt.Errorf("get created chat: %w", err)
 	}

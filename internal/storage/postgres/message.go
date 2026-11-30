@@ -49,17 +49,22 @@ func insertMessage(ctx context.Context, db sqlx.QueryerContext, msg domain.Messa
 }
 
 func (s *MessageStorage) ListByChat(ctx context.Context, companyID, chatID int64, limit, offset int) ([]domain.Message, error) {
+	manager, err := domain.ManagerEmployee(ctx, companyID)
+	if err != nil {
+		return nil, err
+	}
 	query := `
 		SELECT m.id, m.chat_id, m.telegram_message_id, m.direction, m.text, m.media_type, m.sent_at
 		FROM messages m
 		JOIN chats c ON c.id = m.chat_id
 		JOIN accounts a ON a.id = c.account_id
 		WHERE m.chat_id = $1 AND a.company_id = $2
+		  AND ($5::bigint IS NULL OR a.employee_id = $5)
 		ORDER BY m.sent_at ASC, m.id ASC
 		LIMIT $3 OFFSET $4
 	`
 	messages := make([]domain.Message, 0)
-	err := s.db.SelectContext(ctx, &messages, query, chatID, companyID, limit, offset)
+	err = s.db.SelectContext(ctx, &messages, query, chatID, companyID, limit, offset, manager)
 	if err != nil {
 		return nil, fmt.Errorf("list messages by chat: %w", err)
 	}
@@ -80,6 +85,10 @@ func (s *MessageStorage) ListLatestByChat(ctx context.Context, companyID, chatID
 	if limit <= 0 {
 		return nil, fmt.Errorf("%w: limit must be positive", domain.ErrValidation)
 	}
+	manager, err := domain.ManagerEmployee(ctx, companyID)
+	if err != nil {
+		return nil, err
+	}
 	query := `
 		SELECT latest.id, latest.chat_id, latest.telegram_message_id, latest.direction, latest.text, latest.media_type, latest.sent_at
 		FROM (
@@ -88,13 +97,14 @@ func (s *MessageStorage) ListLatestByChat(ctx context.Context, companyID, chatID
 			JOIN chats c ON c.id = m.chat_id
 			JOIN accounts a ON a.id = c.account_id
 			WHERE m.chat_id = $1 AND a.company_id = $2
+			  AND ($4::bigint IS NULL OR a.employee_id = $4)
 			ORDER BY m.sent_at DESC, m.id DESC
 			LIMIT $3
 		) AS latest
 		ORDER BY latest.sent_at ASC, latest.id ASC
 	`
 	messages := make([]domain.Message, 0)
-	if err := s.db.SelectContext(ctx, &messages, query, chatID, companyID, limit); err != nil {
+	if err := s.db.SelectContext(ctx, &messages, query, chatID, companyID, limit, manager); err != nil {
 		return nil, mapPgError(fmt.Errorf("list latest messages by chat: %w", err))
 	}
 	return messages, nil
