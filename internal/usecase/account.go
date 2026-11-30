@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -39,19 +40,15 @@ func (u *AccountUsecase) Create(ctx context.Context, input CreateAccountInput) (
 		return nil, fmt.Errorf("%w: phone is required", domain.ErrValidation)
 	}
 
-	var empName string
-	if u.employees != nil {
-		emp, err := u.employees.GetByID(ctx, input.EmployeeID)
-		if err != nil {
-			return nil, err
-		}
-		if emp.CompanyID != input.CompanyID {
-			return nil, fmt.Errorf("%w: employee belongs to a different company", domain.ErrForbidden)
-		}
-		if !emp.IsActive {
-			return nil, fmt.Errorf("%w: employee is inactive", domain.ErrValidation)
-		}
-		empName = emp.Name
+	if err := requireOwner(ctx, input.CompanyID); err != nil {
+		return nil, err
+	}
+	emp, err := activeCompanyEmployee(ctx, u.employees, input.CompanyID, input.EmployeeID)
+	if err != nil {
+		return nil, err
+	}
+	if isNilDependency(u.accounts) {
+		return nil, errors.New("account repository is not configured")
 	}
 
 	acc := domain.Account{
@@ -59,7 +56,7 @@ func (u *AccountUsecase) Create(ctx context.Context, input CreateAccountInput) (
 		EmployeeID:   input.EmployeeID,
 		Phone:        phone,
 		Username:     strings.TrimSpace(input.Username),
-		EmployeeName: empName,
+		EmployeeName: emp.Name,
 		Status:       domain.StatusConnecting,
 	}
 
@@ -68,7 +65,7 @@ func (u *AccountUsecase) Create(ctx context.Context, input CreateAccountInput) (
 		return nil, fmt.Errorf("usecase create account: %w", err)
 	}
 
-	created, err := u.accounts.GetByID(ctx, id)
+	created, err := accountForCompany(ctx, u.accounts, input.CompanyID, id)
 	if err != nil {
 		return nil, fmt.Errorf("get created account: %w", err)
 	}
@@ -83,19 +80,22 @@ func (u *AccountUsecase) GetByID(ctx context.Context, companyID, id int64) (*dom
 	if id <= 0 {
 		return nil, fmt.Errorf("%w: invalid id", domain.ErrValidation)
 	}
-	acc, err := u.accounts.GetByID(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if acc.CompanyID != companyID {
-		return nil, fmt.Errorf("%w: account not found", domain.ErrNotFound)
-	}
-	return acc, nil
+	return accountForCompany(ctx, u.accounts, companyID, id)
 }
 
 func (u *AccountUsecase) List(ctx context.Context, companyID int64) ([]domain.Account, error) {
 	if companyID <= 0 {
 		return nil, fmt.Errorf("%w: invalid company_id", domain.ErrValidation)
+	}
+	employee, err := domain.ManagerEmployee(ctx, companyID)
+	if err != nil {
+		return nil, err
+	}
+	if isNilDependency(u.accounts) {
+		return nil, errors.New("account repository is not configured")
+	}
+	if employee != nil {
+		return u.accounts.ListByEmployee(ctx, companyID, *employee)
 	}
 	return u.accounts.ListByCompany(ctx, companyID)
 }
@@ -108,26 +108,35 @@ func (u *AccountUsecase) AssignEmployee(ctx context.Context, companyID, accountI
 		return fmt.Errorf("%w: invalid account_id or employee_id", domain.ErrValidation)
 	}
 
-	acc, err := u.accounts.GetByID(ctx, accountID)
-	if err != nil {
+	if err := requireOwner(ctx, companyID); err != nil {
 		return err
 	}
-	if acc.CompanyID != companyID {
-		return fmt.Errorf("%w: account not found", domain.ErrNotFound)
+	if _, err := accountForCompany(ctx, u.accounts, companyID, accountID); err != nil {
+		return err
+	}
+	if _, err := activeCompanyEmployee(ctx, u.employees, companyID, employeeID); err != nil {
+		return err
 	}
 
-	if u.employees != nil {
-		emp, err := u.employees.GetByID(ctx, employeeID)
-		if err != nil {
-			return err
-		}
-		if emp.CompanyID != companyID {
-			return fmt.Errorf("%w: employee belongs to a different company", domain.ErrForbidden)
-		}
-		if !emp.IsActive {
-			return fmt.Errorf("%w: employee is inactive", domain.ErrValidation)
-		}
-	}
+	return u.accounts.AssignEmployee(ctx, companyID, accountID, employeeID)
+}
 
-	return u.accounts.AssignEmployee(ctx, accountID, employeeID)
+func activeCompanyEmployee(ctx context.Context, employees EmployeeRepository, companyID, employeeID int64) (*domain.Employee, error) {
+	if isNilDependency(employees) {
+		return nil, errors.New("employee repository is not configured")
+	}
+	emp, err := employees.GetByID(ctx, employeeID)
+	if err != nil {
+		return nil, err
+	}
+	if emp == nil {
+		return nil, fmt.Errorf("%w: employee not found", domain.ErrNotFound)
+	}
+	if emp.CompanyID != companyID {
+		return nil, fmt.Errorf("%w: employee belongs to a different company", domain.ErrForbidden)
+	}
+	if !emp.IsActive {
+		return nil, fmt.Errorf("%w: employee is inactive", domain.ErrValidation)
+	}
+	return emp, nil
 }

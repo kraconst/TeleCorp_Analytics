@@ -15,20 +15,27 @@ import (
 // The existing API uses company 1 until authentication supplies a company ID.
 const alertCompanyID int64 = 1
 
-func (h *Handler) alerts() *usecase.AlertUsecase {
+func (h *Handler) alerts(c *gin.Context) *usecase.AlertUsecase {
 	if h.alertUsecase != nil {
 		return h.alertUsecase
+	}
+	if !h.allowDemo(c) {
+		return nil
 	}
 	return usecase.NewAlertUsecase(h.demoAlerts, nil, nil)
 }
 
 func (h *Handler) ListAlerts(c *gin.Context) {
-	companyID, err := parseCompanyID(c)
+	companyID, err := h.requestCompany(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
 	}
-	alerts, err := h.alerts().ListActiveByCompany(c.Request.Context(), companyID)
+	service := h.alerts(c)
+	if service == nil {
+		return
+	}
+	alerts, err := service.ListActiveByCompany(c.Request.Context(), companyID)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
@@ -42,13 +49,17 @@ func (h *Handler) ResolveAlert(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "id must be a positive number"})
 		return
 	}
-	companyID, err := parseCompanyID(c)
+	companyID, err := h.requestCompany(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
 	}
 
-	if err := h.alerts().Resolve(c.Request.Context(), companyID, id); err != nil {
+	service := h.alerts(c)
+	if service == nil {
+		return
+	}
+	if err := service.Resolve(c.Request.Context(), companyID, id); err != nil {
 		handleUsecaseError(c, err, "alert not found")
 		return
 	}

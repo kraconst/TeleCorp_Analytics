@@ -20,11 +20,17 @@ func NewAccountStorage(db *sqlx.DB) *AccountStorage {
 }
 
 func (s *AccountStorage) Create(ctx context.Context, acc domain.Account) (int64, error) {
+	if err := requireOwnerScope(ctx, acc.CompanyID); err != nil {
+		return 0, err
+	}
 	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return 0, fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback()
+	if err := lockActiveAccountEmployee(ctx, tx, acc.CompanyID, acc.EmployeeID); err != nil {
+		return 0, err
+	}
 
 	query := `
 		INSERT INTO accounts (company_id, employee_id, phone, username, telegram_user_id, status, session, created_at)
@@ -74,50 +80,78 @@ func (s *AccountStorage) GetByID(ctx context.Context, id int64) (*domain.Account
 		       COALESCE(e.name, '') AS employee_name,
 		       a.telegram_user_id, a.status, NULL::bytea AS session, a.last_activity_at, a.created_at
 		FROM accounts a
-		LEFT JOIN employees e ON a.employee_id = e.id
+		LEFT JOIN employees e ON a.employee_id = e.id AND e.company_id = a.company_id
 		WHERE a.id = $1
 	`
+	args := []any{id}
+	var manager *int64
+	if claims, ok := domain.AuthClaimsFrom(ctx); ok {
+		var err error
+		manager, err = domain.ManagerEmployee(ctx, claims.CompanyID)
+		if err != nil {
+			return nil, err
+		}
+		query += " AND a.company_id = $2"
+		args = append(args, claims.CompanyID)
+	}
 	var acc domain.Account
-	err := s.db.GetContext(ctx, &acc, query, id)
+	err := s.db.GetContext(ctx, &acc, query, args...)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.ErrNotFound
 		}
 		return nil, fmt.Errorf("select account by id: %w", err)
 	}
+	if manager != nil && acc.EmployeeID != *manager {
+		return nil, domain.ErrForbidden
+	}
 	return &acc, nil
 }
 
 func (s *AccountStorage) ListByCompany(ctx context.Context, companyID int64) ([]domain.Account, error) {
+	manager, err := domain.ManagerEmployee(ctx, companyID)
+	if err != nil {
+		return nil, err
+	}
+	if manager != nil {
+		return s.ListByEmployee(ctx, companyID, *manager)
+	}
 	query := `
 		SELECT a.id, a.company_id, a.employee_id, a.phone, a.username,
 		       COALESCE(e.name, '') AS employee_name,
 		       a.telegram_user_id, a.status, NULL::bytea AS session, a.last_activity_at, a.created_at
 		FROM accounts a
-		LEFT JOIN employees e ON a.employee_id = e.id
+		LEFT JOIN employees e ON a.employee_id = e.id AND e.company_id = a.company_id
 		WHERE a.company_id = $1
 		ORDER BY a.id ASC
 	`
 	accounts := make([]domain.Account, 0)
-	err := s.db.SelectContext(ctx, &accounts, query, companyID)
+	err = s.db.SelectContext(ctx, &accounts, query, companyID)
 	if err != nil {
 		return nil, fmt.Errorf("list accounts by company: %w", err)
 	}
 	return accounts, nil
 }
 
-func (s *AccountStorage) ListByEmployee(ctx context.Context, employeeID int64) ([]domain.Account, error) {
+func (s *AccountStorage) ListByEmployee(ctx context.Context, companyID, employeeID int64) ([]domain.Account, error) {
+	manager, err := domain.ManagerEmployee(ctx, companyID)
+	if err != nil {
+		return nil, err
+	}
+	if manager != nil && *manager != employeeID {
+		return nil, domain.ErrForbidden
+	}
 	query := `
 		SELECT a.id, a.company_id, a.employee_id, a.phone, a.username,
 		       COALESCE(e.name, '') AS employee_name,
 		       a.telegram_user_id, a.status, NULL::bytea AS session, a.last_activity_at, a.created_at
 		FROM accounts a
-		LEFT JOIN employees e ON a.employee_id = e.id
-		WHERE a.employee_id = $1
+		JOIN employees e ON a.employee_id = e.id AND e.company_id = a.company_id
+		WHERE a.company_id = $1 AND a.employee_id = $2
 		ORDER BY a.id ASC
 	`
 	accounts := make([]domain.Account, 0)
-	err := s.db.SelectContext(ctx, &accounts, query, employeeID)
+	err = s.db.SelectContext(ctx, &accounts, query, companyID, employeeID)
 	if err != nil {
 		return nil, fmt.Errorf("list accounts by employee: %w", err)
 	}
@@ -125,6 +159,9 @@ func (s *AccountStorage) ListByEmployee(ctx context.Context, employeeID int64) (
 }
 
 func (s *AccountStorage) UpdateStatus(ctx context.Context, companyID, id int64, status domain.AccountStatus) error {
+	if err := requireOwnerScope(ctx, companyID); err != nil {
+		return err
+	}
 	query := `UPDATE accounts SET status = $1 WHERE id = $2 AND company_id = $3`
 	res, err := s.db.ExecContext(ctx, query, status, id, companyID)
 	if err != nil {
@@ -196,23 +233,25 @@ func validateTelegramAccountIDs(companyID, accountID int64) error {
 	return nil
 }
 
-func (s *AccountStorage) AssignEmployee(ctx context.Context, accountID, employeeID int64) error {
+func (s *AccountStorage) AssignEmployee(ctx context.Context, companyID, accountID, employeeID int64) error {
+	if err := requireOwnerScope(ctx, companyID); err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback()
 
-	now := time.Now().UTC()
-
 	// Проверяем существование аккаунта и блокируем его для предотвращения параллельных назначений
 	var accID int64
-	if err := tx.GetContext(ctx, &accID, `SELECT id FROM accounts WHERE id = $1 FOR UPDATE`, accountID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return domain.ErrNotFound
-		}
+	if err := tx.GetContext(ctx, &accID, `SELECT id FROM accounts WHERE id = $1 AND company_id = $2 FOR UPDATE`, accountID, companyID); err != nil {
 		return mapPgError(fmt.Errorf("lock account for update: %w", err))
 	}
+	if err := lockActiveAccountEmployee(ctx, tx, companyID, employeeID); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
 
 	// Закрываем предыдущее активное назначение
 	closeQuery := `
@@ -234,13 +273,25 @@ func (s *AccountStorage) AssignEmployee(ctx context.Context, accountID, employee
 	}
 
 	// Обновляем текущего ответственного в таблице accounts
-	updateAccQuery := `UPDATE accounts SET employee_id = $1 WHERE id = $2`
-	if _, err := tx.ExecContext(ctx, updateAccQuery, employeeID, accountID); err != nil {
+	updateAccQuery := `UPDATE accounts SET employee_id = $1 WHERE id = $2 AND company_id = $3`
+	if _, err := tx.ExecContext(ctx, updateAccQuery, employeeID, accountID, companyID); err != nil {
 		return mapPgError(fmt.Errorf("update account employee_id: %w", err))
 	}
 
 	if err := tx.Commit(); err != nil {
 		return mapPgError(fmt.Errorf("commit tx: %w", err))
+	}
+	return nil
+}
+
+func lockActiveAccountEmployee(ctx context.Context, tx *sqlx.Tx, companyID, employeeID int64) error {
+	const query = `SELECT is_active FROM employees WHERE company_id = $1 AND id = $2 FOR SHARE`
+	var active bool
+	if err := tx.GetContext(ctx, &active, query, companyID, employeeID); err != nil {
+		return mapPgError(fmt.Errorf("lock account employee: %w", err))
+	}
+	if !active {
+		return fmt.Errorf("%w: employee is inactive", domain.ErrValidation)
 	}
 	return nil
 }

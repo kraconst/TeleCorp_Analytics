@@ -80,7 +80,7 @@ func TestAlertCreateAcceptsSupportedTypesAndSetsTimestamp(t *testing.T) {
 					t.Fatalf("expected current UTC timestamp, got %v", a.CreatedAt)
 				}
 				return 42, nil
-			}}, nil, nil)
+			}}, testAlertChats(), testAccountsInCompany(7))
 			id, err := u.Create(ctx, domain.Alert{CompanyID: 7, ChatID: 12, Type: kind})
 			if err != nil || id != 42 {
 				t.Fatalf("expected ID 42, got %d, %v", id, err)
@@ -97,7 +97,7 @@ func TestAlertCreatePreservesEventTimeAndRepositoryError(t *testing.T) {
 			t.Fatalf("event time was changed: %v", a.CreatedAt)
 		}
 		return 0, wantErr
-	}}, nil, nil)
+	}}, testAlertChats(), testAccountsInCompany(1))
 	_, err := u.Create(context.Background(), domain.Alert{
 		CompanyID: 1, ChatID: 2, Type: domain.AlertTypeNoReply, CreatedAt: eventTime,
 	})
@@ -221,7 +221,7 @@ func (r *inMemoryAlertRepo) Resolve(_ context.Context, companyID, id int64) erro
 func TestAlertCreateDeduplicatesActiveAlerts(t *testing.T) {
 	ctx := context.Background()
 	repo := &inMemoryAlertRepo{}
-	u := usecase.NewAlertUsecase(repo, nil, nil)
+	u := usecase.NewAlertUsecase(repo, testAlertChats(), testAccountsInCompany(1))
 
 	firstID, err := u.Create(ctx, domain.Alert{CompanyID: 1, ChatID: 10, Type: domain.AlertTypeComplaint})
 	if err != nil || firstID == 0 {
@@ -266,7 +266,7 @@ func TestAlertCreatePropagatesExistsActiveError(t *testing.T) {
 			t.Fatal("Create must not be called when ExistsActive fails")
 			return 0, nil
 		},
-	}, nil, nil)
+	}, testAlertChats(), testAccountsInCompany(1))
 
 	if _, err := u.Create(context.Background(), domain.Alert{CompanyID: 1, ChatID: 5, Type: domain.AlertTypeUrgent}); !errors.Is(err, wantErr) {
 		t.Fatalf("expected wrapped ExistsActive error, got %v", err)
@@ -402,7 +402,7 @@ func TestAlertApplyAIAnalysis_ValidationAndIsolation(t *testing.T) {
 		{"invalid suggested status", 1, 1, &usecase.AIAnalysisResult{SuggestedStatus: &badStatus}, domain.ErrValidation},
 		{"invalid alert type", 1, 1, &usecase.AIAnalysisResult{AlertTypes: []domain.AlertType{"unknown"}}, domain.ErrValidation},
 		{"no_reply not allowed from AI", 1, 1, &usecase.AIAnalysisResult{AlertTypes: []domain.AlertType{domain.AlertTypeNoReply}}, domain.ErrValidation},
-		{"cross company forbidden", 2, 1, &usecase.AIAnalysisResult{}, domain.ErrForbidden},
+		{"cross company hidden", 2, 1, &usecase.AIAnalysisResult{}, domain.ErrNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := u.ApplyAIAnalysis(ctx, tc.companyID, tc.chatID, tc.res)
@@ -410,6 +410,14 @@ func TestAlertApplyAIAnalysis_ValidationAndIsolation(t *testing.T) {
 				t.Fatalf("expected %v, got %v", tc.wantErr, err)
 			}
 		})
+	}
+}
+
+func testAlertChats() *mockChatRepo {
+	return &mockChatRepo{
+		getByIDFn: func(_ context.Context, id int64) (*domain.Chat, error) {
+			return &domain.Chat{ID: id, AccountID: 1}, nil
+		},
 	}
 }
 

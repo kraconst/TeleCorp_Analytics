@@ -19,43 +19,46 @@ func NewAlertStorage(db *sqlx.DB) *AlertStorage {
 }
 
 func (s *AlertStorage) Create(ctx context.Context, alert domain.Alert) (int64, error) {
-	const query = `
-		INSERT INTO alerts (company_id, chat_id, type, created_at)
-		SELECT $1::bigint, $2::bigint, $3::varchar, $4::timestamptz
-		WHERE NOT EXISTS (
-			SELECT 1
-			FROM alerts
-			WHERE chat_id = $2 AND type = $3 AND resolved_at IS NULL
-		)
-		RETURNING id
-	`
 	var id int64
-	err := s.db.QueryRowContext(ctx, query,
-		alert.CompanyID, alert.ChatID, alert.Type, alert.CreatedAt,
-	).Scan(&id)
-	if err != nil {
+	err := withChatAccess(ctx, s.db, alert.CompanyID, alert.ChatID, func(tx *sqlx.Tx) error {
+		const query = `
+			INSERT INTO alerts (company_id, chat_id, type, created_at)
+			VALUES ($1, $2, $3, $4)
+			ON CONFLICT (chat_id, type) WHERE resolved_at IS NULL DO NOTHING
+			RETURNING id
+		`
+		err := tx.GetContext(ctx, &id, query, alert.CompanyID, alert.ChatID, alert.Type, alert.CreatedAt)
 		if errors.Is(err, sql.ErrNoRows) {
-			return 0, nil
+			return nil
 		}
-		mapped := mapPgError(fmt.Errorf("insert alert: %w", err))
-		if errors.Is(mapped, domain.ErrConflict) {
-			return 0, nil
+		if err != nil {
+			return mapPgError(fmt.Errorf("insert alert: %w", err))
 		}
-		return 0, mapped
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
 	return id, nil
 }
 
 func (s *AlertStorage) ExistsActive(ctx context.Context, companyID, chatID int64, alertType domain.AlertType) (bool, error) {
+	managerID, err := domain.ManagerEmployee(ctx, companyID)
+	if err != nil {
+		return false, err
+	}
 	const query = `
 		SELECT EXISTS (
 			SELECT 1
-			FROM alerts
-			WHERE company_id = $1 AND chat_id = $2 AND type = $3 AND resolved_at IS NULL
+			FROM alerts al
+			JOIN chats c ON c.id = al.chat_id
+			JOIN accounts a ON a.id = c.account_id AND a.company_id = al.company_id
+			WHERE al.company_id = $1 AND al.chat_id = $2 AND al.type = $3 AND al.resolved_at IS NULL
+			  AND ($4::bigint IS NULL OR a.employee_id = $4)
 		)
 	`
 	var exists bool
-	if err := s.db.GetContext(ctx, &exists, query, companyID, chatID, alertType); err != nil {
+	if err := s.db.GetContext(ctx, &exists, query, companyID, chatID, alertType, managerID); err != nil {
 		return false, fmt.Errorf("check active alert exists: %w", err)
 	}
 	return exists, nil
@@ -87,35 +90,57 @@ func (s *AlertStorage) FindExpiredNoReplyChats(ctx context.Context) ([]domain.No
 }
 
 func (s *AlertStorage) ListActiveByCompany(ctx context.Context, companyID int64) ([]domain.Alert, error) {
+	managerID, err := domain.ManagerEmployee(ctx, companyID)
+	if err != nil {
+		return nil, err
+	}
 	const query = `
-		SELECT id, company_id, chat_id, type, created_at, resolved_at
-		FROM alerts
-		WHERE company_id = $1 AND resolved_at IS NULL
-		ORDER BY created_at DESC, id DESC
+		SELECT al.id, al.company_id, al.chat_id, al.type, al.created_at, al.resolved_at
+		FROM alerts al
+		JOIN chats c ON c.id = al.chat_id
+		JOIN accounts a ON a.id = c.account_id AND a.company_id = al.company_id
+		WHERE al.company_id = $1 AND al.resolved_at IS NULL
+		  AND ($2::bigint IS NULL OR a.employee_id = $2)
+		ORDER BY al.created_at DESC, al.id DESC
 	`
 	alerts := make([]domain.Alert, 0)
-	if err := s.db.SelectContext(ctx, &alerts, query, companyID); err != nil {
+	if err := s.db.SelectContext(ctx, &alerts, query, companyID, managerID); err != nil {
 		return nil, fmt.Errorf("list active alerts: %w", err)
 	}
 	return alerts, nil
 }
 
 func (s *AlertStorage) Resolve(ctx context.Context, companyID, id int64) error {
+	managerID, err := domain.ManagerEmployee(ctx, companyID)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin alert resolution: %w", err)
+	}
+	defer tx.Rollback()
+
+	var chatID int64
+	const findChat = `SELECT chat_id FROM alerts WHERE company_id = $1 AND id = $2`
+	if err := tx.GetContext(ctx, &chatID, findChat, companyID, id); err != nil {
+		return mapPgError(fmt.Errorf("find alert chat: %w", err))
+	}
+	if err := lockChatAccount(ctx, tx, companyID, chatID, managerID); err != nil {
+		return err
+	}
 	const query = `
 		UPDATE alerts
 		SET resolved_at = COALESCE(resolved_at, NOW())
-		WHERE company_id = $1 AND id = $2
+		WHERE company_id = $1 AND id = $2 AND chat_id = $3
+		RETURNING id
 	`
-	res, err := s.db.ExecContext(ctx, query, companyID, id)
-	if err != nil {
+	var resolvedID int64
+	if err := tx.GetContext(ctx, &resolvedID, query, companyID, id, chatID); err != nil {
 		return mapPgError(fmt.Errorf("resolve alert: %w", err))
 	}
-	rows, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("resolve alert rows affected: %w", err)
-	}
-	if rows == 0 {
-		return domain.ErrNotFound
+	if err := tx.Commit(); err != nil {
+		return mapPgError(fmt.Errorf("commit alert resolution: %w", err))
 	}
 	return nil
 }

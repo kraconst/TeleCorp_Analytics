@@ -14,9 +14,9 @@ type AccountRepository interface {
 	Create(ctx context.Context, acc domain.Account) (int64, error)
 	GetByID(ctx context.Context, id int64) (*domain.Account, error)
 	ListByCompany(ctx context.Context, companyID int64) ([]domain.Account, error)
-	ListByEmployee(ctx context.Context, employeeID int64) ([]domain.Account, error)
+	ListByEmployee(ctx context.Context, companyID, employeeID int64) ([]domain.Account, error)
 	UpdateStatus(ctx context.Context, companyID, id int64, status domain.AccountStatus) error
-	AssignEmployee(ctx context.Context, accountID, employeeID int64) error
+	AssignEmployee(ctx context.Context, companyID, accountID, employeeID int64) error
 }
 
 // TelegramAccountStateRepository ограничивает работу с сессией и её статусом компанией.
@@ -98,10 +98,23 @@ type UserRepository interface {
 	ListByCompany(ctx context.Context, companyID int64) ([]domain.User, error)
 }
 
+// AuthRepository owns the transactions that create companies and credentials.
+type AuthRepository interface {
+	Register(ctx context.Context, company domain.Company, employee domain.Employee, owner domain.User) (domain.Company, domain.User, error)
+	GetByEmail(ctx context.Context, email string) (*domain.User, error)
+	GetByCompanyAndID(ctx context.Context, companyID, userID int64) (*domain.User, error)
+	InviteManager(ctx context.Context, user domain.User) (domain.User, error)
+}
+
 // MessageRepository определяет контракт доступа к сообщениям диалогов.
 type MessageRepository interface {
 	Create(ctx context.Context, msg domain.Message) (int64, error)
 	ListByChat(ctx context.Context, companyID, chatID int64, limit, offset int) ([]domain.Message, error)
+}
+
+// AccessLogRepository records successful authenticated history reads.
+type AccessLogRepository interface {
+	RecordMessageRead(ctx context.Context, companyID, userID, chatID int64) error
 }
 
 // ContactRepository определяет контракт доступа к данным контактов.
@@ -118,7 +131,7 @@ type ChatRepository interface {
 	GetByID(ctx context.Context, id int64) (*domain.Chat, error)
 	ListByCompany(ctx context.Context, companyID int64, status *domain.ChatStatus, employeeID *int64) ([]domain.Chat, error)
 	ListByFilter(ctx context.Context, filter domain.ChatFilter) ([]domain.Chat, error)
-	UpdateStatus(ctx context.Context, id int64, status domain.ChatStatus, source domain.StatusSource) error
+	UpdateStatus(ctx context.Context, companyID, id int64, status domain.ChatStatus, source domain.StatusSource) error
 	UpdateAutoStatus(ctx context.Context, companyID, chatID int64, status domain.ChatStatus) error
 }
 
@@ -143,7 +156,7 @@ type AlertRepository interface {
 
 // ChatSummaryRepository определяет контракт доступа к AI-выжимкам диалогов.
 type ChatSummaryRepository interface {
-	Upsert(ctx context.Context, summary domain.ChatSummary) error
+	Upsert(ctx context.Context, companyID int64, summary domain.ChatSummary) error
 	GetByChatID(ctx context.Context, companyID, chatID int64) (*domain.ChatSummary, error)
 }
 

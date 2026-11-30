@@ -282,7 +282,7 @@ func (m *handlerMockChatRepo) ListByFilter(ctx context.Context, filter domain.Ch
 	}
 	return []domain.Chat{}, nil
 }
-func (m *handlerMockChatRepo) UpdateStatus(ctx context.Context, id int64, status domain.ChatStatus, source domain.StatusSource) error {
+func (m *handlerMockChatRepo) UpdateStatus(ctx context.Context, _ int64, id int64, status domain.ChatStatus, source domain.StatusSource) error {
 	if m.updateStatusFn != nil {
 		return m.updateStatusFn(ctx, id, status, source)
 	}
@@ -299,7 +299,7 @@ func TestUsecaseBackedHandler_Endpoints(t *testing.T) {
 	repo := &handlerMockChatRepo{
 		getByIDFn: func(ctx context.Context, id int64) (*domain.Chat, error) {
 			if id == 55 {
-				return &domain.Chat{ID: 55, Status: domain.ChatStatusWaitingReply, LastMessageAt: time.Now().UTC()}, nil
+				return &domain.Chat{ID: 55, AccountID: 1, Status: domain.ChatStatusWaitingReply, LastMessageAt: time.Now().UTC()}, nil
 			}
 			return nil, domain.ErrNotFound
 		},
@@ -314,7 +314,7 @@ func TestUsecaseBackedHandler_Endpoints(t *testing.T) {
 		},
 	}
 
-	chatUsecase := usecase.NewChatUsecase(repo, nil, nil, nil)
+	chatUsecase := usecase.NewChatUsecase(repo, nil, nil, analyticsAccountRepo{})
 	h := handler.New(nil, nil, nil, nil, chatUsecase, nil, nil, nil, nil, nil)
 	r := setupTestRouter(h)
 
@@ -408,7 +408,7 @@ type handlerMockSummaryRepo struct {
 	getByChatIDFn func(ctx context.Context, companyID, chatID int64) (*domain.ChatSummary, error)
 }
 
-func (m *handlerMockSummaryRepo) Upsert(ctx context.Context, s domain.ChatSummary) error {
+func (m *handlerMockSummaryRepo) Upsert(ctx context.Context, _ int64, s domain.ChatSummary) error {
 	return nil
 }
 func (m *handlerMockSummaryRepo) GetByChatID(ctx context.Context, companyID, chatID int64) (*domain.ChatSummary, error) {
@@ -539,7 +539,7 @@ func TestChatCompositeDetails_Handler(t *testing.T) {
 		},
 	}
 
-	chatUsecase := usecase.NewChatUsecase(chatRepo, contactRepo, summaryRepo, nil)
+	chatUsecase := usecase.NewChatUsecase(chatRepo, contactRepo, summaryRepo, analyticsAccountRepo{})
 	h := handler.New(nil, nil, nil, nil, chatUsecase, nil, nil, nil, nil, nil)
 	r := setupTestRouter(h)
 

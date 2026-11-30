@@ -47,7 +47,7 @@ func (m *mockChatRepo) ListByFilter(ctx context.Context, filter domain.ChatFilte
 	return []domain.Chat{}, nil
 }
 
-func (m *mockChatRepo) UpdateStatus(ctx context.Context, id int64, status domain.ChatStatus, source domain.StatusSource) error {
+func (m *mockChatRepo) UpdateStatus(ctx context.Context, companyID, id int64, status domain.ChatStatus, source domain.StatusSource) error {
 	if m.updateStatusFn != nil {
 		return m.updateStatusFn(ctx, id, status, source)
 	}
@@ -97,7 +97,7 @@ func TestChatUsecase_SetManualStatus(t *testing.T) {
 				return domain.ErrNotFound
 			},
 		}
-		uc := usecase.NewChatUsecase(repo, nil, nil, nil)
+		uc := usecase.NewChatUsecase(repo, nil, nil, testAccountsInCompany(1))
 		err := uc.SetManualStatus(ctx, 1, 999, domain.ChatStatusInterested)
 		if !errors.Is(err, domain.ErrNotFound) {
 			t.Fatalf("expected ErrNotFound, got %v", err)
@@ -135,7 +135,7 @@ func TestChatUsecase_SetManualStatus(t *testing.T) {
 					return nil
 				},
 			}
-			uc := usecase.NewChatUsecase(repo, nil, nil, nil)
+			uc := usecase.NewChatUsecase(repo, nil, nil, testAccountsInCompany(1))
 			err := uc.SetManualStatus(ctx, 1, 10, st)
 			if err != nil {
 				t.Fatalf("unexpected error for %s: %v", st, err)
@@ -394,7 +394,7 @@ func TestChatUsecase_GetByID(t *testing.T) {
 				return nil, domain.ErrNotFound
 			},
 		}
-		uc := usecase.NewChatUsecase(repo, nil, nil, nil)
+		uc := usecase.NewChatUsecase(repo, nil, nil, testAccountsInCompany(1))
 		_, err := uc.GetByID(ctx, 1, 42)
 		if !errors.Is(err, domain.ErrNotFound) {
 			t.Fatalf("expected ErrNotFound, got %v", err)
@@ -404,10 +404,10 @@ func TestChatUsecase_GetByID(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		repo := &mockChatRepo{
 			getByIDFn: func(ctx context.Context, id int64) (*domain.Chat, error) {
-				return &domain.Chat{ID: id, Status: domain.ChatStatusNewLead}, nil
+				return &domain.Chat{ID: id, AccountID: 1, Status: domain.ChatStatusNewLead}, nil
 			},
 		}
-		uc := usecase.NewChatUsecase(repo, nil, nil, nil)
+		uc := usecase.NewChatUsecase(repo, nil, nil, testAccountsInCompany(1))
 		chat, err := uc.GetByID(ctx, 1, 42)
 		if err != nil || chat.ID != 42 {
 			t.Fatalf("unexpected result: %v, %+v", err, chat)
@@ -471,7 +471,12 @@ func TestChatUsecase_Create(t *testing.T) {
 			},
 		}
 
-		uc := usecase.NewChatUsecase(repo, nil, nil, nil)
+		contactRepo := &mockContactRepoForChat{
+			getByIDFn: func(_ context.Context, id int64) (*domain.Contact, error) {
+				return &domain.Contact{ID: id, CompanyID: 1}, nil
+			},
+		}
+		uc := usecase.NewChatUsecase(repo, contactRepo, nil, testAccountsInCompany(1))
 		chat, err := uc.Create(ctx, domain.Chat{AccountID: 1, ContactID: 2})
 		if err != nil || chat.ID != 77 {
 			t.Fatalf("unexpected result: %v, %+v", err, chat)
@@ -500,7 +505,7 @@ func TestChatUsecase_Create(t *testing.T) {
 	t.Run("GetDetails returns composite chat, contact and summary", func(t *testing.T) {
 		repo := &mockChatRepo{
 			getByIDFn: func(ctx context.Context, id int64) (*domain.Chat, error) {
-				return &domain.Chat{ID: 10, ContactID: 20}, nil
+				return &domain.Chat{ID: 10, AccountID: 1, ContactID: 20}, nil
 			},
 		}
 		contactRepo := &mockContactRepoForChat{
@@ -513,7 +518,7 @@ func TestChatUsecase_Create(t *testing.T) {
 				return &domain.ChatSummary{ChatID: 10, Topic: "AI Discussion"}, nil
 			},
 		}
-		uc := usecase.NewChatUsecase(repo, contactRepo, summaryRepo, nil)
+		uc := usecase.NewChatUsecase(repo, contactRepo, summaryRepo, testAccountsInCompany(1))
 		details, err := uc.GetDetails(ctx, 1, 10)
 		if err != nil {
 			t.Fatalf("GetDetails failed: %v", err)
@@ -526,7 +531,7 @@ func TestChatUsecase_Create(t *testing.T) {
 	t.Run("GetDetails ignores contact if company_id does not match", func(t *testing.T) {
 		repo := &mockChatRepo{
 			getByIDFn: func(ctx context.Context, id int64) (*domain.Chat, error) {
-				return &domain.Chat{ID: 10, ContactID: 20}, nil
+				return &domain.Chat{ID: 10, AccountID: 1, ContactID: 20}, nil
 			},
 		}
 		contactRepo := &mockContactRepoForChat{
@@ -534,7 +539,7 @@ func TestChatUsecase_Create(t *testing.T) {
 				return &domain.Contact{ID: 20, CompanyID: 999, Name: "Other Company Contact"}, nil
 			},
 		}
-		uc := usecase.NewChatUsecase(repo, contactRepo, nil, nil)
+		uc := usecase.NewChatUsecase(repo, contactRepo, nil, testAccountsInCompany(1))
 		details, err := uc.GetDetails(ctx, 1, 10)
 		if err != nil {
 			t.Fatalf("GetDetails failed: %v", err)
@@ -543,6 +548,14 @@ func TestChatUsecase_Create(t *testing.T) {
 			t.Fatalf("expected details.Contact to be nil for mismatched company, got %+v", details.Contact)
 		}
 	})
+}
+
+func testAccountsInCompany(companyID int64) *mockAccountRepoForChat {
+	return &mockAccountRepoForChat{
+		getByIDFn: func(_ context.Context, id int64) (*domain.Account, error) {
+			return &domain.Account{ID: id, CompanyID: companyID}, nil
+		},
+	}
 }
 
 type mockAccountRepoForChat struct {
@@ -562,13 +575,13 @@ func (m *mockAccountRepoForChat) GetByID(ctx context.Context, id int64) (*domain
 func (m *mockAccountRepoForChat) ListByCompany(ctx context.Context, companyID int64) ([]domain.Account, error) {
 	return nil, nil
 }
-func (m *mockAccountRepoForChat) ListByEmployee(ctx context.Context, employeeID int64) ([]domain.Account, error) {
+func (m *mockAccountRepoForChat) ListByEmployee(ctx context.Context, companyID, employeeID int64) ([]domain.Account, error) {
 	return nil, nil
 }
 func (m *mockAccountRepoForChat) UpdateStatus(ctx context.Context, companyID, id int64, status domain.AccountStatus) error {
 	return nil
 }
-func (m *mockAccountRepoForChat) AssignEmployee(ctx context.Context, accountID, employeeID int64) error {
+func (m *mockAccountRepoForChat) AssignEmployee(ctx context.Context, companyID, accountID, employeeID int64) error {
 	return nil
 }
 
@@ -596,7 +609,7 @@ type mockSummaryRepoForChat struct {
 	getByChatIDFn func(ctx context.Context, companyID, chatID int64) (*domain.ChatSummary, error)
 }
 
-func (m *mockSummaryRepoForChat) Upsert(ctx context.Context, s domain.ChatSummary) error {
+func (m *mockSummaryRepoForChat) Upsert(ctx context.Context, _ int64, s domain.ChatSummary) error {
 	return nil
 }
 func (m *mockSummaryRepoForChat) GetByChatID(ctx context.Context, companyID, chatID int64) (*domain.ChatSummary, error) {

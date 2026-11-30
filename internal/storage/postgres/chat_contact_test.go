@@ -776,46 +776,61 @@ func TestChatStorage_UpdateStatus(t *testing.T) {
 	storage := postgres.NewChatStorage(db)
 	ctx := context.Background()
 
-	t.Run("successful update with rows affected > 0", func(t *testing.T) {
+	t.Run("successful update of an authorized chat", func(t *testing.T) {
 		var capturedArgs []driver.Value
+		var capturedQuery string
 
-		mock.execHandler = func(query string, args []driver.Value) (driver.Result, error) {
+		mock.queryHandler = func(query string, args []driver.Value) (driver.Rows, error) {
+			if strings.Contains(query, "FOR SHARE OF a") {
+				if len(args) != 2 || args[0] != int64(7) || args[1] != int64(42) {
+					t.Fatalf("account lock received incorrect scope: %v", args)
+				}
+				return &mockRows{cols: []string{"employee_id"}, vals: [][]driver.Value{{int64(12)}}}, nil
+			}
 			capturedArgs = args
-			return mockResult{rowsAffected: 1}, nil
+			capturedQuery = query
+			return &mockRows{cols: []string{"id"}, vals: [][]driver.Value{{int64(42)}}}, nil
 		}
 
-		err := storage.UpdateStatus(ctx, 42, domain.ChatStatusUnhappy, domain.StatusSourceManual)
+		err := storage.UpdateStatus(ctx, 7, 42, domain.ChatStatusUnhappy, domain.StatusSourceManual)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
-		if len(capturedArgs) != 3 {
-			t.Fatalf("expected 3 args, got %d", len(capturedArgs))
+		if len(capturedArgs) != 4 {
+			t.Fatalf("expected 4 args, got %d", len(capturedArgs))
 		}
 		if capturedArgs[0] != string(domain.ChatStatusUnhappy) ||
 			capturedArgs[1] != string(domain.StatusSourceManual) ||
-			(capturedArgs[2] != int64(42) && capturedArgs[2] != 42) {
+			capturedArgs[2] != int64(42) || capturedArgs[3] != int64(7) ||
+			!strings.Contains(capturedQuery, "a.company_id = $4") {
 			t.Errorf("unexpected update args: %#v", capturedArgs)
 		}
 	})
 
-	t.Run("rows affected == 0 translates to domain.ErrNotFound", func(t *testing.T) {
-		mock.execHandler = func(query string, args []driver.Value) (driver.Result, error) {
-			return mockResult{rowsAffected: 0}, nil
+	t.Run("missing scoped chat translates to domain.ErrNotFound", func(t *testing.T) {
+		mock.queryHandler = func(query string, args []driver.Value) (driver.Rows, error) {
+			if !strings.Contains(query, "a.company_id = $1") {
+				t.Fatal("unexpected write for missing chat")
+			}
+			return &mockRows{cols: []string{"employee_id"}}, nil
 		}
 
-		err := storage.UpdateStatus(ctx, 999, domain.ChatStatusLost, domain.StatusSourceManual)
+		err := storage.UpdateStatus(ctx, 7, 999, domain.ChatStatusLost, domain.StatusSourceManual)
 		if !errors.Is(err, domain.ErrNotFound) {
 			t.Fatalf("expected domain.ErrNotFound, got: %v", err)
 		}
 	})
 
-	t.Run("db exec error is wrapped", func(t *testing.T) {
-		mock.execHandler = func(query string, args []driver.Value) (driver.Result, error) {
+	t.Run("db write error is wrapped", func(t *testing.T) {
+		mock.queryHandler = func(query string, args []driver.Value) (driver.Rows, error) {
+			if strings.Contains(query, "FOR SHARE OF a") {
+				return &mockRows{cols: []string{"employee_id"}, vals: [][]driver.Value{{int64(12)}}}, nil
+			}
 			return nil, errors.New("foreign key / db error")
 		}
 
-		err := storage.UpdateStatus(ctx, 1, domain.ChatStatusLost, domain.StatusSourceManual)
+		err := storage.UpdateStatus(ctx, 7, 1, domain.ChatStatusLost, domain.StatusSourceManual)
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
@@ -830,6 +845,9 @@ func TestChatStorage_UpdateAutoStatus(t *testing.T) {
 	defer db.Close()
 	storage := postgres.NewChatStorage(db)
 	ctx := context.Background()
+	mock.queryHandler = func(query string, args []driver.Value) (driver.Rows, error) {
+		return &mockRows{cols: []string{"employee_id"}, vals: [][]driver.Value{{int64(12)}}}, nil
+	}
 
 	t.Run("updates status to auto only when status_source != manual and company matches", func(t *testing.T) {
 		var capturedQuery string

@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -12,6 +13,7 @@ type MessageUsecase struct {
 	messages MessageRepository
 	chats    ChatRepository
 	accounts AccountRepository
+	logs     AccessLogRepository
 }
 
 func NewMessageUsecase(messages MessageRepository, chats ChatRepository, accounts AccountRepository) *MessageUsecase {
@@ -20,6 +22,11 @@ func NewMessageUsecase(messages MessageRepository, chats ChatRepository, account
 		chats:    chats,
 		accounts: accounts,
 	}
+}
+
+// SetAccessLogRepository configures auditing before serving message history.
+func (u *MessageUsecase) SetAccessLogRepository(logs AccessLogRepository) {
+	u.logs = logs
 }
 
 func (u *MessageUsecase) Create(ctx context.Context, msg domain.Message) (int64, error) {
@@ -36,8 +43,19 @@ func (u *MessageUsecase) Create(ctx context.Context, msg domain.Message) (int64,
 		msg.SentAt = time.Now().UTC()
 	}
 
-	if u.chats != nil {
-		if _, err := u.chats.GetByID(ctx, msg.ChatID); err != nil {
+	if isNilDependency(u.messages) {
+		return 0, errors.New("message repository is not configured")
+	}
+	if claims, ok := domain.AuthClaimsFrom(ctx); ok {
+		if _, err := chatForCompany(ctx, u.chats, u.accounts, claims.CompanyID, msg.ChatID); err != nil {
+			return 0, err
+		}
+	} else {
+		chat, err := loadChat(ctx, u.chats, msg.ChatID)
+		if err != nil {
+			return 0, err
+		}
+		if _, err := loadAccount(ctx, u.accounts, chat.AccountID); err != nil {
 			return 0, err
 		}
 	}
@@ -63,21 +81,31 @@ func (u *MessageUsecase) ListByChat(ctx context.Context, companyID, chatID int64
 		return nil, fmt.Errorf("%w: offset must be non-negative", domain.ErrValidation)
 	}
 
-	if u.chats != nil {
-		chat, err := u.chats.GetByID(ctx, chatID)
-		if err != nil {
-			return nil, err
-		}
-		if u.accounts != nil {
-			acc, err := u.accounts.GetByID(ctx, chat.AccountID)
-			if err != nil {
-				return nil, err
-			}
-			if acc.CompanyID != companyID {
-				return nil, fmt.Errorf("%w: chat not found", domain.ErrNotFound)
-			}
-		}
+	if _, err := chatForCompany(ctx, u.chats, u.accounts, companyID, chatID); err != nil {
+		return nil, err
+	}
+	if isNilDependency(u.messages) {
+		return nil, errors.New("message repository is not configured")
+	}
+	claims, authenticated := domain.AuthClaimsFrom(ctx)
+	if authenticated && isNilDependency(u.logs) {
+		return nil, errors.New("access log repository is not configured")
 	}
 
-	return u.messages.ListByChat(ctx, companyID, chatID, limit, offset)
+	messages, err := u.messages.ListByChat(ctx, companyID, chatID, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	if authenticated {
+		if err := recheckManagerChatAccess(ctx, u.chats, u.accounts, companyID, chatID); err != nil {
+			return nil, err
+		}
+		if err := u.logs.RecordMessageRead(ctx, claims.CompanyID, claims.UserID, chatID); err != nil {
+			return nil, fmt.Errorf("record message history access: %v", err)
+		}
+	}
+	if messages == nil {
+		return []domain.Message{}, nil
+	}
+	return messages, nil
 }

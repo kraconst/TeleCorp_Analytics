@@ -66,7 +66,7 @@ func (r *genChatRepo) ListByFilter(context.Context, domain.ChatFilter) ([]domain
 	return nil, errors.New("genChatRepo.ListByFilter: not implemented")
 }
 
-func (r *genChatRepo) UpdateStatus(context.Context, int64, domain.ChatStatus, domain.StatusSource) error {
+func (r *genChatRepo) UpdateStatus(context.Context, int64, int64, domain.ChatStatus, domain.StatusSource) error {
 	return errors.New("genChatRepo.UpdateStatus: not implemented")
 }
 
@@ -101,7 +101,7 @@ func (r *genAccountRepo) ListByCompany(context.Context, int64) ([]domain.Account
 	return nil, errors.New("genAccountRepo.ListByCompany: not implemented")
 }
 
-func (r *genAccountRepo) ListByEmployee(context.Context, int64) ([]domain.Account, error) {
+func (r *genAccountRepo) ListByEmployee(context.Context, int64, int64) ([]domain.Account, error) {
 	return nil, errors.New("genAccountRepo.ListByEmployee: not implemented")
 }
 
@@ -109,7 +109,7 @@ func (r *genAccountRepo) UpdateStatus(context.Context, int64, int64, domain.Acco
 	return errors.New("genAccountRepo.UpdateStatus: not implemented")
 }
 
-func (r *genAccountRepo) AssignEmployee(context.Context, int64, int64) error {
+func (r *genAccountRepo) AssignEmployee(context.Context, int64, int64, int64) error {
 	return errors.New("genAccountRepo.AssignEmployee: not implemented")
 }
 
@@ -123,7 +123,7 @@ type genSummaryRepo struct {
 	storageLocation *time.Location
 }
 
-func (r *genSummaryRepo) Upsert(_ context.Context, s domain.ChatSummary) error {
+func (r *genSummaryRepo) Upsert(_ context.Context, _ int64, s domain.ChatSummary) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.upserts = append(r.upserts, s)
@@ -325,6 +325,39 @@ func newGenEnv() *genEnv {
 			genForeignChatID: genMessages(genForeignChatID, 20),
 		}},
 		summarizer: &genSummarizer{},
+	}
+}
+
+func TestChatSummaryGenerateRechecksManagerAfterProvider(t *testing.T) {
+	env := newGenEnv()
+	employeeID := int64(12)
+	account := env.accounts.accounts[genAccountID]
+	account.EmployeeID = employeeID
+	env.accounts.accounts[genAccountID] = account
+	ctx := domain.WithAuthClaims(context.Background(), domain.AuthClaims{
+		UserID: 3, CompanyID: genCompanyID, Role: domain.RoleManager, EmployeeID: &employeeID,
+	})
+
+	env.summarizer.fn = func(_ int, _ usecase.AnalyzeChatInput) (*usecase.AIAnalysisResult, error) {
+		account.EmployeeID++
+		env.accounts.accounts[genAccountID] = account
+		result := genResult()
+		return &result, nil
+	}
+	uc := env.uc(50)
+	summary, err := uc.Generate(ctx, genCompanyID, genChatID, true)
+	if summary != nil || !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("expected denial after reassignment during analysis, got %+v, %v", summary, err)
+	}
+	upserts, _ := env.summaries.snapshot()
+	if env.summarizer.calls() != 1 || len(upserts) != 0 {
+		t.Fatalf("expected provider call without a save, got calls=%d upserts=%d", env.summarizer.calls(), len(upserts))
+	}
+	if summary, err := uc.Generate(ctx, genCompanyID, genChatID, true); summary != nil || !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("expected denial before a new provider call, got %+v, %v", summary, err)
+	}
+	if env.summarizer.calls() != 1 {
+		t.Fatalf("provider called after access was already revoked")
 	}
 }
 

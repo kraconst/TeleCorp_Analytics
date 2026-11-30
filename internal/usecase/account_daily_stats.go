@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -93,6 +94,9 @@ func (u *AccountDailyStatsUsecase) GetByCompanyAndDateRange(ctx context.Context,
 	if from.After(to) {
 		return nil, fmt.Errorf("%w: 'from' date must be before or equal to 'to' date", domain.ErrValidation)
 	}
+	if err := u.requireCompanyOwner(ctx, companyID); err != nil {
+		return nil, err
+	}
 	return u.repo.GetByCompanyAndDateRange(ctx, companyID, from, to)
 }
 
@@ -106,6 +110,9 @@ func (u *AccountDailyStatsUsecase) GetDashboard(ctx context.Context, companyID i
 	}
 	if from.After(to) {
 		return nil, fmt.Errorf("%w: 'from' date must be before or equal to 'to' date", domain.ErrValidation)
+	}
+	if err := u.requireCompanyOwner(ctx, companyID); err != nil {
+		return nil, err
 	}
 	return u.repo.GetDashboard(ctx, companyID, from, to)
 }
@@ -121,5 +128,18 @@ func (u *AccountDailyStatsUsecase) GetAccountRatings(ctx context.Context, compan
 	if from.After(to) {
 		return nil, fmt.Errorf("%w: 'from' date must be before or equal to 'to' date", domain.ErrValidation)
 	}
+	if err := u.requireCompanyOwner(ctx, companyID); err != nil {
+		return nil, err
+	}
 	return u.repo.GetAccountRatings(ctx, companyID, from, to)
+}
+
+func (u *AccountDailyStatsUsecase) requireCompanyOwner(ctx context.Context, companyID int64) error {
+	if err := requireOwner(ctx, companyID); err != nil {
+		return err
+	}
+	if isNilDependency(u.repo) {
+		return errors.New("account stats repository is not configured")
+	}
+	return nil
 }

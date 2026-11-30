@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jmoiron/sqlx"
 	"github.com/kraconst/GO_server/internal/domain"
 )
@@ -22,10 +21,15 @@ func NewUserStorage(db *sqlx.DB) *UserStorage {
 }
 
 func (s *UserStorage) Create(ctx context.Context, u domain.User) (int64, error) {
-	query := `
+	user, err := insertUser(ctx, s.db, u)
+	return user.ID, err
+}
+
+func insertUser(ctx context.Context, db sqlx.QueryerContext, u domain.User) (domain.User, error) {
+	const query = `
 		INSERT INTO users (company_id, email, password_hash, role, employee_id, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6)
-		RETURNING id
+		RETURNING id, company_id, email, role, employee_id, created_at
 	`
 	createdAt := u.CreatedAt
 	if createdAt.IsZero() {
@@ -36,26 +40,23 @@ func (s *UserStorage) Create(ctx context.Context, u domain.User) (int64, error) 
 		role = domain.RoleManager
 	}
 
-	var id int64
-	err := s.db.QueryRowContext(ctx, query,
+	var user domain.User
+	err := sqlx.GetContext(ctx, db, &user, query,
 		u.CompanyID,
-		u.Email,
+		normalizeUserEmail(u.Email),
 		u.PasswordHash,
 		role,
 		u.EmployeeID,
 		createdAt,
-	).Scan(&id)
+	)
 	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-			return 0, fmt.Errorf("%w: user with email %s already exists", domain.ErrConflict, u.Email)
-		}
-		if strings.Contains(err.Error(), "users_email_key") || strings.Contains(err.Error(), "23505") {
-			return 0, fmt.Errorf("%w: user with email %s already exists", domain.ErrConflict, u.Email)
-		}
-		return 0, mapPgError(fmt.Errorf("insert user: %w", err))
+		return domain.User{}, authStorageError("insert user", err)
 	}
-	return id, nil
+	return user, nil
+}
+
+func normalizeUserEmail(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
 }
 
 func (s *UserStorage) GetByID(ctx context.Context, id int64) (*domain.User, error) {
@@ -76,18 +77,14 @@ func (s *UserStorage) GetByID(ctx context.Context, id int64) (*domain.User, erro
 }
 
 func (s *UserStorage) GetByEmail(ctx context.Context, email string) (*domain.User, error) {
-	query := `
+	const query = `
 		SELECT id, company_id, email, password_hash, role, employee_id, created_at
 		FROM users
-		WHERE email = $1
+		WHERE LOWER(email) = $1
 	`
 	var u domain.User
-	err := s.db.GetContext(ctx, &u, query, email)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, domain.ErrNotFound
-		}
-		return nil, fmt.Errorf("select user by email: %w", err)
+	if err := s.db.GetContext(ctx, &u, query, normalizeUserEmail(email)); err != nil {
+		return nil, authStorageError("select user by email", err)
 	}
 	return &u, nil
 }

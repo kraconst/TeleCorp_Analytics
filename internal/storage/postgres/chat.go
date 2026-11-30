@@ -68,6 +68,9 @@ func (s *ChatStorage) Create(ctx context.Context, chat domain.Chat) (int64, erro
 
 // GetByID returns a chat by ID or domain.ErrNotFound if not found.
 func (s *ChatStorage) GetByID(ctx context.Context, id int64) (*domain.Chat, error) {
+	if claims, ok := domain.AuthClaimsFrom(ctx); ok {
+		return s.getByAuthorizedID(ctx, claims.CompanyID, id)
+	}
 	query := `
 		SELECT id, account_id, contact_id, status, status_source, priority,
 		       last_message_at, awaiting_reply_since, unread_count
@@ -85,8 +88,39 @@ func (s *ChatStorage) GetByID(ctx context.Context, id int64) (*domain.Chat, erro
 	return &chat, nil
 }
 
+func (s *ChatStorage) getByAuthorizedID(ctx context.Context, companyID, id int64) (*domain.Chat, error) {
+	manager, err := domain.ManagerEmployee(ctx, companyID)
+	if err != nil {
+		return nil, err
+	}
+	const query = `
+		SELECT c.id, c.account_id, c.contact_id, c.status, c.status_source, c.priority,
+		       c.last_message_at, c.awaiting_reply_since, c.unread_count, a.employee_id
+		FROM chats c JOIN accounts a ON a.id = c.account_id
+		WHERE c.id = $1 AND a.company_id = $2
+	`
+	var row struct {
+		domain.Chat
+		AssignedEmployeeID int64 `db:"employee_id"`
+	}
+	if err := s.db.GetContext(ctx, &row, query, id, companyID); err != nil {
+		return nil, mapPgError(fmt.Errorf("select company chat by id: %w", err))
+	}
+	if manager != nil && row.AssignedEmployeeID != *manager {
+		return nil, domain.ErrForbidden
+	}
+	return &row.Chat, nil
+}
+
 // ListByCompany joins accounts to filter by company and optional employee and status.
 func (s *ChatStorage) ListByCompany(ctx context.Context, companyID int64, status *domain.ChatStatus, employeeID *int64) ([]domain.Chat, error) {
+	manager, err := domain.ManagerEmployee(ctx, companyID)
+	if err != nil {
+		return nil, err
+	}
+	if manager != nil {
+		employeeID = manager
+	}
 	query := `
 		SELECT c.id, c.account_id, c.contact_id, c.status, c.status_source, c.priority,
 		       c.last_message_at, c.awaiting_reply_since, c.unread_count
@@ -104,7 +138,7 @@ func (s *ChatStorage) ListByCompany(ctx context.Context, companyID int64, status
 	}
 
 	chats := make([]domain.Chat, 0)
-	err := s.db.SelectContext(ctx, &chats, query, companyID, statusVal, employeeID)
+	err = s.db.SelectContext(ctx, &chats, query, companyID, statusVal, employeeID)
 	if err != nil {
 		return nil, fmt.Errorf("list chats by company: %w", err)
 	}
@@ -113,6 +147,13 @@ func (s *ChatStorage) ListByCompany(ctx context.Context, companyID int64, status
 
 // ListByFilter returns company chats matching optional filters, search query, sorting, and pagination.
 func (s *ChatStorage) ListByFilter(ctx context.Context, filter domain.ChatFilter) ([]domain.Chat, error) {
+	manager, err := domain.ManagerEmployee(ctx, filter.CompanyID)
+	if err != nil {
+		return nil, err
+	}
+	if manager != nil {
+		filter.EmployeeID = manager
+	}
 	var qb strings.Builder
 	qb.WriteString(`SELECT c.id, c.account_id, c.contact_id, c.status, c.status_source, c.priority,
        c.last_message_at, c.awaiting_reply_since, c.unread_count
@@ -176,40 +217,38 @@ WHERE a.company_id = $1`)
 }
 
 // UpdateStatus updates chat status and source, returning domain.ErrNotFound if no rows matched.
-func (s *ChatStorage) UpdateStatus(ctx context.Context, id int64, status domain.ChatStatus, source domain.StatusSource) error {
-	query := `
-		UPDATE chats
-		SET status = $1, status_source = $2
-		WHERE id = $3
-	`
-	res, err := s.db.ExecContext(ctx, query, status, source, id)
-	if err != nil {
-		return mapPgError(fmt.Errorf("update chat status: %w", err))
-	}
-	rows, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("check rows affected: %w", err)
-	}
-	if rows == 0 {
-		return domain.ErrNotFound
-	}
-	return nil
+func (s *ChatStorage) UpdateStatus(ctx context.Context, companyID, id int64, status domain.ChatStatus, source domain.StatusSource) error {
+	return withChatAccess(ctx, s.db, companyID, id, func(tx *sqlx.Tx) error {
+		const query = `
+			UPDATE chats c
+			SET status = $1, status_source = $2
+			FROM accounts a
+			WHERE c.id = $3 AND a.id = c.account_id AND a.company_id = $4
+			RETURNING c.id
+		`
+		var updatedID int64
+		if err := tx.GetContext(ctx, &updatedID, query, status, source, id, companyID); err != nil {
+			return mapPgError(fmt.Errorf("update chat status: %w", err))
+		}
+		return nil
+	})
 }
 
-// UpdateAutoStatus updates chat status with status_source = 'auto' strictly when status_source != 'manual'
-// and the chat belongs to companyID. If the status was set manually or belongs to another company, it is skipped.
+// UpdateAutoStatus leaves a manually assigned status intact for an authorized chat.
 func (s *ChatStorage) UpdateAutoStatus(ctx context.Context, companyID, chatID int64, status domain.ChatStatus) error {
-	query := `
-		UPDATE chats c
-		SET status = $1, status_source = 'auto'
-		FROM accounts a
-		WHERE c.id = $2
-		  AND c.account_id = a.id
-		  AND a.company_id = $3
-		  AND c.status_source != 'manual'
-	`
-	if _, err := s.db.ExecContext(ctx, query, status, chatID, companyID); err != nil {
-		return mapPgError(fmt.Errorf("update auto chat status: %w", err))
-	}
-	return nil
+	return withChatAccess(ctx, s.db, companyID, chatID, func(tx *sqlx.Tx) error {
+		const query = `
+			UPDATE chats c
+			SET status = $1, status_source = 'auto'
+			FROM accounts a
+			WHERE c.id = $2
+			  AND c.account_id = a.id
+			  AND a.company_id = $3
+			  AND c.status_source != 'manual'
+		`
+		if _, err := tx.ExecContext(ctx, query, status, chatID, companyID); err != nil {
+			return mapPgError(fmt.Errorf("update auto chat status: %w", err))
+		}
+		return nil
+	})
 }

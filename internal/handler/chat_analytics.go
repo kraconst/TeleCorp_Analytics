@@ -13,12 +13,15 @@ func (h *Handler) GetChatAnalytics(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "id must be a positive number"})
 		return
 	}
-	companyID, err := parseCompanyID(c)
+	companyID, err := h.requestCompany(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
 	}
 	if h.messageUsecase == nil {
+		if !h.allowDemo(c) {
+			return
+		}
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "chat analytics requires message storage"})
 		return
 	}

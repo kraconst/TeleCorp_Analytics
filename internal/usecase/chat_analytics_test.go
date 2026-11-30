@@ -34,13 +34,19 @@ func (s *analyticsMessages) ListByChat(_ context.Context, companyID, _ int64, li
 	return s.messages[offset:end], nil
 }
 
+func newAnalyticsUsecase(repo MessageRepository, companyID int64) *MessageUsecase {
+	chats := &accessTestChats{chat: domain.Chat{ID: 1, AccountID: 5}}
+	accounts := &accessTestAccounts{account: domain.Account{ID: 5, CompanyID: companyID}}
+	return NewMessageUsecase(repo, chats, accounts)
+}
+
 func TestChatAnalyticsLaterPageError(t *testing.T) {
 	repo := &analyticsMessages{
 		messages: make([]domain.Message, 200),
 		err:      errors.New("second page failed"),
 		failAt:   2,
 	}
-	a, err := NewMessageUsecase(repo, nil, nil).Analytics(context.Background(), 1, 1)
+	a, err := newAnalyticsUsecase(repo, 1).Analytics(context.Background(), 1, 1)
 	if a != nil || !errors.Is(err, repo.err) || repo.calls != 2 {
 		t.Fatalf("must discard partial analytics: result=%+v error=%v calls=%d", a, err, repo.calls)
 	}
@@ -54,7 +60,7 @@ func TestChatAnalyticsMediaTypes(t *testing.T) {
 		{Direction: domain.MessageDirectionOut, MediaType: &empty},
 		{Direction: domain.MessageDirectionOut, MediaType: &photo},
 	}}
-	a, err := NewMessageUsecase(repo, nil, nil).Analytics(context.Background(), 1, 1)
+	a, err := newAnalyticsUsecase(repo, 1).Analytics(context.Background(), 1, 1)
 	if err != nil || a.TotalMessages != 3 || a.MediaMessages != 1 {
 		t.Fatalf("media: %+v %v", a, err)
 	}
@@ -73,7 +79,7 @@ func TestChatAnalyticsResponseBursts(t *testing.T) {
 		{Direction: domain.MessageDirectionOut, SentAt: base.Add(6 * time.Minute)},
 		{Direction: domain.MessageDirectionIn, SentAt: base.Add(7 * time.Minute)},
 	}}
-	a, err := NewMessageUsecase(repo, nil, nil).Analytics(context.Background(), 42, 9)
+	a, err := newAnalyticsUsecase(repo, 42).Analytics(context.Background(), 42, 9)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +107,7 @@ func TestChatAnalyticsPagination(t *testing.T) {
 		repo.messages = append(repo.messages, domain.Message{Direction: domain.MessageDirectionIn, SentAt: base})
 	}
 	repo.messages = append(repo.messages, domain.Message{Direction: domain.MessageDirectionOut, SentAt: base.Add(time.Minute)})
-	a, err := NewMessageUsecase(repo, nil, nil).Analytics(context.Background(), 1, 1)
+	a, err := newAnalyticsUsecase(repo, 1).Analytics(context.Background(), 1, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +118,7 @@ func TestChatAnalyticsPagination(t *testing.T) {
 
 func TestChatAnalyticsEmptyAndErrors(t *testing.T) {
 	repo := &analyticsMessages{}
-	u := NewMessageUsecase(repo, nil, nil)
+	u := newAnalyticsUsecase(repo, 1)
 	a, err := u.Analytics(context.Background(), 1, 1)
 	if err != nil || a.DailyActivity == nil || a.AvgResponseSeconds != nil || a.FirstMessageAt != nil {
 		t.Fatalf("empty: %+v %v", a, err)
@@ -137,7 +143,7 @@ func TestChatAnalyticsPendingAndInstantReply(t *testing.T) {
 		{Direction: domain.MessageDirectionIn, SentAt: base},
 		{Direction: domain.MessageDirectionIn, SentAt: base.Add(time.Minute)},
 	}}
-	u := NewMessageUsecase(repo, nil, nil)
+	u := newAnalyticsUsecase(repo, 1)
 	a, err := u.Analytics(context.Background(), 1, 1)
 	if err != nil {
 		t.Fatal(err)

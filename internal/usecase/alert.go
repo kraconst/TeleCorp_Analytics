@@ -63,9 +63,12 @@ func (u *AlertUsecase) createAlert(ctx context.Context, alert domain.Alert, veri
 	}
 
 	if verifyOwnership {
-		if err := u.verifyChatCompany(ctx, alert.CompanyID, alert.ChatID); err != nil {
+		if _, err := chatForCompany(ctx, u.chats, u.accounts, alert.CompanyID, alert.ChatID); err != nil {
 			return 0, err
 		}
+	}
+	if isNilDependency(u.alerts) {
+		return 0, errors.New("alert repository is not configured")
 	}
 
 	exists, err := u.alerts.ExistsActive(ctx, alert.CompanyID, alert.ChatID, alert.Type)
@@ -84,27 +87,6 @@ func (u *AlertUsecase) createAlert(ctx context.Context, alert domain.Alert, veri
 		return 0, fmt.Errorf("usecase create alert: %w", err)
 	}
 	return id, nil
-}
-
-func (u *AlertUsecase) verifyChatCompany(ctx context.Context, companyID, chatID int64) error {
-	if u.chats == nil {
-		return nil
-	}
-	if u.accounts == nil {
-		return errors.New("alert usecase: account repository is not configured")
-	}
-	chat, err := u.chats.GetByID(ctx, chatID)
-	if err != nil {
-		return err
-	}
-	acc, err := u.accounts.GetByID(ctx, chat.AccountID)
-	if err != nil {
-		return err
-	}
-	if acc.CompanyID != companyID {
-		return fmt.Errorf("%w: chat belongs to a different company", domain.ErrForbidden)
-	}
-	return nil
 }
 
 // ApplyAIAnalysis обновляет автостатус диалога (если он не задан вручную) и
@@ -127,12 +109,11 @@ func (u *AlertUsecase) ApplyAIAnalysis(ctx context.Context, companyID, chatID in
 			return fmt.Errorf("%w: invalid AI alert type '%s'", domain.ErrValidation, alertType)
 		}
 	}
-	if u.chats == nil || u.accounts == nil {
-		return errors.New("alert usecase: chat or account repository is not configured")
-	}
-
-	if err := u.verifyChatCompany(ctx, companyID, chatID); err != nil {
+	if _, err := chatForCompany(ctx, u.chats, u.accounts, companyID, chatID); err != nil {
 		return err
+	}
+	if len(result.AlertTypes) > 0 && isNilDependency(u.alerts) {
+		return errors.New("alert repository is not configured")
 	}
 
 	var errs []error
@@ -142,7 +123,7 @@ func (u *AlertUsecase) ApplyAIAnalysis(ctx context.Context, companyID, chatID in
 		}
 	}
 
-	if u.alerts != nil && len(result.AlertTypes) > 0 {
+	if len(result.AlertTypes) > 0 {
 		now := time.Now().UTC()
 		seen := make(map[domain.AlertType]struct{}, len(result.AlertTypes))
 		for _, alertType := range result.AlertTypes {
@@ -170,8 +151,11 @@ func (u *AlertUsecase) CheckNoReplyAlerts(ctx context.Context) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	if u.alerts == nil {
-		return 0, fmt.Errorf("%w: alert repository is unavailable", domain.ErrValidation)
+	if _, authenticated := domain.AuthClaimsFrom(ctx); authenticated {
+		return 0, domain.ErrForbidden
+	}
+	if isNilDependency(u.alerts) {
+		return 0, errors.New("alert repository is not configured")
 	}
 
 	candidates, err := u.alerts.FindExpiredNoReplyChats(ctx)
@@ -210,6 +194,12 @@ func (u *AlertUsecase) ListActiveByCompany(ctx context.Context, companyID int64)
 	if companyID <= 0 {
 		return nil, fmt.Errorf("%w: company_id must be positive", domain.ErrValidation)
 	}
+	if _, err := domain.ManagerEmployee(ctx, companyID); err != nil {
+		return nil, err
+	}
+	if isNilDependency(u.alerts) {
+		return nil, errors.New("alert repository is not configured")
+	}
 	alerts, err := u.alerts.ListActiveByCompany(ctx, companyID)
 	if err != nil {
 		return nil, fmt.Errorf("usecase list active alerts: %w", err)
@@ -224,6 +214,12 @@ func (u *AlertUsecase) ListActiveByCompany(ctx context.Context, companyID int64)
 func (u *AlertUsecase) Resolve(ctx context.Context, companyID, id int64) error {
 	if companyID <= 0 || id <= 0 {
 		return fmt.Errorf("%w: company_id and id must be positive", domain.ErrValidation)
+	}
+	if _, err := domain.ManagerEmployee(ctx, companyID); err != nil {
+		return err
+	}
+	if isNilDependency(u.alerts) {
+		return errors.New("alert repository is not configured")
 	}
 	if err := u.alerts.Resolve(ctx, companyID, id); err != nil {
 		return fmt.Errorf("usecase resolve alert: %w", err)

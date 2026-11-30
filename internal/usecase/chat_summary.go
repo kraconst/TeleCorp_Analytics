@@ -177,6 +177,9 @@ func (u *ChatSummaryUsecase) ApplyAnalysisResult(ctx context.Context, companyID,
 	if handler == nil {
 		return nil
 	}
+	if _, err := chatForCompany(ctx, u.chats, u.accounts, companyID, chatID); err != nil {
+		return err
+	}
 	return handler.HandleAnalysis(ctx, companyID, chatID, *result)
 }
 
@@ -190,22 +193,6 @@ func (u *ChatSummaryUsecase) Upsert(ctx context.Context, companyID int64, summar
 	if summary.LastMessageID < 0 {
 		return fmt.Errorf("%w: invalid last_message_id", domain.ErrValidation)
 	}
-	if u.chats != nil {
-		chat, err := u.chats.GetByID(ctx, summary.ChatID)
-		if err != nil {
-			return err
-		}
-		if u.accounts != nil {
-			acc, err := u.accounts.GetByID(ctx, chat.AccountID)
-			if err != nil {
-				return err
-			}
-			if acc.CompanyID != companyID {
-				return fmt.Errorf("%w: chat not found", domain.ErrNotFound)
-			}
-		}
-	}
-
 	summary.Topic = strings.TrimSpace(summary.Topic)
 	summary.Agreements = strings.TrimSpace(summary.Agreements)
 	summary.NextStep = strings.TrimSpace(summary.NextStep)
@@ -221,38 +208,39 @@ func (u *ChatSummaryUsecase) Upsert(ctx context.Context, companyID int64, summar
 	}
 	summary.GeneratedAt = time.Now().UTC()
 
-	return u.summaries.Upsert(ctx, summary)
+	if isNilDependency(u.summaries) {
+		return errors.New("chat summary repository is not configured")
+	}
+	if _, err := chatForCompany(ctx, u.chats, u.accounts, companyID, summary.ChatID); err != nil {
+		return err
+	}
+	return u.summaries.Upsert(ctx, companyID, summary)
 }
 
 func (u *ChatSummaryUsecase) GetByChatID(ctx context.Context, companyID, chatID int64) (*domain.ChatSummary, error) {
-	if companyID <= 0 {
-		return nil, fmt.Errorf("%w: invalid company_id", domain.ErrValidation)
+	if _, err := chatForCompany(ctx, u.chats, u.accounts, companyID, chatID); err != nil {
+		return nil, err
 	}
-	if chatID <= 0 {
-		return nil, fmt.Errorf("%w: invalid chat_id", domain.ErrValidation)
+	summary, err := u.getStoredSummary(ctx, companyID, chatID)
+	if err != nil {
+		return nil, err
 	}
-	if u.chats != nil {
-		chat, err := u.chats.GetByID(ctx, chatID)
-		if err != nil {
-			return nil, err
-		}
-		if u.accounts != nil {
-			acc, err := u.accounts.GetByID(ctx, chat.AccountID)
-			if err != nil {
-				return nil, err
-			}
-			if acc.CompanyID != companyID {
-				return nil, fmt.Errorf("%w: chat not found", domain.ErrNotFound)
-			}
-		}
+	if err := recheckManagerChatAccess(ctx, u.chats, u.accounts, companyID, chatID); err != nil {
+		return nil, err
 	}
-	return u.getStoredSummary(ctx, companyID, chatID)
+	return summary, nil
 }
 
 func (u *ChatSummaryUsecase) getStoredSummary(ctx context.Context, companyID, chatID int64) (*domain.ChatSummary, error) {
+	if isNilDependency(u.summaries) {
+		return nil, errors.New("chat summary repository is not configured")
+	}
 	summary, err := u.summaries.GetByChatID(ctx, companyID, chatID)
-	if err != nil || summary == nil {
-		return summary, err
+	if err != nil {
+		return nil, err
+	}
+	if summary == nil {
+		return nil, fmt.Errorf("%w: chat summary not found", domain.ErrNotFound)
 	}
 	// Репозиторий может вернуть момент времени в локальной зоне.
 	result := *summary
@@ -272,22 +260,11 @@ func (u *ChatSummaryUsecase) Generate(ctx context.Context, companyID, chatID int
 	}
 
 	// 2. Чат и компания. Без репозиториев проверку пропускать нельзя — это ошибка конфигурации (500).
-	if u.summaries == nil || u.chats == nil || u.accounts == nil {
-		return nil, errors.New("chat summary usecase: summary, chat or account repository is not configured")
+	if isNilDependency(u.summaries) {
+		return nil, errors.New("chat summary repository is not configured")
 	}
-	chat, err := u.chats.GetByID(ctx, chatID)
-	if err != nil {
-		return nil, fmt.Errorf("get chat: %w", err)
-	}
-	if chat == nil {
-		return nil, fmt.Errorf("%w: chat not found", domain.ErrNotFound)
-	}
-	acc, err := u.accounts.GetByID(ctx, chat.AccountID)
-	if err != nil {
-		return nil, fmt.Errorf("get chat account: %w", err)
-	}
-	if acc == nil || acc.CompanyID != companyID {
-		return nil, fmt.Errorf("%w: chat not found", domain.ErrNotFound)
+	if _, err := chatForCompany(ctx, u.chats, u.accounts, companyID, chatID); err != nil {
+		return nil, err
 	}
 
 	// 3. AI отключён — всегда 503, даже при актуальном кэше (Q5).
@@ -319,12 +296,18 @@ func (u *ChatSummaryUsecase) Generate(ctx context.Context, companyID, chatID int
 		}
 		previous = nil
 	}
+	if err := recheckManagerChatAccess(ctx, u.chats, u.accounts, companyID, chatID); err != nil {
+		return nil, err
+	}
 	if !force && previous != nil && previous.LastMessageID == lastMessageID {
 		return previous, nil
 	}
 
 	// 6. AI-анализ. Ошибка возвращается без сохранения.
 	res, err := u.summarizer.AnalyzeChat(ctx, AnalyzeChatInput{Messages: msgs, Previous: previous})
+	if accessErr := recheckManagerChatAccess(ctx, u.chats, u.accounts, companyID, chatID); accessErr != nil {
+		return nil, accessErr
+	}
 	if err != nil {
 		return nil, fmt.Errorf("analyze chat: %w", err)
 	}
@@ -351,7 +334,7 @@ func (u *ChatSummaryUsecase) Generate(ctx context.Context, companyID, chatID int
 		LastMessageID: lastMessageID,
 		GeneratedAt:   time.Now().UTC().Truncate(time.Microsecond),
 	}
-	if err := u.summaries.Upsert(ctx, summary); err != nil {
+	if err := u.summaries.Upsert(ctx, companyID, summary); err != nil {
 		return nil, fmt.Errorf("save chat summary: %w", err)
 	}
 
@@ -363,6 +346,9 @@ func (u *ChatSummaryUsecase) Generate(ctx context.Context, companyID, chatID int
 	}
 
 	// 10. Сохранённое саммари.
+	if err := recheckManagerChatAccess(ctx, u.chats, u.accounts, companyID, chatID); err != nil {
+		return nil, err
+	}
 	return &summary, nil
 }
 

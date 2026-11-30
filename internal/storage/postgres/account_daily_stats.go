@@ -169,7 +169,7 @@ func (s *AccountDailyStatsStorage) GetAccountRatings(ctx context.Context, compan
 					ELSE 0
 				END, 0)::BIGINT AS avg_response_time
 		FROM accounts a
-		LEFT JOIN employees e ON a.employee_id = e.id
+		LEFT JOIN employees e ON a.employee_id = e.id AND e.company_id = a.company_id
 		LEFT JOIN account_daily_stats s ON s.account_id = a.id AND s.day >= $2 AND s.day <= $3
 		WHERE a.company_id = $1
 		GROUP BY a.id, a.username, e.name
