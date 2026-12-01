@@ -14,6 +14,11 @@ import (
 
 var likeEscaper = strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_")
 
+func utcDayStart(t time.Time) time.Time {
+	u := t.UTC()
+	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
+}
+
 type ChatStorage struct {
 	db *sqlx.DB
 }
@@ -156,11 +161,22 @@ func (s *ChatStorage) ListByFilter(ctx context.Context, filter domain.ChatFilter
 	}
 	var qb strings.Builder
 	qb.WriteString(`SELECT c.id, c.account_id, c.contact_id, c.status, c.status_source, c.priority,
-       c.last_message_at, c.awaiting_reply_since, c.unread_count
+       c.last_message_at, c.awaiting_reply_since, c.unread_count,
+       COALESCE(lm.text, '') AS last_message_text
 FROM chats c
 JOIN accounts a ON c.account_id = a.id
 JOIN contacts ct ON c.contact_id = ct.id AND ct.company_id = a.company_id
-WHERE a.company_id = $1`)
+LEFT JOIN LATERAL (
+    SELECT m.text
+    FROM messages m
+    WHERE m.chat_id = c.id
+    ORDER BY m.sent_at DESC, m.id DESC
+    LIMIT 1
+) lm ON TRUE`)
+	if filter.UnansweredOnly {
+		qb.WriteString("\nJOIN companies comp ON comp.id = a.company_id")
+	}
+	qb.WriteString("\nWHERE a.company_id = $1")
 
 	args := []any{filter.CompanyID}
 
@@ -181,7 +197,20 @@ WHERE a.company_id = $1`)
 		fmt.Fprintf(&qb, " AND c.priority = $%d", len(args))
 	}
 	if filter.UnansweredOnly {
-		qb.WriteString(" AND c.awaiting_reply_since IS NOT NULL")
+		qb.WriteString(" AND c.awaiting_reply_since IS NOT NULL AND comp.no_reply_threshold >= 0 AND NOW() - c.awaiting_reply_since > (comp.no_reply_threshold / 1000000000.0) * INTERVAL '1 second'")
+	}
+	if filter.From != nil {
+		args = append(args, utcDayStart(*filter.From))
+		fmt.Fprintf(&qb, " AND c.last_message_at >= $%d", len(args))
+	}
+	if filter.To != nil {
+		// Normalize to UTC calendar day-start and add one day so the exclusive upper bound
+		// (< to+1d 00:00:00Z) covers the entire UTC day even for non-midnight timestamps.
+		args = append(args, utcDayStart(*filter.To).AddDate(0, 0, 1))
+		fmt.Fprintf(&qb, " AND c.last_message_at < $%d", len(args))
+	}
+	if filter.ProblematicOnly {
+		qb.WriteString(" AND (EXISTS (SELECT 1 FROM alerts al WHERE al.chat_id = c.id AND al.company_id = a.company_id AND al.resolved_at IS NULL) OR c.status IN ('unhappy', 'lost', 'action_required') OR EXISTS (SELECT 1 FROM chat_summaries cs WHERE cs.chat_id = c.id AND cs.risk = 'high'))")
 	}
 	if q := strings.TrimSpace(filter.Query); q != "" {
 		pattern := "%" + likeEscaper.Replace(q) + "%"

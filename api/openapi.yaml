@@ -1,0 +1,2466 @@
+openapi: 3.0.3
+info:
+  title: TeleCorp Analytics HTTP API
+  version: 0.2.0
+  description: >-
+    HTTP API for corporate Telegram conversation monitoring and analytics
+    (TeleCorp Analytics / GO_server).
+    Routes are served from the root path (no `/api/v1` prefix).
+    Error responses use a flat JSON object `{"error": "..."}`.
+    Duration fields (`no_reply_threshold`, `avg_response_time`) are serialized
+    as `int64` nanoseconds (`time.Duration`).
+    Every response includes the `X-Request-ID` header.
+    Endpoints marked `[Wave 2A planned]` or fields marked `[Wave 2B planned]`
+    document upcoming Wave 2 contracts from RFC 05.
+servers:
+  - url: http://localhost:8080
+    description: Local development server
+security:
+  - bearerAuth: []
+tags:
+  - name: Observability
+    description: Health checks and Prometheus metrics
+  - name: Auth
+    description: Registration, login, and current user session
+  - name: Companies
+    description: Company settings and tenant metadata
+  - name: Employees
+    description: Company employees management (owner only)
+  - name: Users
+    description: System users and manager invitations (owner only)
+  - name: Accounts
+    description: Corporate Telegram accounts and synchronization
+  - name: Telegram Connect
+    description: Interactive Telegram QR/phone onboarding and disconnect [Wave 2A planned]
+  - name: Chats
+    description: Dialog listing, filtering, details, and manual status updates
+  - name: Messages
+    description: Chronological chat message history and per-chat analytics
+  - name: Chat Summaries
+    description: AI-generated and manual chat summaries
+  - name: Contacts
+    description: External Telegram contacts scoped by company
+  - name: Analytics
+    description: Company dashboard KPIs and account activity ratings (owner only)
+  - name: Alerts
+    description: Active and archived alerts with resolution
+
+paths:
+  /health:
+    get:
+      tags: [Observability]
+      summary: Service and database health check
+      security: []
+      responses:
+        '200':
+          description: Service is healthy
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          description: Database connection unavailable
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+  /metrics:
+    get:
+      tags: [Observability]
+      summary: Prometheus text exposition metrics
+      security: []
+      responses:
+        '200':
+          description: Prometheus metrics payload
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            text/plain; version=0.0.4; charset=utf-8:
+              schema:
+                type: string
+
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Register a new company and owner account
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: Company and owner registered
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegisterResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Authenticate user and issue JWT token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Authenticated successfully
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /me:
+    get:
+      tags: [Auth]
+      summary: Get currently authenticated user and company
+      responses:
+        '200':
+          description: Current user and company
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /accounts:
+    get:
+      tags: [Accounts]
+      summary: List Telegram accounts
+      description: >-
+        Owner sees all accounts of the company; manager sees only accounts
+        assigned to their employee profile. Never returns JSON `null`.
+      parameters:
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      responses:
+        '200':
+          description: List of accounts
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    post:
+      tags: [Accounts]
+      summary: Create a Telegram account (owner only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAccountRequest'
+      responses:
+        '201':
+          description: Account created
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /accounts/{id}:
+    get:
+      tags: [Accounts]
+      summary: Get Telegram account by ID
+      description: >-
+        Returns the account scoped to the caller's company (and assigned
+        employee for managers). Optional `from`/`to` date range parameters and
+        the `metrics` object are `[Wave 2B planned]`.
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+        - $ref: '#/components/parameters/CompanyIDQuery'
+        - name: from
+          in: query
+          required: false
+          description: '[Wave 2B planned] Start date (YYYY-MM-DD, UTC) for account metrics (default: 30 days before `to`).'
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          required: false
+          description: '[Wave 2B planned] End date (YYYY-MM-DD, UTC) for account metrics (default: today UTC).'
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: Account details
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountDetails'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /accounts/{id}/assign:
+    post:
+      tags: [Accounts]
+      summary: Assign an employee to a Telegram account (owner only)
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssignAccountEmployeeRequest'
+      responses:
+        '200':
+          description: Employee assigned
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusResponse'
+              example:
+                status: assigned
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /accounts/{id}/sync:
+    post:
+      tags: [Accounts]
+      summary: Synchronize Telegram dialogs and messages for an account (owner only)
+      description: >-
+        Runs a synchronous MTProto sync for the account. On session failure (`409`),
+        in-flight conflict (`409`), or mid-sync error (`500`) after partial progress,
+        the response body includes the committed `result` object alongside `error`.
+        Mapping `context.DeadlineExceeded` to `504 Gateway Timeout` is `[Wave 2B planned]`.
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      responses:
+        '200':
+          description: Sync completed
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Account inactive, already syncing, or Telegram session requires reconnect (may include partial `result`)
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncPartialErrorResponse'
+        '500':
+          description: Sync failed (includes `result` when partial progress was committed)
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncPartialErrorResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          description: '[Wave 2B planned] Telegram sync timed out'
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncPartialErrorResponse'
+
+  /accounts/{id}/connect:
+    post:
+      tags: [Telegram Connect]
+      summary: '[Wave 2A planned] Start interactive Telegram QR or phone login'
+      description: >-
+        `[Wave 2A planned]` Initiates an interactive MTProto connection session
+        in QR or phone mode for the specified account (owner only).
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConnectAccountRequest'
+      responses:
+        '200':
+          description: Connection flow started
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectAccountResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /accounts/{id}/connect/status:
+    get:
+      tags: [Telegram Connect]
+      summary: '[Wave 2A planned] Poll Telegram connection session state'
+      description: >-
+        `[Wave 2A planned]` Returns the current state of an active or finished
+        interactive Telegram connection attempt (owner only).
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      responses:
+        '200':
+          description: Current connection state
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectAccountStatusResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /accounts/{id}/confirm:
+    post:
+      tags: [Telegram Connect]
+      summary: '[Wave 2A planned] Submit Telegram login code and/or 2FA password'
+      description: >-
+        `[Wave 2A planned]` Submits a phone confirmation code or 2FA password
+        for an in-progress Telegram connection attempt (owner only).
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfirmAccountRequest'
+      responses:
+        '200':
+          description: Confirmation accepted
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfirmAccountResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /accounts/{id}/connect/cancel:
+    post:
+      tags: [Telegram Connect]
+      summary: '[Wave 2A planned] Cancel an active Telegram connection attempt'
+      description: >-
+        `[Wave 2A planned]` Cancels an in-progress QR or phone login attempt
+        without modifying existing history (owner only).
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      responses:
+        '200':
+          description: Connection attempt canceled
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusResponse'
+              example:
+                status: canceled
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /accounts/{id}/disconnect:
+    post:
+      tags: [Telegram Connect]
+      summary: '[Wave 2A planned] Disconnect a Telegram account preserving history'
+      description: >-
+        `[Wave 2A planned]` Clears the stored MTProto session and sets account
+        status to `disconnected` without deleting chats, messages, contacts,
+        or analytics (owner only).
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      responses:
+        '200':
+          description: Account disconnected
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusResponse'
+              example:
+                status: disconnected
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /employees:
+    get:
+      tags: [Employees]
+      summary: List company employees (owner only)
+      parameters:
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      responses:
+        '200':
+          description: List of employees
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Employee'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    post:
+      tags: [Employees]
+      summary: Create an employee (owner only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateEmployeeRequest'
+      responses:
+        '201':
+          description: Employee created
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Employee'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /employees/{id}:
+    get:
+      tags: [Employees]
+      summary: Get employee by ID (owner only)
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      responses:
+        '200':
+          description: Employee details
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Employee'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    put:
+      tags: [Employees]
+      summary: Update employee details (owner only)
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateEmployeeRequest'
+      responses:
+        '200':
+          description: Employee updated
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusResponse'
+              example:
+                status: updated
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    patch:
+      tags: [Employees]
+      summary: Update employee details (alias of PUT, owner only)
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateEmployeeRequest'
+      responses:
+        '200':
+          description: Employee updated
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusResponse'
+              example:
+                status: updated
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /employees/{id}/deactivate:
+    post:
+      tags: [Employees]
+      summary: Deactivate an employee preserving history (owner only)
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      responses:
+        '200':
+          description: Employee deactivated
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusResponse'
+              example:
+                status: deactivated
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /companies:
+    post:
+      tags: [Companies]
+      summary: Create a company (owner only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCompanyRequest'
+      responses:
+        '201':
+          description: Company created
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateCompanyResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /companies/{id}:
+    get:
+      tags: [Companies]
+      summary: Get company by ID
+      description: >-
+        When authenticated or when `AUTH_REQUIRED=true`, only the caller's own
+        company ID is accessible (other IDs return `404`).
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+      responses:
+        '200':
+          description: Company details
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Company'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    patch:
+      tags: [Companies]
+      summary: Partially update company settings (owner of same company only)
+      description: >-
+        Updates one or more of `name`, `timezone`, and `no_reply_threshold`
+        (nanoseconds). Requires at least one field. Rejects empty `name`,
+        invalid IANA timezone or `"Local"`, and negative `no_reply_threshold`.
+        When authenticated or `AUTH_REQUIRED=true`, `id` must match the
+        owner's `company_id` (`403` otherwise).
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateCompanyRequest'
+      responses:
+        '200':
+          description: Updated company
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Company'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /users:
+    get:
+      tags: [Users]
+      summary: List company users (owner only)
+      parameters:
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      responses:
+        '200':
+          description: List of users
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    post:
+      tags: [Users]
+      summary: Create a user with password (owner only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateUserRequest'
+      responses:
+        '201':
+          description: User created
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateUserResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /users/{id}:
+    get:
+      tags: [Users]
+      summary: Get user by ID (owner only)
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      responses:
+        '200':
+          description: User details
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /users/invite:
+    post:
+      tags: [Users]
+      summary: Invite a manager linked to an active employee (owner only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InviteManagerRequest'
+      responses:
+        '201':
+          description: Manager invited
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InviteManagerResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /chats:
+    get:
+      tags: [Chats]
+      summary: List and filter chats
+      description: >-
+        Returns company chats (or only the manager's assigned account chats)
+        with `last_message_text` preview. `unanswered=true` matches chats
+        exceeding `companies.no_reply_threshold` (consistent with dashboard KPI).
+        Never returns JSON `null`.
+      parameters:
+        - $ref: '#/components/parameters/CompanyIDQuery'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ChatStatus'
+        - name: employee_id
+          in: query
+          required: false
+          description: Filter by employee ID (overridden by caller's employee ID for managers).
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: account_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: priority
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ChatPriority'
+        - name: unanswered
+          in: query
+          required: false
+          description: >-
+            When `"true"`, returns chats whose `awaiting_reply_since` exceeds
+            the company's `no_reply_threshold`. Only `"true"` and `"false"` are accepted.
+          schema:
+            type: string
+            enum: ['true', 'false']
+        - name: problematic
+          in: query
+          required: false
+          description: >-
+            When `"true"`, returns chats with an active alert (`resolved_at IS NULL`),
+            a problematic status (`unhappy`, `lost`, `action_required`), or high AI summary risk.
+            Only `"true"` and `"false"` are accepted.
+          schema:
+            type: string
+            enum: ['true', 'false']
+        - name: from
+          in: query
+          required: false
+          description: Filter `last_message_at >= from 00:00:00Z` (strict `YYYY-MM-DD`).
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          required: false
+          description: Filter `last_message_at < (to + 1 day) 00:00:00Z` (strict `YYYY-MM-DD`, must be `>= from`).
+          schema:
+            type: string
+            format: date
+        - name: q
+          in: query
+          required: false
+          description: Case-insensitive search across contact name, username, and message text (max 200 characters).
+          schema:
+            type: string
+            maxLength: 200
+        - name: sort
+          in: query
+          required: false
+          description: Sort order (default `last_message`).
+          schema:
+            type: string
+            enum: [last_message, awaiting_reply]
+            default: last_message
+        - $ref: '#/components/parameters/LimitQuery'
+        - $ref: '#/components/parameters/OffsetQuery'
+      responses:
+        '200':
+          description: Filtered list of chats
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Chat'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /chats/{id}:
+    get:
+      tags: [Chats]
+      summary: Get chat details with optional contact and summary
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      responses:
+        '200':
+          description: Chat details
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatDetails'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /chats/{id}/status:
+    post:
+      tags: [Chats]
+      summary: Manually set chat status
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateChatStatusRequest'
+      responses:
+        '200':
+          description: Chat status updated
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusResponse'
+              example:
+                status: updated
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /chats/{id}/summary:
+    get:
+      tags: [Chat Summaries]
+      summary: Get stored AI summary for a chat
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      responses:
+        '200':
+          description: Chat summary
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatSummary'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    post:
+      tags: [Chat Summaries]
+      summary: Create or update chat summary manually
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpsertChatSummaryRequest'
+      responses:
+        '200':
+          description: Summary saved
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusResponse'
+              example:
+                status: saved
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /chats/{id}/summary/generate:
+    post:
+      tags: [Chat Summaries]
+      summary: Generate AI summary for a chat
+      description: >-
+        Triggers AI summarization for the chat. Request body is ignored.
+        Returns `503` if AI summarization is not configured or unavailable,
+        `502` if the upstream AI provider returns an invalid response.
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+        - $ref: '#/components/parameters/CompanyIDQuery'
+        - name: force
+          in: query
+          required: false
+          description: Force regeneration even when up to date (`true` or `false`).
+          schema:
+            type: string
+            enum: ['true', 'false']
+            default: 'false'
+      responses:
+        '200':
+          description: Generated or cached chat summary
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatSummary'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /chats/{id}/messages:
+    get:
+      tags: [Messages]
+      summary: List chat messages in chronological order
+      description: >-
+        Returns messages ordered by `sent_at ASC, id ASC`. Authenticated reads
+        are recorded in the access audit log. Never returns JSON `null`.
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+        - $ref: '#/components/parameters/CompanyIDQuery'
+        - $ref: '#/components/parameters/LimitQuery'
+        - $ref: '#/components/parameters/OffsetQuery'
+      responses:
+        '200':
+          description: List of messages
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Message'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /chats/{id}/analytics:
+    get:
+      tags: [Messages]
+      summary: Get full-history analytics for a chat
+      description: >-
+        Returns message totals (including `total_messages` for frontend
+        pagination), response times in seconds, and daily activity breakdown.
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      responses:
+        '200':
+          description: Chat analytics
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatAnalytics'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /contacts:
+    get:
+      tags: [Contacts]
+      summary: List company contacts
+      parameters:
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      responses:
+        '200':
+          description: List of contacts
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Contact'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /contacts/{id}:
+    get:
+      tags: [Contacts]
+      summary: Get contact by ID
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      responses:
+        '200':
+          description: Contact details
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Contact'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /analytics/dashboard:
+    get:
+      tags: [Analytics]
+      summary: Get aggregated company dashboard KPIs (owner only)
+      description: >-
+        Defaults to the last 30 days ending today (UTC).
+        `avg_response_time` is returned in nanoseconds (`int64`).
+      parameters:
+        - $ref: '#/components/parameters/CompanyIDQuery'
+        - $ref: '#/components/parameters/FromDateQuery'
+        - $ref: '#/components/parameters/ToDateQuery'
+      responses:
+        '200':
+          description: Dashboard KPI statistics
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardStats'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /analytics/accounts:
+    get:
+      tags: [Analytics]
+      summary: Get account activity ratings for a period (owner only)
+      description: >-
+        Defaults to the last 30 days ending today (UTC).
+        `avg_response_time` is returned in nanoseconds (`int64`).
+      parameters:
+        - $ref: '#/components/parameters/CompanyIDQuery'
+        - $ref: '#/components/parameters/FromDateQuery'
+        - $ref: '#/components/parameters/ToDateQuery'
+      responses:
+        '200':
+          description: Account ratings
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AccountRating'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /alerts:
+    get:
+      tags: [Alerts]
+      summary: List company alerts (active, resolved archive, or all)
+      description: >-
+        Owner sees all company alerts; manager sees only alerts for chats
+        belonging to their assigned accounts. Never returns JSON `null`.
+      parameters:
+        - $ref: '#/components/parameters/CompanyIDQuery'
+        - name: resolved
+          in: query
+          required: false
+          description: >-
+            `false` (default): only active alerts (`created_at DESC, id DESC`);
+            `true`: resolved archive (`resolved_at DESC, id DESC`);
+            `all`: all alerts (`created_at DESC, id DESC`).
+          schema:
+            type: string
+            enum: ['false', 'true', 'all']
+            default: 'false'
+        - name: type
+          in: query
+          required: false
+          description: Optional alert type filter.
+          schema:
+            $ref: '#/components/schemas/AlertType'
+      responses:
+        '200':
+          description: List of alerts
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Alert'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /alerts/{id}/resolve:
+    post:
+      tags: [Alerts]
+      summary: Mark an alert as resolved (idempotent)
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      responses:
+        '200':
+          description: Alert resolved
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusResponse'
+              example:
+                status: resolved
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  headers:
+    X-Request-ID:
+      description: Unique request correlation identifier (propagated from request or generated).
+      schema:
+        type: string
+        maxLength: 64
+
+  parameters:
+    PathID:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+    CompanyIDQuery:
+      name: company_id
+      in: query
+      required: false
+      description: Development-mode company selector (defaults to 1 when unauthenticated; ignored when JWT is present).
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+    FromDateQuery:
+      name: from
+      in: query
+      required: false
+      description: Start date in `YYYY-MM-DD` (UTC). Defaults to 30 days before `to`.
+      schema:
+        type: string
+        format: date
+    ToDateQuery:
+      name: to
+      in: query
+      required: false
+      description: End date in `YYYY-MM-DD` (UTC). Defaults to today (UTC).
+      schema:
+        type: string
+        format: date
+    LimitQuery:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 50
+    OffsetQuery:
+      name: offset
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+
+  responses:
+    BadRequest:
+      description: Validation or malformed input error
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Missing, invalid, or expired Bearer JWT token
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+        WWW-Authenticate:
+          schema:
+            type: string
+            example: Bearer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Insufficient role or tenant scope
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Requested resource not found
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: Resource conflict
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    PayloadTooLarge:
+      description: Request body exceeds 1 MiB limit
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    InternalServerError:
+      description: Internal server error
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    BadGateway:
+      description: Upstream external provider returned an invalid response
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ServiceUnavailable:
+      description: Optional integration or dependency is unavailable
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+
+    StatusResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        db:
+          type: string
+          enum: [ok, unavailable]
+
+    UserRole:
+      type: string
+      enum: [owner, manager]
+
+    User:
+      type: object
+      required: [id, company_id, email, role, created_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        company_id:
+          type: integer
+          format: int64
+        email:
+          type: string
+          format: email
+        role:
+          $ref: '#/components/schemas/UserRole'
+        employee_id:
+          type: integer
+          format: int64
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+
+    Company:
+      type: object
+      required: [id, name, timezone, no_reply_threshold, created_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        timezone:
+          type: string
+          description: IANA timezone name (e.g. `Europe/Moscow`, `UTC`).
+        no_reply_threshold:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Unanswered alert threshold in nanoseconds (`time.Duration`).
+        created_at:
+          type: string
+          format: date-time
+
+    CreateCompanyRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        timezone:
+          type: string
+        no_reply_threshold:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Threshold in nanoseconds (`time.Duration`).
+
+    CreateCompanyResponse:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+
+    UpdateCompanyRequest:
+      type: object
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          maxLength: 255
+        timezone:
+          type: string
+          maxLength: 64
+          description: Valid IANA timezone name (excluding `Local`).
+        no_reply_threshold:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Threshold in nanoseconds (`time.Duration`).
+
+    RegisterRequest:
+      type: object
+      required: [company_name, owner_name, email, password]
+      properties:
+        company_name:
+          type: string
+        owner_name:
+          type: string
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          format: password
+        timezone:
+          type: string
+        no_reply_threshold:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Threshold in nanoseconds (`time.Duration`).
+
+    RegisterResponse:
+      type: object
+      required: [token, user, company]
+      properties:
+        token:
+          type: string
+        user:
+          $ref: '#/components/schemas/User'
+        company:
+          $ref: '#/components/schemas/Company'
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          format: password
+
+    LoginResponse:
+      type: object
+      required: [token, user]
+      properties:
+        token:
+          type: string
+        user:
+          $ref: '#/components/schemas/User'
+
+    MeResponse:
+      type: object
+      required: [user, company]
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        company:
+          $ref: '#/components/schemas/Company'
+
+    CreateUserRequest:
+      type: object
+      required: [email, password]
+      properties:
+        company_id:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Ignored when authenticated via JWT.
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          format: password
+        role:
+          $ref: '#/components/schemas/UserRole'
+        employee_id:
+          type: integer
+          format: int64
+          nullable: true
+
+    CreateUserResponse:
+      type: object
+      required: [id, email]
+      properties:
+        id:
+          type: integer
+          format: int64
+        email:
+          type: string
+          format: email
+
+    InviteManagerRequest:
+      type: object
+      required: [email, password, employee_id]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          format: password
+        employee_id:
+          type: integer
+          format: int64
+          minimum: 1
+
+    InviteManagerResponse:
+      type: object
+      required: [id, email, role, employee_id]
+      properties:
+        id:
+          type: integer
+          format: int64
+        email:
+          type: string
+          format: email
+        role:
+          $ref: '#/components/schemas/UserRole'
+        employee_id:
+          type: integer
+          format: int64
+          nullable: true
+
+    Employee:
+      type: object
+      required: [id, company_id, name, position, is_active]
+      properties:
+        id:
+          type: integer
+          format: int64
+        company_id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        position:
+          type: string
+        is_active:
+          type: boolean
+
+    CreateEmployeeRequest:
+      type: object
+      required: [name]
+      properties:
+        company_id:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Ignored when authenticated via JWT.
+        name:
+          type: string
+        position:
+          type: string
+
+    UpdateEmployeeRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        position:
+          type: string
+
+    AccountStatus:
+      type: string
+      enum: [connecting, active, disconnected, banned]
+
+    Account:
+      type: object
+      required:
+        - id
+        - company_id
+        - employee_id
+        - phone
+        - username
+        - employee_name
+        - telegram_user_id
+        - status
+        - created_at
+      properties:
+        id:
+          type: integer
+          format: int64
+        company_id:
+          type: integer
+          format: int64
+        employee_id:
+          type: integer
+          format: int64
+        phone:
+          type: string
+        username:
+          type: string
+        employee_name:
+          type: string
+        telegram_user_id:
+          type: integer
+          format: int64
+        status:
+          $ref: '#/components/schemas/AccountStatus'
+        last_activity_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+
+    AccountMetrics:
+      type: object
+      description: '[Wave 2B planned] Aggregated period metrics for a single account.'
+      properties:
+        messages_in:
+          type: integer
+        messages_out:
+          type: integer
+        active_chats:
+          type: integer
+        new_contacts:
+          type: integer
+        avg_response_time:
+          type: integer
+          format: int64
+          description: Average response time in nanoseconds (`time.Duration`).
+
+    AccountDetails:
+      allOf:
+        - $ref: '#/components/schemas/Account'
+        - type: object
+          properties:
+            metrics:
+              $ref: '#/components/schemas/AccountMetrics'
+
+    CreateAccountRequest:
+      type: object
+      required: [phone]
+      properties:
+        company_id:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Ignored when authenticated via JWT.
+        employee_id:
+          type: integer
+          format: int64
+          minimum: 1
+        phone:
+          type: string
+        username:
+          type: string
+
+    AssignAccountEmployeeRequest:
+      type: object
+      required: [employee_id]
+      properties:
+        employee_id:
+          type: integer
+          format: int64
+          minimum: 1
+
+    SyncResult:
+      type: object
+      required: [chats_processed, new_messages]
+      properties:
+        chats_processed:
+          type: integer
+        new_messages:
+          type: integer
+        notifications_dropped:
+          type: integer
+
+    SyncPartialErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+        result:
+          $ref: '#/components/schemas/SyncResult'
+
+    ConnectAccountRequest:
+      type: object
+      description: '[Wave 2A planned]'
+      properties:
+        mode:
+          type: string
+          enum: [qr, phone]
+          default: qr
+
+    ConnectAccountResponse:
+      type: object
+      description: '[Wave 2A planned]'
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [waiting_qr, code_required, 2fa_required, active, error, canceled]
+        qr_url:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+
+    ConnectAccountStatusResponse:
+      type: object
+      description: '[Wave 2A planned]'
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [waiting_qr, code_required, 2fa_required, active, error, canceled]
+        qr_url:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        error:
+          type: string
+
+    ConfirmAccountRequest:
+      type: object
+      description: '[Wave 2A planned]'
+      properties:
+        code:
+          type: string
+        password:
+          type: string
+          format: password
+
+    ConfirmAccountResponse:
+      type: object
+      description: '[Wave 2A planned]'
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [waiting_qr, code_required, 2fa_required, active, error, canceled]
+
+    ChatStatus:
+      type: string
+      enum:
+        - new_lead
+        - negotiation
+        - waiting_reply
+        - interested
+        - unhappy
+        - lost
+        - action_required
+
+    StatusSource:
+      type: string
+      enum: [auto, manual]
+
+    ChatPriority:
+      type: string
+      enum: [low, normal, high]
+
+    Chat:
+      type: object
+      required:
+        - id
+        - account_id
+        - contact_id
+        - status
+        - status_source
+        - priority
+        - last_message_at
+        - unread_count
+      properties:
+        id:
+          type: integer
+          format: int64
+        account_id:
+          type: integer
+          format: int64
+        contact_id:
+          type: integer
+          format: int64
+        status:
+          $ref: '#/components/schemas/ChatStatus'
+        status_source:
+          $ref: '#/components/schemas/StatusSource'
+        priority:
+          $ref: '#/components/schemas/ChatPriority'
+        last_message_at:
+          type: string
+          format: date-time
+        last_message_text:
+          type: string
+          description: Preview text of the latest message (`sent_at DESC, id DESC`); omitted when empty.
+        awaiting_reply_since:
+          type: string
+          format: date-time
+          nullable: true
+        unread_count:
+          type: integer
+
+    ChatDetails:
+      allOf:
+        - $ref: '#/components/schemas/Chat'
+        - type: object
+          properties:
+            contact:
+              $ref: '#/components/schemas/Contact'
+            summary:
+              $ref: '#/components/schemas/ChatSummary'
+
+    UpdateChatStatusRequest:
+      type: object
+      required: [status]
+      properties:
+        status:
+          $ref: '#/components/schemas/ChatStatus'
+
+    Contact:
+      type: object
+      required: [id, company_id, telegram_user_id, name, username]
+      properties:
+        id:
+          type: integer
+          format: int64
+        company_id:
+          type: integer
+          format: int64
+        telegram_user_id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        username:
+          type: string
+
+    MessageDirection:
+      type: string
+      enum: [in, out]
+
+    MediaType:
+      type: string
+      description: Open media type identifier (e.g. `photo`, `document`, `voice`).
+      example: photo
+
+    Message:
+      type: object
+      required: [id, chat_id, telegram_message_id, direction, text, sent_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        chat_id:
+          type: integer
+          format: int64
+        telegram_message_id:
+          type: integer
+          format: int64
+        direction:
+          $ref: '#/components/schemas/MessageDirection'
+        text:
+          type: string
+        media_type:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/MediaType'
+        sent_at:
+          type: string
+          format: date-time
+
+    ChatDailyActivity:
+      type: object
+      required: [day, messages_in, messages_out]
+      properties:
+        day:
+          type: string
+          format: date
+        messages_in:
+          type: integer
+        messages_out:
+          type: integer
+
+    ChatAnalytics:
+      type: object
+      required:
+        - chat_id
+        - total_messages
+        - messages_in
+        - messages_out
+        - media_messages
+        - response_count
+        - unanswered_messages
+        - daily_activity
+      properties:
+        chat_id:
+          type: integer
+          format: int64
+        total_messages:
+          type: integer
+        messages_in:
+          type: integer
+        messages_out:
+          type: integer
+        media_messages:
+          type: integer
+        response_count:
+          type: integer
+        avg_response_seconds:
+          type: number
+          format: double
+          nullable: true
+        max_response_seconds:
+          type: number
+          format: double
+          nullable: true
+        unanswered_messages:
+          type: integer
+        awaiting_reply_since:
+          type: string
+          format: date-time
+          nullable: true
+        first_message_at:
+          type: string
+          format: date-time
+          nullable: true
+        last_message_at:
+          type: string
+          format: date-time
+          nullable: true
+        daily_activity:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChatDailyActivity'
+
+    RiskLevel:
+      type: string
+      enum: [low, medium, high]
+
+    ChatSummary:
+      type: object
+      required:
+        - chat_id
+        - topic
+        - agreements
+        - next_step
+        - open_questions
+        - risk
+        - last_message_id
+        - generated_at
+      properties:
+        chat_id:
+          type: integer
+          format: int64
+        topic:
+          type: string
+        agreements:
+          type: string
+        next_step:
+          type: string
+        open_questions:
+          type: string
+        risk:
+          $ref: '#/components/schemas/RiskLevel'
+        last_message_id:
+          type: integer
+          format: int64
+        generated_at:
+          type: string
+          format: date-time
+
+    UpsertChatSummaryRequest:
+      type: object
+      properties:
+        topic:
+          type: string
+        agreements:
+          type: string
+        next_step:
+          type: string
+        open_questions:
+          type: string
+        risk:
+          $ref: '#/components/schemas/RiskLevel'
+        last_message_id:
+          type: integer
+          format: int64
+
+    DashboardStats:
+      type: object
+      required:
+        - messages_in
+        - messages_out
+        - active_chats
+        - new_contacts
+        - avg_response_time
+        - unanswered_chats
+      properties:
+        messages_in:
+          type: integer
+        messages_out:
+          type: integer
+        active_chats:
+          type: integer
+        new_contacts:
+          type: integer
+        avg_response_time:
+          type: integer
+          format: int64
+          description: Average response time in nanoseconds (`time.Duration`).
+        unanswered_chats:
+          type: integer
+
+    AccountRating:
+      type: object
+      required:
+        - account_id
+        - username
+        - employee_name
+        - messages_in
+        - messages_out
+        - total_messages
+        - active_chats
+        - new_contacts
+        - avg_response_time
+      properties:
+        account_id:
+          type: integer
+          format: int64
+        username:
+          type: string
+        employee_name:
+          type: string
+        messages_in:
+          type: integer
+        messages_out:
+          type: integer
+        total_messages:
+          type: integer
+        active_chats:
+          type: integer
+        new_contacts:
+          type: integer
+        avg_response_time:
+          type: integer
+          format: int64
+          description: Average response time in nanoseconds (`time.Duration`).
+
+    AlertType:
+      type: string
+      enum: [no_reply, complaint, refusal, negative, urgent]
+
+    Alert:
+      type: object
+      required: [id, company_id, chat_id, type, created_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        company_id:
+          type: integer
+          format: int64
+        chat_id:
+          type: integer
+          format: int64
+        type:
+          $ref: '#/components/schemas/AlertType'
+        created_at:
+          type: string
+          format: date-time
+        resolved_at:
+          type: string
+          format: date-time
+          nullable: true

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -73,8 +74,9 @@ func TestAlertResolveRejectsInvalidAndMissingIDs(t *testing.T) {
 }
 
 type alertHandlerRepoStub struct {
-	list    func(context.Context, int64) ([]domain.Alert, error)
-	resolve func(context.Context, int64, int64) error
+	list          func(context.Context, int64) ([]domain.Alert, error)
+	listByCompany func(context.Context, int64, domain.AlertFilter) ([]domain.Alert, error)
+	resolve       func(context.Context, int64, int64) error
 }
 
 func (s alertHandlerRepoStub) Create(context.Context, domain.Alert) (int64, error) {
@@ -90,6 +92,13 @@ func (s alertHandlerRepoStub) FindExpiredNoReplyChats(context.Context) ([]domain
 }
 
 func (s alertHandlerRepoStub) ListActiveByCompany(ctx context.Context, companyID int64) ([]domain.Alert, error) {
+	return s.list(ctx, companyID)
+}
+
+func (s alertHandlerRepoStub) ListByCompany(ctx context.Context, companyID int64, filter domain.AlertFilter) ([]domain.Alert, error) {
+	if s.listByCompany != nil {
+		return s.listByCompany(ctx, companyID, filter)
+	}
 	return s.list(ctx, companyID)
 }
 
@@ -171,4 +180,165 @@ func TestAlertDemoSupportsConcurrentReadsAndResolution(t *testing.T) {
 		}()
 	}
 	workers.Wait()
+}
+
+func TestAlertHTTPFilterPropagationAndValidation(t *testing.T) {
+	t.Run("valid resolved and type filters reach repository", func(t *testing.T) {
+		complaint := domain.AlertTypeComplaint
+		urgent := domain.AlertTypeUrgent
+		cases := []struct {
+			name         string
+			path         string
+			wantCompany  int64
+			wantResolved domain.AlertResolvedFilter
+			wantType     *domain.AlertType
+		}{
+			{
+				name:         "default omits query params",
+				path:         "/alerts",
+				wantCompany:  1,
+				wantResolved: domain.AlertResolvedFalse,
+			},
+			{
+				name:         "explicit resolved=false",
+				path:         "/alerts?resolved=false",
+				wantCompany:  1,
+				wantResolved: domain.AlertResolvedFalse,
+			},
+			{
+				name:         "resolved=true",
+				path:         "/alerts?resolved=true",
+				wantCompany:  1,
+				wantResolved: domain.AlertResolvedTrue,
+			},
+			{
+				name:         "resolved=all with type=complaint and company_id",
+				path:         "/alerts?company_id=4&resolved=all&type=complaint",
+				wantCompany:  4,
+				wantResolved: domain.AlertResolvedAll,
+				wantType:     &complaint,
+			},
+			{
+				name:         "type=urgent with default resolved",
+				path:         "/alerts?type=urgent",
+				wantCompany:  1,
+				wantResolved: domain.AlertResolvedFalse,
+				wantType:     &urgent,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var gotCompany int64
+				var gotFilter domain.AlertFilter
+				u := usecase.NewAlertUsecase(alertHandlerRepoStub{
+					listByCompany: func(_ context.Context, companyID int64, filter domain.AlertFilter) ([]domain.Alert, error) {
+						gotCompany = companyID
+						gotFilter = filter
+						return nil, nil
+					},
+				}, nil, nil)
+
+				w := alertRequest(alertTestRouter(u), http.MethodGet, tc.path)
+				if w.Code != http.StatusOK {
+					t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+				}
+				if w.Body.String() != "[]" {
+					t.Fatalf("expected '[]', got %q", w.Body.String())
+				}
+				if gotCompany != tc.wantCompany {
+					t.Errorf("companyID = %d, want %d", gotCompany, tc.wantCompany)
+				}
+				if gotFilter.Resolved != tc.wantResolved {
+					t.Errorf("resolved = %q, want %q", gotFilter.Resolved, tc.wantResolved)
+				}
+				if tc.wantType == nil && gotFilter.Type != nil {
+					t.Errorf("expected nil type, got %q", *gotFilter.Type)
+				}
+				if tc.wantType != nil && (gotFilter.Type == nil || *gotFilter.Type != *tc.wantType) {
+					t.Errorf("type = %v, want %q", gotFilter.Type, *tc.wantType)
+				}
+			})
+		}
+	})
+
+	t.Run("invalid resolved or type rejected with 400 before repository", func(t *testing.T) {
+		called := false
+		u := usecase.NewAlertUsecase(alertHandlerRepoStub{
+			listByCompany: func(context.Context, int64, domain.AlertFilter) ([]domain.Alert, error) {
+				called = true
+				return []domain.Alert{}, nil
+			},
+		}, nil, nil)
+		r := alertTestRouter(u)
+
+		badQueries := []string{
+			"resolved=1",
+			"resolved=0",
+			"resolved=yes",
+			"resolved=TRUE",
+			"resolved=archived",
+			"resolved=" + url.QueryEscape(" true"),
+			"type=unknown",
+			"type=NO_REPLY",
+			"type=" + url.QueryEscape(" complaint"),
+		}
+		for _, q := range badQueries {
+			called = false
+			w := alertRequest(r, http.MethodGet, "/alerts?"+q)
+			if w.Code != http.StatusBadRequest {
+				t.Errorf("query %q: expected 400, got %d: %s", q, w.Code, w.Body.String())
+			}
+			if called {
+				t.Errorf("query %q: expected repository not to be called", q)
+			}
+		}
+	})
+}
+
+func TestAlertDemoArchiveAndTypeFiltering(t *testing.T) {
+	r := alertTestRouter(nil)
+
+	// Resolve alert 1 (no_reply), leaving alert 2 (complaint) active.
+	if w := alertRequest(r, http.MethodPost, "/alerts/1/resolve"); w.Code != http.StatusOK {
+		t.Fatalf("failed to resolve alert 1: %d %s", w.Code, w.Body.String())
+	}
+
+	decode := func(t *testing.T, path string) []domain.Alert {
+		t.Helper()
+		w := alertRequest(r, http.MethodGet, path)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s returned %d: %s", path, w.Code, w.Body.String())
+		}
+		var out []domain.Alert
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		return out
+	}
+
+	active := decode(t, "/alerts?resolved=false")
+	if len(active) != 1 || active[0].ID != 2 || active[0].ResolvedAt != nil {
+		t.Fatalf("unexpected active alerts: %+v", active)
+	}
+
+	resolved := decode(t, "/alerts?resolved=true")
+	if len(resolved) != 1 || resolved[0].ID != 1 || resolved[0].ResolvedAt == nil {
+		t.Fatalf("unexpected resolved alerts: %+v", resolved)
+	}
+
+	all := decode(t, "/alerts?resolved=all")
+	if len(all) != 2 || all[0].ID != 2 || all[1].ID != 1 {
+		t.Fatalf("unexpected all alerts: %+v", all)
+	}
+
+	byType := decode(t, "/alerts?resolved=all&type=complaint")
+	if len(byType) != 1 || byType[0].ID != 2 {
+		t.Fatalf("unexpected complaint alerts: %+v", byType)
+	}
+
+	wEmpty := alertRequest(r, http.MethodGet, "/alerts?resolved=true&type=complaint")
+	if wEmpty.Code != http.StatusOK || wEmpty.Body.String() != "[]" {
+		t.Fatalf("expected [] for resolved complaints, got %d %s", wEmpty.Code, wEmpty.Body.String())
+	}
 }

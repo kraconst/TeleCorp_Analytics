@@ -14,3 +14,10 @@ type Company struct {
 	NoReplyThreshold time.Duration `json:"no_reply_threshold" db:"no_reply_threshold"`
 	CreatedAt        time.Time     `json:"created_at" db:"created_at"`
 }
+
+// CompanyPatch задаёт поля частичного обновления настроек компании (PATCH /companies/:id).
+type CompanyPatch struct {
+	Name             *string        `json:"name,omitempty"`
+	Timezone         *string        `json:"timezone,omitempty"`
+	NoReplyThreshold *time.Duration `json:"no_reply_threshold,omitempty"`
+}

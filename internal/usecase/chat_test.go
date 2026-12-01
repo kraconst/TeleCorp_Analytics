@@ -375,6 +375,119 @@ func TestChatUsecase_ListByFilter(t *testing.T) {
 			t.Fatalf("expected repoErr, got %v", err)
 		}
 	})
+
+	t.Run("validates from and to date range and propagates problematic_only", func(t *testing.T) {
+		day1 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+		day2 := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
+
+		ucReject := usecase.NewChatUsecase(&mockChatRepo{
+			listByFilterFn: func(context.Context, domain.ChatFilter) ([]domain.Chat, error) {
+				t.Fatal("repository must not be called when from > to")
+				return nil, nil
+			},
+		}, nil, nil, nil)
+		if _, err := ucReject.ListByFilter(ctx, domain.ChatFilter{
+			CompanyID: 1,
+			From:      &day2,
+			To:        &day1,
+		}); !errors.Is(err, domain.ErrValidation) {
+			t.Fatalf("from > to: expected ErrValidation, got %v", err)
+		}
+
+		var gotFilter domain.ChatFilter
+		ucAllow := usecase.NewChatUsecase(&mockChatRepo{
+			listByFilterFn: func(_ context.Context, filter domain.ChatFilter) ([]domain.Chat, error) {
+				gotFilter = filter
+				return []domain.Chat{}, nil
+			},
+		}, nil, nil, nil)
+
+		// Equal from == to is valid.
+		if _, err := ucAllow.ListByFilter(ctx, domain.ChatFilter{
+			CompanyID: 1,
+			From:      &day1,
+			To:        &day1,
+		}); err != nil {
+			t.Fatalf("from == to: unexpected error %v", err)
+		}
+		if gotFilter.From == nil || !gotFilter.From.Equal(day1) || gotFilter.To == nil || !gotFilter.To.Equal(day1) {
+			t.Fatalf("expected from/to=%v, got %+v", day1, gotFilter)
+		}
+
+		// Valid range from < to + ProblematicOnly=true propagated.
+		if _, err := ucAllow.ListByFilter(ctx, domain.ChatFilter{
+			CompanyID:       1,
+			From:            &day1,
+			To:              &day2,
+			ProblematicOnly: true,
+		}); err != nil {
+			t.Fatalf("from < to with problematic_only: unexpected error %v", err)
+		}
+		if gotFilter.From == nil || !gotFilter.From.Equal(day1) || gotFilter.To == nil || !gotFilter.To.Equal(day2) || !gotFilter.ProblematicOnly {
+			t.Fatalf("filter propagation mismatch: %+v", gotFilter)
+		}
+	})
+
+	t.Run("normalizes from and to to UTC midnight without mutating caller pointers", func(t *testing.T) {
+		var gotFilter domain.ChatFilter
+		uc := usecase.NewChatUsecase(&mockChatRepo{
+			listByFilterFn: func(_ context.Context, filter domain.ChatFilter) ([]domain.Chat, error) {
+				gotFilter = filter
+				return []domain.Chat{}, nil
+			},
+		}, nil, nil, nil)
+
+		// Same UTC day where raw From is later in the day than raw To.
+		rawFrom := time.Date(2026, 11, 5, 18, 45, 30, 0, time.UTC)
+		rawTo := time.Date(2026, 11, 5, 9, 15, 0, 0, time.UTC)
+		origFrom := rawFrom
+		origTo := rawTo
+
+		if _, err := uc.ListByFilter(ctx, domain.ChatFilter{
+			CompanyID: 1,
+			From:      &rawFrom,
+			To:        &rawTo,
+		}); err != nil {
+			t.Fatalf("same-day non-midnight timestamps should succeed after UTC day normalization, got %v", err)
+		}
+
+		wantDay := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
+		if gotFilter.From == nil || !gotFilter.From.Equal(wantDay) || gotFilter.From.Location() != time.UTC {
+			t.Fatalf("expected normalized From=%v UTC, got %v", wantDay, gotFilter.From)
+		}
+		if gotFilter.To == nil || !gotFilter.To.Equal(wantDay) || gotFilter.To.Location() != time.UTC {
+			t.Fatalf("expected normalized To=%v UTC, got %v", wantDay, gotFilter.To)
+		}
+		if !rawFrom.Equal(origFrom) || !rawTo.Equal(origTo) {
+			t.Fatalf("caller timestamps must not be mutated: from=%v to=%v", rawFrom, rawTo)
+		}
+
+		// Non-UTC timezone timestamps convert to UTC calendar-day midnight.
+		plus3 := time.FixedZone("UTC+3", 3*3600)
+		tzFrom := time.Date(2026, 11, 5, 2, 0, 0, 0, plus3)  // 2026-11-04 23:00:00Z -> 2026-11-04 00:00:00Z
+		tzTo := time.Date(2026, 11, 5, 23, 59, 59, 0, plus3) // 2026-11-05 20:59:59Z -> 2026-11-05 00:00:00Z
+		origTZFrom := tzFrom
+		origTZTo := tzTo
+
+		if _, err := uc.ListByFilter(ctx, domain.ChatFilter{
+			CompanyID: 1,
+			From:      &tzFrom,
+			To:        &tzTo,
+		}); err != nil {
+			t.Fatalf("non-UTC timestamps failed: %v", err)
+		}
+		wantFrom := time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC)
+		wantTo := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
+		if gotFilter.From == nil || !gotFilter.From.Equal(wantFrom) || gotFilter.From.Location() != time.UTC {
+			t.Fatalf("expected normalized From=%v UTC, got %v", wantFrom, gotFilter.From)
+		}
+		if gotFilter.To == nil || !gotFilter.To.Equal(wantTo) || gotFilter.To.Location() != time.UTC {
+			t.Fatalf("expected normalized To=%v UTC, got %v", wantTo, gotFilter.To)
+		}
+		if !tzFrom.Equal(origTZFrom) || tzFrom.Location() != plus3 || !tzTo.Equal(origTZTo) || tzTo.Location() != plus3 {
+			t.Fatalf("caller non-UTC timestamps must not be mutated")
+		}
+	})
 }
 
 func TestChatUsecase_GetByID(t *testing.T) {

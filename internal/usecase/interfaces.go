@@ -88,6 +88,7 @@ type EmployeeRepository interface {
 type CompanyRepository interface {
 	Create(ctx context.Context, comp domain.Company) (int64, error)
 	GetByID(ctx context.Context, id int64) (*domain.Company, error)
+	Update(ctx context.Context, id int64, patch domain.CompanyPatch) (*domain.Company, error)
 }
 
 // UserRepository определяет контракт доступа к пользователям системы.
@@ -151,6 +152,7 @@ type AlertRepository interface {
 	ExistsActive(ctx context.Context, companyID, chatID int64, alertType domain.AlertType) (bool, error)
 	FindExpiredNoReplyChats(ctx context.Context) ([]domain.NoReplyChat, error)
 	ListActiveByCompany(ctx context.Context, companyID int64) ([]domain.Alert, error)
+	ListByCompany(ctx context.Context, companyID int64, filter domain.AlertFilter) ([]domain.Alert, error)
 	Resolve(ctx context.Context, companyID, id int64) error
 }
 

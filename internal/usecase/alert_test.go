@@ -11,11 +11,12 @@ import (
 )
 
 type alertRepoStub struct {
-	create       func(context.Context, domain.Alert) (int64, error)
-	existsActive func(context.Context, int64, int64, domain.AlertType) (bool, error)
-	findExpired  func(context.Context) ([]domain.NoReplyChat, error)
-	list         func(context.Context, int64) ([]domain.Alert, error)
-	resolve      func(context.Context, int64, int64) error
+	create        func(context.Context, domain.Alert) (int64, error)
+	existsActive  func(context.Context, int64, int64, domain.AlertType) (bool, error)
+	findExpired   func(context.Context) ([]domain.NoReplyChat, error)
+	list          func(context.Context, int64) ([]domain.Alert, error)
+	listByCompany func(context.Context, int64, domain.AlertFilter) ([]domain.Alert, error)
+	resolve       func(context.Context, int64, int64) error
 }
 
 func (s alertRepoStub) Create(ctx context.Context, a domain.Alert) (int64, error) {
@@ -38,6 +39,13 @@ func (s alertRepoStub) FindExpiredNoReplyChats(ctx context.Context) ([]domain.No
 
 func (s alertRepoStub) ListActiveByCompany(ctx context.Context, companyID int64) ([]domain.Alert, error) {
 	return s.list(ctx, companyID)
+}
+
+func (s alertRepoStub) ListByCompany(ctx context.Context, companyID int64, filter domain.AlertFilter) ([]domain.Alert, error) {
+	if s.listByCompany != nil {
+		return s.listByCompany(ctx, companyID, filter)
+	}
+	return nil, nil
 }
 
 func (s alertRepoStub) Resolve(ctx context.Context, companyID, id int64) error {
@@ -201,6 +209,31 @@ func (r *inMemoryAlertRepo) ListActiveByCompany(_ context.Context, companyID int
 		if a.CompanyID == companyID && a.ResolvedAt == nil {
 			out = append(out, a)
 		}
+	}
+	return out, nil
+}
+
+func (r *inMemoryAlertRepo) ListByCompany(_ context.Context, companyID int64, filter domain.AlertFilter) ([]domain.Alert, error) {
+	out := make([]domain.Alert, 0)
+	for _, a := range r.alerts {
+		if a.CompanyID != companyID {
+			continue
+		}
+		switch filter.Resolved {
+		case "", domain.AlertResolvedFalse:
+			if a.ResolvedAt != nil {
+				continue
+			}
+		case domain.AlertResolvedTrue:
+			if a.ResolvedAt == nil {
+				continue
+			}
+		case domain.AlertResolvedAll:
+		}
+		if filter.Type != nil && a.Type != *filter.Type {
+			continue
+		}
+		out = append(out, a)
 	}
 	return out, nil
 }
@@ -502,6 +535,179 @@ func TestAlertCheckNoReplyAlerts(t *testing.T) {
 		u := usecase.NewAlertUsecase(&inMemoryAlertRepo{}, nil, nil)
 		if _, err := u.CheckNoReplyAlerts(cancelCtx); !errors.Is(err, context.Canceled) {
 			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+	})
+}
+
+func TestAlertUsecase_ListByCompany(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("invalid company_id rejected", func(t *testing.T) {
+		u := usecase.NewAlertUsecase(alertRepoStub{
+			listByCompany: func(context.Context, int64, domain.AlertFilter) ([]domain.Alert, error) {
+				t.Fatal("repo must not be called")
+				return nil, nil
+			},
+		}, nil, nil)
+		for _, cid := range []int64{0, -5} {
+			if _, err := u.ListByCompany(ctx, cid, domain.AlertFilter{}); !errors.Is(err, domain.ErrValidation) {
+				t.Fatalf("companyID=%d: expected ErrValidation, got %v", cid, err)
+			}
+		}
+	})
+
+	t.Run("invalid resolved filter rejected", func(t *testing.T) {
+		u := usecase.NewAlertUsecase(alertRepoStub{
+			listByCompany: func(context.Context, int64, domain.AlertFilter) ([]domain.Alert, error) {
+				t.Fatal("repo must not be called")
+				return nil, nil
+			},
+		}, nil, nil)
+		for _, rf := range []domain.AlertResolvedFilter{"yes", "TRUE", "open", "invalid"} {
+			if _, err := u.ListByCompany(ctx, 1, domain.AlertFilter{Resolved: rf}); !errors.Is(err, domain.ErrValidation) {
+				t.Fatalf("resolved=%q: expected ErrValidation, got %v", rf, err)
+			}
+		}
+	})
+
+	t.Run("invalid alert type rejected", func(t *testing.T) {
+		u := usecase.NewAlertUsecase(alertRepoStub{
+			listByCompany: func(context.Context, int64, domain.AlertFilter) ([]domain.Alert, error) {
+				t.Fatal("repo must not be called")
+				return nil, nil
+			},
+		}, nil, nil)
+		for _, at := range []domain.AlertType{"", "unknown", "warning"} {
+			kind := at
+			if _, err := u.ListByCompany(ctx, 1, domain.AlertFilter{Type: &kind}); !errors.Is(err, domain.ErrValidation) {
+				t.Fatalf("type=%q: expected ErrValidation, got %v", at, err)
+			}
+		}
+	})
+
+	t.Run("normalizes empty resolved to false and nil slice to empty", func(t *testing.T) {
+		var gotFilter domain.AlertFilter
+		u := usecase.NewAlertUsecase(alertRepoStub{
+			listByCompany: func(_ context.Context, companyID int64, filter domain.AlertFilter) ([]domain.Alert, error) {
+				if companyID != 7 {
+					t.Fatalf("expected companyID=7, got %d", companyID)
+				}
+				gotFilter = filter
+				return nil, nil
+			},
+		}, nil, nil)
+
+		alerts, err := u.ListByCompany(ctx, 7, domain.AlertFilter{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if alerts == nil || len(alerts) != 0 {
+			t.Fatalf("expected non-nil empty slice, got %#v", alerts)
+		}
+		if gotFilter.Resolved != domain.AlertResolvedFalse {
+			t.Fatalf("expected default resolved=%q, got %q", domain.AlertResolvedFalse, gotFilter.Resolved)
+		}
+	})
+
+	t.Run("accepts all valid resolved modes and alert types", func(t *testing.T) {
+		now := time.Now().UTC()
+		repo := &inMemoryAlertRepo{
+			alerts: []domain.Alert{
+				{ID: 1, CompanyID: 1, ChatID: 10, Type: domain.AlertTypeNoReply, CreatedAt: now},
+				{ID: 2, CompanyID: 1, ChatID: 11, Type: domain.AlertTypeComplaint, CreatedAt: now, ResolvedAt: &now},
+				{ID: 3, CompanyID: 1, ChatID: 12, Type: domain.AlertTypeUrgent, CreatedAt: now},
+				{ID: 4, CompanyID: 2, ChatID: 20, Type: domain.AlertTypeNoReply, CreatedAt: now},
+			},
+		}
+		u := usecase.NewAlertUsecase(repo, nil, nil)
+
+		active, err := u.ListByCompany(ctx, 1, domain.AlertFilter{Resolved: domain.AlertResolvedFalse})
+		if err != nil || len(active) != 2 {
+			t.Fatalf("resolved=false: expected 2, got len=%d err=%v", len(active), err)
+		}
+
+		closed, err := u.ListByCompany(ctx, 1, domain.AlertFilter{Resolved: domain.AlertResolvedTrue})
+		if err != nil || len(closed) != 1 || closed[0].ID != 2 {
+			t.Fatalf("resolved=true: expected [2], got %+v err=%v", closed, err)
+		}
+
+		all, err := u.ListByCompany(ctx, 1, domain.AlertFilter{Resolved: domain.AlertResolvedAll})
+		if err != nil || len(all) != 3 {
+			t.Fatalf("resolved=all: expected 3, got len=%d err=%v", len(all), err)
+		}
+
+		for _, kind := range []domain.AlertType{
+			domain.AlertTypeNoReply,
+			domain.AlertTypeComplaint,
+			domain.AlertTypeRefusal,
+			domain.AlertTypeNegative,
+			domain.AlertTypeUrgent,
+		} {
+			at := kind
+			if _, err := u.ListByCompany(ctx, 1, domain.AlertFilter{Resolved: domain.AlertResolvedAll, Type: &at}); err != nil {
+				t.Fatalf("type=%s: unexpected error: %v", kind, err)
+			}
+		}
+
+		complaintType := domain.AlertTypeComplaint
+		filtered, err := u.ListByCompany(ctx, 1, domain.AlertFilter{Resolved: domain.AlertResolvedTrue, Type: &complaintType})
+		if err != nil || len(filtered) != 1 || filtered[0].ID != 2 {
+			t.Fatalf("resolved=true&type=complaint: expected [2], got %+v err=%v", filtered, err)
+		}
+	})
+
+	t.Run("rbac blocks manager with nil employee and cross-company access", func(t *testing.T) {
+		u := usecase.NewAlertUsecase(alertRepoStub{
+			listByCompany: func(context.Context, int64, domain.AlertFilter) ([]domain.Alert, error) {
+				return []domain.Alert{}, nil
+			},
+		}, nil, nil)
+
+		managerNilEmpCtx := domain.WithAuthClaims(ctx, domain.AuthClaims{
+			UserID:     2,
+			CompanyID:  1,
+			Role:       domain.RoleManager,
+			EmployeeID: nil,
+		})
+		if _, err := u.ListByCompany(managerNilEmpCtx, 1, domain.AlertFilter{}); !errors.Is(err, domain.ErrForbidden) {
+			t.Fatalf("manager with nil employee: expected ErrForbidden, got %v", err)
+		}
+
+		crossCompanyCtx := domain.WithAuthClaims(ctx, domain.AuthClaims{
+			UserID:    3,
+			CompanyID: 2,
+			Role:      domain.RoleOwner,
+		})
+		if _, err := u.ListByCompany(crossCompanyCtx, 1, domain.AlertFilter{}); !errors.Is(err, domain.ErrForbidden) {
+			t.Fatalf("cross-company owner: expected ErrForbidden, got %v", err)
+		}
+
+		empID := int64(5)
+		validManagerCtx := domain.WithAuthClaims(ctx, domain.AuthClaims{
+			UserID:     4,
+			CompanyID:  1,
+			Role:       domain.RoleManager,
+			EmployeeID: &empID,
+		})
+		if _, err := u.ListByCompany(validManagerCtx, 1, domain.AlertFilter{}); err != nil {
+			t.Fatalf("valid manager: unexpected error %v", err)
+		}
+	})
+
+	t.Run("propagates repository error and fails closed on nil repo", func(t *testing.T) {
+		wantErr := errors.New("db error")
+		uErr := usecase.NewAlertUsecase(alertRepoStub{
+			listByCompany: func(context.Context, int64, domain.AlertFilter) ([]domain.Alert, error) {
+				return nil, wantErr
+			},
+		}, nil, nil)
+		if _, err := uErr.ListByCompany(ctx, 1, domain.AlertFilter{}); !errors.Is(err, wantErr) {
+			t.Fatalf("expected wrapped error, got %v", err)
+		}
+
+		uNil := usecase.NewAlertUsecase(nil, nil, nil)
+		if _, err := uNil.ListByCompany(ctx, 1, domain.AlertFilter{}); err == nil {
+			t.Fatal("expected error for nil repository")
 		}
 	})
 }

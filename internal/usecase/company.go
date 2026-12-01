@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kraconst/GO_server/internal/domain"
 )
@@ -70,4 +71,61 @@ func (u *CompanyUsecase) GetByID(ctx context.Context, id int64) (*domain.Company
 		return nil, errors.New("company repository is not configured")
 	}
 	return u.companies.GetByID(ctx, id)
+}
+
+func (u *CompanyUsecase) Update(ctx context.Context, id int64, patch domain.CompanyPatch) (*domain.Company, error) {
+	if id <= 0 {
+		return nil, fmt.Errorf("%w: invalid company id", domain.ErrValidation)
+	}
+	if err := requireOwner(ctx, id); err != nil {
+		return nil, err
+	}
+	if patch.Name == nil && patch.Timezone == nil && patch.NoReplyThreshold == nil {
+		return nil, fmt.Errorf("%w: at least one field must be provided", domain.ErrValidation)
+	}
+
+	var normalized domain.CompanyPatch
+
+	if patch.Name != nil {
+		name := strings.TrimSpace(*patch.Name)
+		if name == "" {
+			return nil, fmt.Errorf("%w: company name cannot be empty", domain.ErrValidation)
+		}
+		if utf8.RuneCountInString(name) > 255 {
+			return nil, fmt.Errorf("%w: company name must be at most 255 characters", domain.ErrValidation)
+		}
+		normalized.Name = &name
+	}
+
+	if patch.Timezone != nil {
+		tz := strings.TrimSpace(*patch.Timezone)
+		if tz == "" || strings.EqualFold(tz, "Local") || utf8.RuneCountInString(tz) > 64 {
+			return nil, fmt.Errorf("%w: invalid timezone '%s'", domain.ErrValidation, tz)
+		}
+		if _, err := time.LoadLocation(tz); err != nil {
+			return nil, fmt.Errorf("%w: invalid timezone '%s'", domain.ErrValidation, tz)
+		}
+		normalized.Timezone = &tz
+	}
+
+	if patch.NoReplyThreshold != nil {
+		if *patch.NoReplyThreshold < 0 {
+			return nil, fmt.Errorf("%w: no_reply_threshold cannot be negative", domain.ErrValidation)
+		}
+		threshold := *patch.NoReplyThreshold
+		normalized.NoReplyThreshold = &threshold
+	}
+
+	if isNilDependency(u.companies) {
+		return nil, errors.New("company repository is not configured")
+	}
+
+	comp, err := u.companies.Update(ctx, id, normalized)
+	if err != nil {
+		return nil, err
+	}
+	if comp == nil {
+		return nil, fmt.Errorf("%w: company not found", domain.ErrNotFound)
+	}
+	return comp, nil
 }

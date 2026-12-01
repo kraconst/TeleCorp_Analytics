@@ -43,6 +43,15 @@ func isValidAIAlertType(t domain.AlertType) bool {
 	}
 }
 
+func isValidAlertResolvedFilter(f domain.AlertResolvedFilter) bool {
+	switch f {
+	case domain.AlertResolvedFalse, domain.AlertResolvedTrue, domain.AlertResolvedAll:
+		return true
+	default:
+		return false
+	}
+}
+
 // Create вызывается обработчиками событий, когда в диалоге обнаружена проблема.
 func (u *AlertUsecase) Create(ctx context.Context, alert domain.Alert) (int64, error) {
 	return u.createAlert(ctx, alert, true)
@@ -203,6 +212,34 @@ func (u *AlertUsecase) ListActiveByCompany(ctx context.Context, companyID int64)
 	alerts, err := u.alerts.ListActiveByCompany(ctx, companyID)
 	if err != nil {
 		return nil, fmt.Errorf("usecase list active alerts: %w", err)
+	}
+	if alerts == nil {
+		alerts = make([]domain.Alert, 0)
+	}
+	return alerts, nil
+}
+
+func (u *AlertUsecase) ListByCompany(ctx context.Context, companyID int64, filter domain.AlertFilter) ([]domain.Alert, error) {
+	if companyID <= 0 {
+		return nil, fmt.Errorf("%w: company_id must be positive", domain.ErrValidation)
+	}
+	if filter.Resolved == "" {
+		filter.Resolved = domain.AlertResolvedFalse
+	} else if !isValidAlertResolvedFilter(filter.Resolved) {
+		return nil, fmt.Errorf("%w: invalid resolved filter '%s'", domain.ErrValidation, filter.Resolved)
+	}
+	if filter.Type != nil && !isValidAlertType(*filter.Type) {
+		return nil, fmt.Errorf("%w: invalid alert type '%s'", domain.ErrValidation, *filter.Type)
+	}
+	if _, err := domain.ManagerEmployee(ctx, companyID); err != nil {
+		return nil, err
+	}
+	if isNilDependency(u.alerts) {
+		return nil, errors.New("alert repository is not configured")
+	}
+	alerts, err := u.alerts.ListByCompany(ctx, companyID, filter)
+	if err != nil {
+		return nil, fmt.Errorf("usecase list alerts: %w", err)
 	}
 	if alerts == nil {
 		alerts = make([]domain.Alert, 0)

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/kraconst/GO_server/internal/domain"
@@ -106,6 +107,50 @@ func (s *AlertStorage) ListActiveByCompany(ctx context.Context, companyID int64)
 	alerts := make([]domain.Alert, 0)
 	if err := s.db.SelectContext(ctx, &alerts, query, companyID, managerID); err != nil {
 		return nil, fmt.Errorf("list active alerts: %w", err)
+	}
+	return alerts, nil
+}
+
+func (s *AlertStorage) ListByCompany(ctx context.Context, companyID int64, filter domain.AlertFilter) ([]domain.Alert, error) {
+	managerID, err := domain.ManagerEmployee(ctx, companyID)
+	if err != nil {
+		return nil, err
+	}
+
+	var resolvedClause string
+	var orderClause string
+	switch filter.Resolved {
+	case "", domain.AlertResolvedFalse:
+		resolvedClause = " AND al.resolved_at IS NULL"
+		orderClause = " ORDER BY al.created_at DESC, al.id DESC"
+	case domain.AlertResolvedTrue:
+		resolvedClause = " AND al.resolved_at IS NOT NULL"
+		orderClause = " ORDER BY al.resolved_at DESC, al.id DESC"
+	case domain.AlertResolvedAll:
+		orderClause = " ORDER BY al.created_at DESC, al.id DESC"
+	default:
+		return nil, fmt.Errorf("%w: invalid resolved filter", domain.ErrValidation)
+	}
+
+	var qb strings.Builder
+	qb.WriteString(`SELECT al.id, al.company_id, al.chat_id, al.type, al.created_at, al.resolved_at
+FROM alerts al
+JOIN chats c ON c.id = al.chat_id
+JOIN accounts a ON a.id = c.account_id AND a.company_id = al.company_id
+WHERE al.company_id = $1
+  AND ($2::bigint IS NULL OR a.employee_id = $2)`)
+	qb.WriteString(resolvedClause)
+
+	args := []any{companyID, managerID}
+	if filter.Type != nil {
+		args = append(args, string(*filter.Type))
+		fmt.Fprintf(&qb, " AND al.type = $%d", len(args))
+	}
+	qb.WriteString(orderClause)
+
+	alerts := make([]domain.Alert, 0)
+	if err := s.db.SelectContext(ctx, &alerts, qb.String(), args...); err != nil {
+		return nil, mapPgError(fmt.Errorf("list alerts by company: %w", err))
 	}
 	return alerts, nil
 }
