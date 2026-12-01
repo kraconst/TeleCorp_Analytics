@@ -12,7 +12,7 @@ func (s *AccountStorage) LoadTelegramEnrollment(ctx context.Context, companyID, 
 	if err := validateTelegramAccountIDs(companyID, accountID); err != nil {
 		return account, err
 	}
-	const query = `SELECT id, company_id, phone, telegram_user_id FROM accounts WHERE company_id = $1 AND id = $2`
+	const query = `SELECT id, company_id, phone, telegram_user_id, status FROM accounts WHERE company_id = $1 AND id = $2`
 	if err := s.db.GetContext(ctx, &account, query, companyID, accountID); err != nil {
 		return account, mapPgError(fmt.Errorf("load account for Telegram enrollment: %w", err))
 	}

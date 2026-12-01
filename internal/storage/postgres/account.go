@@ -215,6 +215,29 @@ func (s *AccountStorage) UpdateSessionStatus(ctx context.Context, companyID, acc
 	return s.updateTelegramAccount(ctx, query, "update account session status", companyID, accountID, status)
 }
 
+// Disconnect atomically clears the stored Telegram session and marks the
+// account disconnected. telegram_user_id and all history (chats, messages,
+// contacts, alerts) are preserved; repeating the call succeeds.
+func (s *AccountStorage) Disconnect(ctx context.Context, companyID, accountID int64) error {
+	if err := validateTelegramAccountIDs(companyID, accountID); err != nil {
+		return err
+	}
+	if err := requireOwnerScope(ctx, companyID); err != nil {
+		return err
+	}
+	const query = `
+		UPDATE accounts
+		SET session = NULL, status = 'disconnected'
+		WHERE company_id = $1 AND id = $2
+		RETURNING id
+	`
+	var id int64
+	if err := s.db.GetContext(ctx, &id, query, companyID, accountID); err != nil {
+		return mapPgError(fmt.Errorf("disconnect account: %w", err))
+	}
+	return nil
+}
+
 func (s *AccountStorage) updateTelegramAccount(ctx context.Context, query, operation string, companyID, accountID int64, value any) error {
 	if err := validateTelegramAccountIDs(companyID, accountID); err != nil {
 		return err

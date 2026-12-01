@@ -181,12 +181,30 @@ func run(ctx context.Context, args []string) error {
 	appCtx, cancelApp := context.WithCancel(context.Background())
 	defer cancelApp()
 	var workers sync.WaitGroup
+	// Одни AccountLocks на sync и connect: активация и отключение не гонятся с синхронизацией (RFC 05, D17).
+	locks := usecase.NewAccountLocks()
+	// connector остаётся nil-интерфейсом без Telegram: connect → 503, disconnect работает.
+	var connector usecase.TelegramConnector
+	if cfg.Telegram.Configured() {
+		manager, err := telegram.NewConnectManager(appCtx, cfg.Telegram, accountRepo, accountRepo, locks)
+		if err != nil {
+			slog.Warn("Telegram connect disabled", "error", err)
+		} else {
+			connector = manager
+			workers.Go(func() {
+				<-appCtx.Done()
+				manager.Close()
+			})
+		}
+	}
+	h.SetAccountConnect(usecase.NewAccountConnectUsecase(accountRepo, connector, locks))
 	client, err := telegram.NewSyncClient(cfg.Telegram, accountRepo)
 	if err != nil {
 		slog.Warn("Telegram sync disabled", "error", err)
 	} else {
 		syncer := usecase.NewSyncUsecase(postgres.NewTelegramSyncStorage(db), client, usecase.SyncOptions{
 			OnChatUpdated: summaryUsecase.Enqueue,
+			Locks:         locks,
 		})
 		h.SetAccountSync(syncer)
 		workers.Go(func() { syncer.RunNotifications(appCtx) })

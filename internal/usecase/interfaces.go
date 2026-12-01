@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/kraconst/GO_server/internal/domain"
@@ -31,7 +32,57 @@ type TelegramAccountStateRepository interface {
 var (
 	ErrTelegramUnavailable    = errors.New("Telegram sync is not configured")
 	ErrTelegramSessionInvalid = errors.New("Telegram session is missing or invalid")
+	// ErrTelegramSessionMissing means the account has no saved session to log out.
+	ErrTelegramSessionMissing = errors.New("Telegram session is missing")
 )
+
+// Telegram connect/disconnect errors (RFC 05, 2A). Each wraps a domain error so
+// generic mapping keeps working; the handler matches them with errors.Is and
+// responds with the RFC texts given after the domain prefix.
+var (
+	ErrAccountAlreadyConnected = fmt.Errorf("%w: account already connected; disconnect first", domain.ErrConflict)
+	ErrAccountSyncRunning      = fmt.Errorf("%w: account sync is running", domain.ErrConflict)
+	ErrConnectNoPendingStep    = fmt.Errorf("%w: no connect step awaits input", domain.ErrConflict)
+	ErrConnectCodeRequired     = fmt.Errorf("%w: code is required", domain.ErrValidation)
+	ErrConnectPasswordRequired = fmt.Errorf("%w: password is required", domain.ErrValidation)
+	ErrConnectInvalidCode      = fmt.Errorf("%w: invalid code", domain.ErrValidation)
+	ErrConnectInvalidPassword  = fmt.Errorf("%w: invalid password", domain.ErrValidation)
+	ErrConnectAttemptsLimit    = fmt.Errorf("%w: too many connect attempts in progress", domain.ErrUnavailable)
+)
+
+// TelegramConnector runs in-memory Telegram login attempts keyed by
+// (companyID, accountID) and logs out saved sessions.
+//   - Start begins an attempt for the account loaded from the database and returns
+//     its first observable state; the same mode during a non-terminal attempt
+//     returns the current state, another mode replaces the attempt.
+//   - Status reports false when there is no attempt.
+//   - Confirm submits a code or 2FA password; it returns ErrConnectNoPendingStep,
+//     ErrConnectCodeRequired, ErrConnectPasswordRequired, ErrConnectInvalidCode or
+//     ErrConnectInvalidPassword for input that cannot be applied.
+//   - Cancel stops the attempt and waits for its goroutine to finish.
+//   - LogOut ends the saved session in Telegram; it returns ErrTelegramSessionMissing
+//     when the account has no saved session.
+//
+// Start returns ErrConnectAttemptsLimit when too many attempts are in progress.
+type TelegramConnector interface {
+	Start(ctx context.Context, account domain.Account, mode domain.ConnectMode) (domain.ConnectState, error)
+	Status(companyID, accountID int64) (domain.ConnectState, bool)
+	Confirm(ctx context.Context, companyID, accountID int64, code, password string) (domain.ConnectState, error)
+	Cancel(companyID, accountID int64) domain.ConnectState
+	LogOut(ctx context.Context, companyID, accountID int64) error
+}
+
+// TelegramEnrollmentRepository reads and changes an account's Telegram enrollment
+// strictly by the (companyID, accountID) pair.
+type TelegramEnrollmentRepository interface {
+	// LoadTelegramEnrollment returns ErrNotFound for a missing or foreign account.
+	LoadTelegramEnrollment(ctx context.Context, companyID, accountID int64) (domain.Account, error)
+	// ActivateTelegramSession saves a verified session if the account identity
+	// is unchanged since loading; otherwise it returns ErrConflict.
+	ActivateTelegramSession(ctx context.Context, account domain.Account, userID int64, ciphertext []byte) error
+	// Disconnect clears the session and sets status disconnected; it is idempotent.
+	Disconnect(ctx context.Context, companyID, accountID int64) error
+}
 
 // TelegramDialog содержит метаданные собеседника для чтения истории той же сессией.
 type TelegramDialog struct {

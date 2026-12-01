@@ -34,6 +34,7 @@ type Handler struct {
 	authRequired             bool
 	corsOrigins              []string
 	accountSync              AccountSyncService
+	accountConnect           AccountConnectService
 	demoAlerts               *demoAlertStore
 	health                   HealthChecker // nil — проверка БД для /health не подключена
 	logger                   *slog.Logger  // nil — slog.Default() на момент запроса
@@ -243,6 +244,11 @@ func (h *Handler) InitRoutes() *gin.Engine {
 	r.POST("/accounts", ownerOnly, h.Create)
 	r.POST("/accounts/:id/assign", ownerOnly, h.AssignEmployee)
 	r.POST("/accounts/:id/sync", ownerOnly, h.SyncAccount)
+	r.POST("/accounts/:id/connect", noStore, ownerOnly, h.StartAccountConnect)
+	r.GET("/accounts/:id/connect/status", noStore, ownerOnly, h.AccountConnectStatus)
+	r.POST("/accounts/:id/confirm", noStore, ownerOnly, h.ConfirmAccountConnect)
+	r.POST("/accounts/:id/connect/cancel", noStore, ownerOnly, h.CancelAccountConnect)
+	r.POST("/accounts/:id/disconnect", ownerOnly, h.DisconnectAccount)
 
 	// Employees
 	r.GET("/employees", ownerOnly, h.ListEmployees)
