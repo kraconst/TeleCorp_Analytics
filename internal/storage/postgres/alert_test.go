@@ -255,4 +255,39 @@ func TestAlertStorage_DeduplicationAndNoReplyQueries(t *testing.T) {
 			t.Errorf("unexpected args: %#v", capturedArgs)
 		}
 	})
+
+	t.Run("Create defaults zero CreatedAt to UTC now", func(t *testing.T) {
+		var insertedArgs []driver.Value
+		mock.queryHandler = func(query string, args []driver.Value) (driver.Rows, error) {
+			if strings.Contains(query, "FOR SHARE OF a") {
+				return &mockRows{cols: []string{"employee_id"}, vals: [][]driver.Value{{int64(1)}}}, nil
+			}
+			insertedArgs = args
+			return &mockRows{cols: []string{"id"}, vals: [][]driver.Value{{int64(77)}}}, nil
+		}
+
+		before := time.Now().UTC().Add(-time.Second)
+		id, err := storage.Create(ctx, domain.Alert{
+			CompanyID: 1,
+			ChatID:    10,
+			Type:      domain.AlertTypeUrgent,
+		})
+		after := time.Now().UTC().Add(time.Second)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if id != 77 {
+			t.Fatalf("expected id=77, got %d", id)
+		}
+		if len(insertedArgs) != 4 {
+			t.Fatalf("expected 4 insert args, got %d", len(insertedArgs))
+		}
+		createdAt, ok := insertedArgs[3].(time.Time)
+		if !ok || createdAt.IsZero() {
+			t.Fatalf("expected non-zero CreatedAt timestamp, got %#v", insertedArgs[3])
+		}
+		if createdAt.Location() != time.UTC || createdAt.Before(before) || createdAt.After(after) {
+			t.Fatalf("expected UTC CreatedAt in [%v, %v], got %v", before, after, createdAt)
+		}
+	})
 }

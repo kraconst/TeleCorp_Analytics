@@ -37,3 +37,12 @@ type AccountRating struct {
 	NewContacts     int           `json:"new_contacts" db:"new_contacts"`
 	AvgResponseTime time.Duration `json:"avg_response_time" db:"avg_response_time"`
 }
+
+// AccountMetrics — сводные метрики одного аккаунта за выбранный период.
+type AccountMetrics struct {
+	MessagesIn      int           `json:"messages_in"`
+	MessagesOut     int           `json:"messages_out"`
+	ActiveChats     int           `json:"active_chats"`
+	NewContacts     int           `json:"new_contacts"`
+	AvgResponseTime time.Duration `json:"avg_response_time"`
+}

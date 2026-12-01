@@ -69,6 +69,15 @@ func (h *Handler) SyncAccount(c *gin.Context) {
 		c.JSON(http.StatusConflict, gin.H{"error": "account is inactive or already syncing"})
 		return
 	}
+	if errors.Is(err, context.DeadlineExceeded) && !errors.Is(c.Request.Context().Err(), context.Canceled) {
+		_ = c.Error(err)
+		if result.ChatsProcessed > 0 {
+			c.JSON(http.StatusGatewayTimeout, gin.H{"error": "Telegram sync timed out", "result": result})
+			return
+		}
+		c.JSON(http.StatusGatewayTimeout, gin.H{"error": "Telegram sync timed out"})
+		return
+	}
 	if result.ChatsProcessed > 0 {
 		_ = c.Error(err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Telegram sync ended after partial progress", "result": result})

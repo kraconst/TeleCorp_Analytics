@@ -411,6 +411,11 @@ func (h *Handler) GetByID(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "id must be a positive number"})
 		return
 	}
+	from, to, err := parseDateRange(c.Query("from"), c.Query("to"))
+	if err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
 	companyID, err := h.requestCompany(c)
 	if err != nil {
 		handleUsecaseError(c, err, "")
@@ -439,12 +444,20 @@ func (h *Handler) GetByID(c *gin.Context) {
 		return
 	}
 
-	acc, err := h.accountUsecase.GetByID(c.Request.Context(), companyID, id)
+	details, err := h.accountUsecase.GetDetails(c.Request.Context(), companyID, id, from, to)
 	if err != nil {
 		handleUsecaseError(c, err, "account not found")
 		return
 	}
-	c.JSON(200, acc)
+	if details.Metrics == nil && h.accountDailyStatsUsecase != nil {
+		metrics, err := h.accountDailyStatsUsecase.GetAccountMetrics(c.Request.Context(), companyID, id, from, to)
+		if err != nil {
+			handleUsecaseError(c, err, "account not found")
+			return
+		}
+		details.Metrics = metrics
+	}
+	c.JSON(200, details)
 }
 
 func (h *Handler) Create(c *gin.Context) {

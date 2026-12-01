@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,8 +16,9 @@ import (
 )
 
 type mockDailyStatsRepoForHandler struct {
-	getDashboardFunc      func(ctx context.Context, companyID int64, from, to time.Time) (*domain.DashboardStats, error)
-	getAccountRatingsFunc func(ctx context.Context, companyID int64, from, to time.Time) ([]domain.AccountRating, error)
+	getByAccountAndDateRangeFunc func(ctx context.Context, companyID, accountID int64, from, to time.Time) ([]domain.AccountDailyStats, error)
+	getDashboardFunc             func(ctx context.Context, companyID int64, from, to time.Time) (*domain.DashboardStats, error)
+	getAccountRatingsFunc        func(ctx context.Context, companyID int64, from, to time.Time) ([]domain.AccountRating, error)
 }
 
 func (m *mockDailyStatsRepoForHandler) Upsert(ctx context.Context, stats domain.AccountDailyStats) error {
@@ -26,6 +28,9 @@ func (m *mockDailyStatsRepoForHandler) IncrementCounters(ctx context.Context, ac
 	return nil
 }
 func (m *mockDailyStatsRepoForHandler) GetByAccountAndDateRange(ctx context.Context, companyID, accountID int64, from, to time.Time) ([]domain.AccountDailyStats, error) {
+	if m.getByAccountAndDateRangeFunc != nil {
+		return m.getByAccountAndDateRangeFunc(ctx, companyID, accountID, from, to)
+	}
 	return nil, nil
 }
 func (m *mockDailyStatsRepoForHandler) GetByCompanyAndDateRange(ctx context.Context, companyID int64, from, to time.Time) ([]domain.AccountDailyStats, error) {
@@ -180,6 +185,102 @@ func TestHandler_GetAccountRatings(t *testing.T) {
 		}
 		if len(ratings) != 1 || ratings[0].Username != "@alice" {
 			t.Errorf("unexpected ratings response: %+v", ratings)
+		}
+	})
+}
+
+func TestHandler_GetAccountByID_WithMetrics(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	accounts := rbacAccountRepo{accounts: []domain.Account{
+		{ID: 1, CompanyID: 1, EmployeeID: 1, Phone: "+79991112233", Username: "@sales_anna", Status: domain.StatusActive},
+	}}
+
+	t.Run("includes aggregated metrics with from/to query params", func(t *testing.T) {
+		var capturedFrom, capturedTo time.Time
+		statsRepo := &mockDailyStatsRepoForHandler{
+			getByAccountAndDateRangeFunc: func(ctx context.Context, companyID, accountID int64, from, to time.Time) ([]domain.AccountDailyStats, error) {
+				capturedFrom, capturedTo = from, to
+				return []domain.AccountDailyStats{
+					{
+						AccountID:       accountID,
+						MessagesIn:      20,
+						MessagesOut:     10,
+						ActiveChats:     5,
+						NewContacts:     3,
+						AvgResponseTime: 2 * time.Minute,
+					},
+					{
+						AccountID:       accountID,
+						MessagesIn:      10,
+						MessagesOut:     10,
+						ActiveChats:     8,
+						NewContacts:     2,
+						AvgResponseTime: 4 * time.Minute,
+					},
+				}, nil
+			},
+		}
+		h := handler.New(
+			usecase.NewAccountUsecase(accounts, nil),
+			nil, nil, nil, nil,
+			usecase.NewAccountDailyStatsUsecase(statsRepo, accounts),
+			nil, nil, nil, nil,
+		)
+		r := h.InitRoutes()
+
+		req := httptest.NewRequest(http.MethodGet, "/accounts/1?from=2026-11-01&to=2026-11-15", nil)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d body=%s", w.Code, w.Body.String())
+		}
+		if capturedFrom.Format("2006-01-02") != "2026-11-01" || capturedTo.Format("2006-01-02") != "2026-11-15" {
+			t.Fatalf("unexpected date range passed: %s..%s", capturedFrom, capturedTo)
+		}
+
+		var resp usecase.AccountDetails
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if resp.ID != 1 || resp.Phone != "+79991112233" {
+			t.Fatalf("unexpected account fields: %+v", resp.Account)
+		}
+		if resp.Metrics == nil {
+			t.Fatal("expected metrics to be populated")
+		}
+		if resp.Metrics.MessagesIn != 30 || resp.Metrics.MessagesOut != 20 || resp.Metrics.ActiveChats != 8 || resp.Metrics.NewContacts != 5 || resp.Metrics.AvgResponseTime != 3*time.Minute {
+			t.Fatalf("unexpected metrics: %+v", resp.Metrics)
+		}
+	})
+
+	t.Run("omits metrics when stats usecase is nil", func(t *testing.T) {
+		h := handler.New(usecase.NewAccountUsecase(accounts, nil), nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		r := h.InitRoutes()
+
+		req := httptest.NewRequest(http.MethodGet, "/accounts/1", nil)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d body=%s", w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), `"metrics"`) {
+			t.Fatalf("expected metrics field omitted when stats usecase is nil, got %s", w.Body.String())
+		}
+	})
+
+	t.Run("returns 400 on invalid date range", func(t *testing.T) {
+		h := handler.New(usecase.NewAccountUsecase(accounts, nil), nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		r := h.InitRoutes()
+
+		req := httptest.NewRequest(http.MethodGet, "/accounts/1?from=2026-11-20&to=2026-11-10", nil)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 Bad Request, got %d body=%s", w.Code, w.Body.String())
 		}
 	})
 }
