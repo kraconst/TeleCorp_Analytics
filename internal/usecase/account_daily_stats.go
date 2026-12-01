@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"time"
 
 	"github.com/kraconst/GO_server/internal/domain"
@@ -64,35 +65,50 @@ func (u *AccountDailyStatsUsecase) GetByAccountAndDateRange(ctx context.Context,
 	if accountID <= 0 {
 		return nil, fmt.Errorf("%w: account_id must be a positive number", domain.ErrValidation)
 	}
-	if from.IsZero() || to.IsZero() {
-		to = time.Now().UTC()
-		from = to.AddDate(0, 0, -30)
+	from, to, err := normalizeStatsDateRange(from, to)
+	if err != nil {
+		return nil, err
 	}
-	if from.After(to) {
-		return nil, fmt.Errorf("%w: 'from' date must be before or equal to 'to' date", domain.ErrValidation)
-	}
-	if u.accounts != nil {
-		acc, err := u.accounts.GetByID(ctx, accountID)
-		if err != nil {
+	if !isNilDependency(u.accounts) {
+		if _, err := accountForCompany(ctx, u.accounts, companyID, accountID); err != nil {
 			return nil, err
 		}
-		if acc.CompanyID != companyID {
-			return nil, fmt.Errorf("%w: account not found", domain.ErrNotFound)
-		}
+	}
+	if isNilDependency(u.repo) {
+		return nil, errors.New("account stats repository is not configured")
 	}
 	return u.repo.GetByAccountAndDateRange(ctx, companyID, accountID, from, to)
+}
+
+func (u *AccountDailyStatsUsecase) GetAccountMetrics(ctx context.Context, companyID, accountID int64, from, to time.Time) (*domain.AccountMetrics, error) {
+	if companyID <= 0 {
+		return nil, fmt.Errorf("%w: company_id must be a positive number", domain.ErrValidation)
+	}
+	if accountID <= 0 {
+		return nil, fmt.Errorf("%w: account_id must be a positive number", domain.ErrValidation)
+	}
+	from, to, err := normalizeStatsDateRange(from, to)
+	if err != nil {
+		return nil, err
+	}
+	if !isNilDependency(u.accounts) {
+		if _, err := accountForCompany(ctx, u.accounts, companyID, accountID); err != nil {
+			return nil, err
+		}
+	}
+	if isNilDependency(u.repo) {
+		return nil, nil
+	}
+	return aggregateAccountMetrics(ctx, u.repo, companyID, accountID, from, to)
 }
 
 func (u *AccountDailyStatsUsecase) GetByCompanyAndDateRange(ctx context.Context, companyID int64, from, to time.Time) ([]domain.AccountDailyStats, error) {
 	if companyID <= 0 {
 		return nil, fmt.Errorf("%w: company_id must be a positive number", domain.ErrValidation)
 	}
-	if from.IsZero() || to.IsZero() {
-		to = time.Now().UTC()
-		from = to.AddDate(0, 0, -30)
-	}
-	if from.After(to) {
-		return nil, fmt.Errorf("%w: 'from' date must be before or equal to 'to' date", domain.ErrValidation)
+	from, to, err := normalizeStatsDateRange(from, to)
+	if err != nil {
+		return nil, err
 	}
 	if err := u.requireCompanyOwner(ctx, companyID); err != nil {
 		return nil, err
@@ -104,12 +120,9 @@ func (u *AccountDailyStatsUsecase) GetDashboard(ctx context.Context, companyID i
 	if companyID <= 0 {
 		return nil, fmt.Errorf("%w: company_id must be a positive number", domain.ErrValidation)
 	}
-	if from.IsZero() || to.IsZero() {
-		to = time.Now().UTC()
-		from = to.AddDate(0, 0, -30)
-	}
-	if from.After(to) {
-		return nil, fmt.Errorf("%w: 'from' date must be before or equal to 'to' date", domain.ErrValidation)
+	from, to, err := normalizeStatsDateRange(from, to)
+	if err != nil {
+		return nil, err
 	}
 	if err := u.requireCompanyOwner(ctx, companyID); err != nil {
 		return nil, err
@@ -121,17 +134,61 @@ func (u *AccountDailyStatsUsecase) GetAccountRatings(ctx context.Context, compan
 	if companyID <= 0 {
 		return nil, fmt.Errorf("%w: company_id must be a positive number", domain.ErrValidation)
 	}
-	if from.IsZero() || to.IsZero() {
-		to = time.Now().UTC()
-		from = to.AddDate(0, 0, -30)
-	}
-	if from.After(to) {
-		return nil, fmt.Errorf("%w: 'from' date must be before or equal to 'to' date", domain.ErrValidation)
+	from, to, err := normalizeStatsDateRange(from, to)
+	if err != nil {
+		return nil, err
 	}
 	if err := u.requireCompanyOwner(ctx, companyID); err != nil {
 		return nil, err
 	}
 	return u.repo.GetAccountRatings(ctx, companyID, from, to)
+}
+
+func normalizeStatsDateRange(from, to time.Time) (time.Time, time.Time, error) {
+	if to.IsZero() {
+		to = time.Now().UTC()
+	}
+	if from.IsZero() {
+		from = to.AddDate(0, 0, -30)
+	}
+	if from.After(to) {
+		return time.Time{}, time.Time{}, fmt.Errorf("%w: 'from' date must be before or equal to 'to' date", domain.ErrValidation)
+	}
+	return from, to, nil
+}
+
+func aggregateAccountMetrics(ctx context.Context, repo AccountDailyStatsRepository, companyID, accountID int64, from, to time.Time) (*domain.AccountMetrics, error) {
+	rows, err := repo.GetByAccountAndDateRange(ctx, companyID, accountID, from, to)
+	if err != nil {
+		return nil, err
+	}
+	metrics := &domain.AccountMetrics{}
+	var weightedSum, prod, term big.Int
+	var totalOut int64
+	for _, row := range rows {
+		metrics.MessagesIn += row.MessagesIn
+		metrics.MessagesOut += row.MessagesOut
+		if row.ActiveChats > metrics.ActiveChats {
+			metrics.ActiveChats = row.ActiveChats
+		}
+		metrics.NewContacts += row.NewContacts
+		if row.MessagesOut > 0 {
+			totalOut += int64(row.MessagesOut)
+			if row.AvgResponseTime > 0 {
+				prod.SetInt64(int64(row.AvgResponseTime))
+				term.SetInt64(int64(row.MessagesOut))
+				prod.Mul(&prod, &term)
+				weightedSum.Add(&weightedSum, &prod)
+			}
+		}
+	}
+	if totalOut > 0 {
+		var denom big.Int
+		denom.SetInt64(totalOut)
+		weightedSum.Div(&weightedSum, &denom)
+		metrics.AvgResponseTime = time.Duration(weightedSum.Int64())
+	}
+	return metrics, nil
 }
 
 func (u *AccountDailyStatsUsecase) requireCompanyOwner(ctx context.Context, companyID int64) error {

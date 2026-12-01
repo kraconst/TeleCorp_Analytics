@@ -261,3 +261,109 @@ func TestAccountDailyStatsUsecase_GetAccountRatings(t *testing.T) {
 		}
 	})
 }
+
+func TestAccountDailyStatsUsecase_IndependentDateDefaults(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("only from provided preserves from and defaults to UTC now", func(t *testing.T) {
+		customFrom := time.Now().UTC().AddDate(0, 0, -7).Truncate(24 * time.Hour)
+		var capturedFrom, capturedTo time.Time
+		repo := &mockAccountDailyStatsRepo{
+			getDashboardFunc: func(ctx context.Context, companyID int64, from, to time.Time) (*domain.DashboardStats, error) {
+				capturedFrom, capturedTo = from, to
+				return &domain.DashboardStats{}, nil
+			},
+		}
+		uc := usecase.NewAccountDailyStatsUsecase(repo, nil)
+
+		before := time.Now().UTC().Add(-time.Second)
+		if _, err := uc.GetDashboard(ctx, 1, customFrom, time.Time{}); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		after := time.Now().UTC().Add(time.Second)
+
+		if !capturedFrom.Equal(customFrom) {
+			t.Fatalf("expected from=%v to be preserved, got %v", customFrom, capturedFrom)
+		}
+		if capturedTo.Before(before) || capturedTo.After(after) {
+			t.Fatalf("expected to near UTC now [%v, %v], got %v", before, after, capturedTo)
+		}
+	})
+
+	t.Run("only to provided preserves to and defaults from to 30 days before to", func(t *testing.T) {
+		customTo := time.Date(2026, 10, 15, 0, 0, 0, 0, time.UTC)
+		var capturedFrom, capturedTo time.Time
+		repo := &mockAccountDailyStatsRepo{
+			getByAccountAndDateRangeFunc: func(ctx context.Context, companyID, accountID int64, from, to time.Time) ([]domain.AccountDailyStats, error) {
+				capturedFrom, capturedTo = from, to
+				return []domain.AccountDailyStats{}, nil
+			},
+		}
+		uc := usecase.NewAccountDailyStatsUsecase(repo, nil)
+
+		if _, err := uc.GetByAccountAndDateRange(ctx, 1, 5, time.Time{}, customTo); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		wantFrom := customTo.AddDate(0, 0, -30)
+		if !capturedFrom.Equal(wantFrom) || !capturedTo.Equal(customTo) {
+			t.Fatalf("expected [%v, %v], got [%v, %v]", wantFrom, customTo, capturedFrom, capturedTo)
+		}
+	})
+
+	t.Run("future from with zero to fails validation", func(t *testing.T) {
+		futureFrom := time.Now().UTC().AddDate(0, 0, 5)
+		uc := usecase.NewAccountDailyStatsUsecase(&mockAccountDailyStatsRepo{}, nil)
+		if _, err := uc.GetAccountRatings(ctx, 1, futureFrom, time.Time{}); !errors.Is(err, domain.ErrValidation) {
+			t.Fatalf("expected ErrValidation, got %v", err)
+		}
+	})
+}
+
+func TestAccountDailyStatsUsecase_GetAccountMetrics(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("aggregates rows with weighted avg response time and max active chats", func(t *testing.T) {
+		repo := &mockAccountDailyStatsRepo{
+			getByAccountAndDateRangeFunc: func(ctx context.Context, companyID, accountID int64, from, to time.Time) ([]domain.AccountDailyStats, error) {
+				if companyID != 1 || accountID != 7 {
+					t.Fatalf("unexpected scope company=%d account=%d", companyID, accountID)
+				}
+				return []domain.AccountDailyStats{
+					{
+						AccountID:       7,
+						MessagesIn:      10,
+						MessagesOut:     2,
+						ActiveChats:     4,
+						NewContacts:     1,
+						AvgResponseTime: 60 * time.Second,
+					},
+					{
+						AccountID:       7,
+						MessagesIn:      5,
+						MessagesOut:     8,
+						ActiveChats:     9,
+						NewContacts:     3,
+						AvgResponseTime: 10 * time.Second,
+					},
+				}, nil
+			},
+		}
+		uc := usecase.NewAccountDailyStatsUsecase(repo, nil)
+		metrics, err := uc.GetAccountMetrics(ctx, 1, 7, time.Time{}, time.Time{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		// Weighted average: (60s*2 + 10s*8) / (2+8) = 200s / 10 = 20s
+		if metrics.MessagesIn != 15 || metrics.MessagesOut != 10 || metrics.ActiveChats != 9 || metrics.NewContacts != 4 || metrics.AvgResponseTime != 20*time.Second {
+			t.Fatalf("unexpected metrics: %+v", metrics)
+		}
+	})
+
+	t.Run("nil repository omits metrics without error", func(t *testing.T) {
+		uc := usecase.NewAccountDailyStatsUsecase(nil, nil)
+		metrics, err := uc.GetAccountMetrics(ctx, 1, 7, time.Time{}, time.Time{})
+		if err != nil || metrics != nil {
+			t.Fatalf("expected (nil, nil), got (%+v, %v)", metrics, err)
+		}
+	})
+}

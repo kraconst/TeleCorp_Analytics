@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/kraconst/GO_server/internal/domain"
@@ -19,6 +20,9 @@ func NewAlertStorage(db *sqlx.DB) *AlertStorage {
 }
 
 func (s *AlertStorage) Create(ctx context.Context, alert domain.Alert) (int64, error) {
+	if alert.CreatedAt.IsZero() {
+		alert.CreatedAt = time.Now().UTC()
+	}
 	var id int64
 	err := withChatAccess(ctx, s.db, alert.CompanyID, alert.ChatID, func(tx *sqlx.Tx) error {
 		const query = `

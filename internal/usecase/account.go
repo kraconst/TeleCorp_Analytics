@@ -5,13 +5,21 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/kraconst/GO_server/internal/domain"
 )
 
+// AccountDetails представляет карточку аккаунта с опциональными метриками за период.
+type AccountDetails struct {
+	domain.Account
+	Metrics *domain.AccountMetrics `json:"metrics,omitempty"`
+}
+
 type AccountUsecase struct {
 	accounts  AccountRepository
 	employees EmployeeRepository
+	stats     AccountDailyStatsRepository
 }
 
 func NewAccountUsecase(accounts AccountRepository, employees EmployeeRepository) *AccountUsecase {
@@ -19,6 +27,11 @@ func NewAccountUsecase(accounts AccountRepository, employees EmployeeRepository)
 		accounts:  accounts,
 		employees: employees,
 	}
+}
+
+// SetStatsRepository подключает опциональное хранилище дневной статистики для обогащения карточки аккаунта.
+func (u *AccountUsecase) SetStatsRepository(stats AccountDailyStatsRepository) {
+	u.stats = stats
 }
 
 type CreateAccountInput struct {
@@ -81,6 +94,28 @@ func (u *AccountUsecase) GetByID(ctx context.Context, companyID, id int64) (*dom
 		return nil, fmt.Errorf("%w: invalid id", domain.ErrValidation)
 	}
 	return accountForCompany(ctx, u.accounts, companyID, id)
+}
+
+func (u *AccountUsecase) GetDetails(ctx context.Context, companyID, id int64, from, to time.Time) (*AccountDetails, error) {
+	acc, err := u.GetByID(ctx, companyID, id)
+	if err != nil {
+		return nil, err
+	}
+	details := &AccountDetails{
+		Account: *acc,
+	}
+	if !isNilDependency(u.stats) {
+		normFrom, normTo, err := normalizeStatsDateRange(from, to)
+		if err != nil {
+			return nil, err
+		}
+		metrics, err := aggregateAccountMetrics(ctx, u.stats, companyID, id, normFrom, normTo)
+		if err != nil {
+			return nil, err
+		}
+		details.Metrics = metrics
+	}
+	return details, nil
 }
 
 func (u *AccountUsecase) List(ctx context.Context, companyID int64) ([]domain.Account, error) {
