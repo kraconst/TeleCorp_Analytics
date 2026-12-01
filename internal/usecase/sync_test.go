@@ -243,3 +243,39 @@ func TestSyncAccountSkipsInitialEmptyAndCutoffDialogsWithoutIncrementingChatsPro
 		t.Fatalf("expected skipped dialogs not to be imported or counted, got imports=%d result=%+v", importCalls, got)
 	}
 }
+
+func TestSyncAccountClaimsSharedAccountLocks(t *testing.T) {
+	const companyID, accountID = 5, 9
+	ref := usecase.SyncAccountRef{CompanyID: companyID, AccountID: accountID}
+	locks := usecase.NewAccountLocks()
+	reader := telegramHistoryStub{history: func(usecase.TelegramDialog, int64) ([]domain.Message, error) { return nil, nil }}
+	var heldDuringSync bool
+	calls := 0
+	client := syncClientFunc(func(ctx context.Context, _, _ int64, fn func(context.Context, usecase.TelegramAccountReader) error) error {
+		calls++
+		heldDuringSync = !locks.TryLock(ref)
+		return fn(ctx, reader)
+	})
+	u := usecase.NewSyncUsecase(syncRepositoryStub{status: activeForSync}, client, usecase.SyncOptions{Locks: locks})
+
+	if !locks.TryLock(ref) {
+		t.Fatal("fresh shared lock is busy")
+	}
+	_, err := u.SyncAccount(t.Context(), companyID, accountID)
+	if !errors.Is(err, domain.ErrConflict) || err.Error() != "conflict: account sync is already running" || calls != 0 {
+		t.Fatalf("sync with externally held lock: err=%v calls=%d", err, calls)
+	}
+	locks.Unlock(ref)
+
+	if _, err := u.SyncAccount(t.Context(), companyID, accountID); err != nil || calls != 1 || !heldDuringSync {
+		t.Fatalf("sync with free lock: err=%v calls=%d held=%v", err, calls, heldDuringSync)
+	}
+	if !locks.TryLock(ref) {
+		t.Fatal("sync did not release the shared lock")
+	}
+	locks.Unlock(ref)
+
+	if _, err := u.SyncAccount(t.Context(), companyID+1, accountID); err != nil {
+		t.Fatalf("other account blocked: %v", err)
+	}
+}

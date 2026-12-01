@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/kraconst/GO_server/internal/domain"
@@ -24,6 +23,9 @@ type SyncResult struct {
 
 type SyncOptions struct {
 	OnChatUpdated func(ctx context.Context, companyID, chatID int64)
+	// Locks is shared with other account-level work (connect, disconnect).
+	// When nil, the usecase creates its own registry.
+	Locks *AccountLocks
 }
 
 type chatUpdate struct {
@@ -36,14 +38,16 @@ type SyncUsecase struct {
 	telegram      TelegramSyncClient
 	onChatUpdated func(context.Context, int64, int64)
 	updates       chan chatUpdate
-	mu            sync.Mutex
-	running       map[SyncAccountRef]struct{}
+	locks         *AccountLocks
 }
 
 func NewSyncUsecase(repo SyncRepository, telegram TelegramSyncClient, options SyncOptions) *SyncUsecase {
 	u := &SyncUsecase{
 		repo: repo, telegram: telegram, onChatUpdated: options.OnChatUpdated,
-		running: make(map[SyncAccountRef]struct{}),
+		locks: options.Locks,
+	}
+	if u.locks == nil {
+		u.locks = NewAccountLocks()
 	}
 	if u.onChatUpdated != nil {
 		u.updates = make(chan chatUpdate, chatUpdateQueueSize)
@@ -148,19 +152,11 @@ func (u *SyncUsecase) syncDialog(ctx context.Context, ref SyncAccountRef, reader
 }
 
 func (u *SyncUsecase) claim(ref SyncAccountRef) bool {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if _, exists := u.running[ref]; exists {
-		return false
-	}
-	u.running[ref] = struct{}{}
-	return true
+	return u.locks.TryLock(ref)
 }
 
 func (u *SyncUsecase) release(ref SyncAccountRef) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	delete(u.running, ref)
+	u.locks.Unlock(ref)
 }
 
 // RunNotifications dispatches post-commit events serially on the application
