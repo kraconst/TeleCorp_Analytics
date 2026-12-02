@@ -97,6 +97,10 @@ func (u *AccountUsecase) GetByID(ctx context.Context, companyID, id int64) (*dom
 }
 
 func (u *AccountUsecase) GetDetails(ctx context.Context, companyID, id int64, from, to time.Time) (*AccountDetails, error) {
+	normFrom, normTo, err := normalizeStatsDateRange(from, to)
+	if err != nil {
+		return nil, err
+	}
 	acc, err := u.GetByID(ctx, companyID, id)
 	if err != nil {
 		return nil, err
@@ -105,10 +109,6 @@ func (u *AccountUsecase) GetDetails(ctx context.Context, companyID, id int64, fr
 		Account: *acc,
 	}
 	if !isNilDependency(u.stats) {
-		normFrom, normTo, err := normalizeStatsDateRange(from, to)
-		if err != nil {
-			return nil, err
-		}
 		metrics, err := aggregateAccountMetrics(ctx, u.stats, companyID, id, normFrom, normTo)
 		if err != nil {
 			return nil, err

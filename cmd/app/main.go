@@ -140,6 +140,7 @@ func run(ctx context.Context, args []string) error {
 	userRepo := postgres.NewUserStorage(db)
 
 	accountUsecase := usecase.NewAccountUsecase(accountRepo, employeeRepo)
+	accountUsecase.SetStatsRepository(accountDailyStatsRepo)
 	employeeUsecase := usecase.NewEmployeeUsecase(employeeRepo)
 	messageUsecase := usecase.NewMessageUsecase(messageRepo, chatRepo, accountRepo)
 	messageUsecase.SetAccessLogRepository(postgres.NewAccessLogStorage(db))

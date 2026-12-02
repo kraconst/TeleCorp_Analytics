@@ -279,3 +279,21 @@ func TestSyncAccountClaimsSharedAccountLocks(t *testing.T) {
 		t.Fatalf("other account blocked: %v", err)
 	}
 }
+
+func TestSyncAccountRejectsManagerAndForeignOwnerClaims(t *testing.T) {
+	empID := int64(7)
+	u := usecase.NewSyncUsecase(syncRepositoryStub{status: activeForSync}, syncClientFunc(func(context.Context, int64, int64, func(context.Context, usecase.TelegramAccountReader) error) error {
+		t.Fatal("unauthorized sync reached Telegram")
+		return nil
+	}), usecase.SyncOptions{})
+
+	managerCtx := domain.WithAuthClaims(t.Context(), domain.AuthClaims{UserID: 2, CompanyID: 1, Role: domain.RoleManager, EmployeeID: &empID})
+	if _, err := u.SyncAccount(managerCtx, 1, 10); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("manager sync: got %v, want ErrForbidden", err)
+	}
+
+	foreignOwnerCtx := domain.WithAuthClaims(t.Context(), domain.AuthClaims{UserID: 3, CompanyID: 2, Role: domain.RoleOwner})
+	if _, err := u.SyncAccount(foreignOwnerCtx, 1, 10); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("foreign owner sync: got %v, want ErrForbidden", err)
+	}
+}

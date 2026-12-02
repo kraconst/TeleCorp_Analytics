@@ -1151,3 +1151,19 @@ func TestMaskPhone(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectManagerLogOutClearsTerminalActiveStatusImmediately(t *testing.T) {
+	f := newConnectFixture(t, nil)
+	f.start(t, domain.ConnectModeQR)
+	f.waitState(t, domain.ConnectStateActive)
+
+	if state, ok := f.m.Status(testRef.CompanyID, testRef.AccountID); !ok || state.State != domain.ConnectStateActive {
+		t.Fatalf("expected cached active status before disconnect, got ok=%v state=%+v", ok, state)
+	}
+	if err := f.m.LogOut(t.Context(), testRef.CompanyID, testRef.AccountID); err != nil && !errors.Is(err, usecase.ErrTelegramSessionMissing) {
+		t.Fatalf("LogOut failed unexpectedly: %v", err)
+	}
+	if state, ok := f.m.Status(testRef.CompanyID, testRef.AccountID); ok || state.State != domain.ConnectStateIdle {
+		t.Fatalf("expected idle status immediately after LogOut, got ok=%v state=%+v", ok, state)
+	}
+}

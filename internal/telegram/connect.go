@@ -466,6 +466,7 @@ func (m *ConnectManager) Cancel(companyID, accountID int64) domain.ConnectState 
 // saved session and a usecase.ErrTelegramSessionInvalid wrap when the session
 // cannot be decrypted. The caller bounds ctx.
 func (m *ConnectManager) LogOut(ctx context.Context, companyID, accountID int64) error {
+	defer m.clearTerminal(usecase.SyncAccountRef{CompanyID: companyID, AccountID: accountID})
 	storage, err := NewAccountSessionStorage(m.accounts, companyID, accountID, m.key)
 	if err != nil {
 		return err
@@ -495,6 +496,16 @@ func (m *ConnectManager) Close() {
 	}
 	m.mu.Unlock()
 	m.wg.Wait()
+}
+
+// clearTerminal removes a cached terminal attempt so disconnecting an account
+// immediately resets GET /accounts/:id/connect/status to idle.
+func (m *ConnectManager) clearTerminal(ref usecase.SyncAccountRef) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if attempt := m.attempts[ref]; attempt != nil && attempt.state.State.Terminal() {
+		delete(m.attempts, ref)
+	}
 }
 
 // sweepLocked removes terminal attempts older than the retention period.

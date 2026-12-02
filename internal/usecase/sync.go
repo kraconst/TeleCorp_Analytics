@@ -61,6 +61,9 @@ func (u *SyncUsecase) SyncAccount(ctx context.Context, companyID, accountID int6
 	if companyID <= 0 || accountID <= 0 {
 		return result, fmt.Errorf("%w: company and account IDs must be positive", domain.ErrValidation)
 	}
+	if err := requireOwner(ctx, companyID); err != nil {
+		return result, err
+	}
 	if u == nil || u.telegram == nil || u.repo == nil {
 		return result, ErrTelegramUnavailable
 	}

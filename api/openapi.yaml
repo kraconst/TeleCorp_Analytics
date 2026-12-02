@@ -10,8 +10,6 @@ info:
     Duration fields (`no_reply_threshold`, `avg_response_time`) are serialized
     as `int64` nanoseconds (`time.Duration`).
     Every response includes the `X-Request-ID` header.
-    Endpoints marked `[Wave 2A planned]` or fields marked `[Wave 2B planned]`
-    document upcoming Wave 2 contracts from RFC 05.
 servers:
   - url: http://localhost:8080
     description: Local development server
@@ -31,7 +29,7 @@ tags:
   - name: Accounts
     description: Corporate Telegram accounts and synchronization
   - name: Telegram Connect
-    description: Interactive Telegram QR/phone onboarding and disconnect [Wave 2A planned]
+    description: Interactive Telegram QR/phone onboarding and disconnect (owner only)
   - name: Chats
     description: Dialog listing, filtering, details, and manual status updates
   - name: Messages
@@ -251,22 +249,22 @@ paths:
       summary: Get Telegram account by ID
       description: >-
         Returns the account scoped to the caller's company (and assigned
-        employee for managers). Optional `from`/`to` date range parameters and
-        the `metrics` object are `[Wave 2B planned]`.
+        employee for managers), enriched with aggregated period `metrics` when
+        stats storage is configured.
       parameters:
         - $ref: '#/components/parameters/PathID'
         - $ref: '#/components/parameters/CompanyIDQuery'
         - name: from
           in: query
           required: false
-          description: '[Wave 2B planned] Start date (YYYY-MM-DD, UTC) for account metrics (default: 30 days before `to`).'
+          description: 'Start date (YYYY-MM-DD, UTC) for account metrics (default: 30 days before `to`).'
           schema:
             type: string
             format: date
         - name: to
           in: query
           required: false
-          description: '[Wave 2B planned] End date (YYYY-MM-DD, UTC) for account metrics (default: today UTC).'
+          description: 'End date (YYYY-MM-DD, UTC) for account metrics (default: today UTC).'
           schema:
             type: string
             format: date
@@ -335,9 +333,9 @@ paths:
       summary: Synchronize Telegram dialogs and messages for an account (owner only)
       description: >-
         Runs a synchronous MTProto sync for the account. On session failure (`409`),
-        in-flight conflict (`409`), or mid-sync error (`500`) after partial progress,
-        the response body includes the committed `result` object alongside `error`.
-        Mapping `context.DeadlineExceeded` to `504 Gateway Timeout` is `[Wave 2B planned]`.
+        in-flight conflict (`409`), server deadline timeout (`504`), or mid-sync
+        error (`500`) after partial progress, the response body includes the
+        committed `result` object alongside `error`.
       parameters:
         - $ref: '#/components/parameters/PathID'
         - $ref: '#/components/parameters/CompanyIDQuery'
@@ -380,7 +378,7 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '504':
-          description: '[Wave 2B planned] Telegram sync timed out'
+          description: Telegram sync timed out (includes `result` when partial progress was committed)
           headers:
             X-Request-ID:
               $ref: '#/components/headers/X-Request-ID'
@@ -392,10 +390,11 @@ paths:
   /accounts/{id}/connect:
     post:
       tags: [Telegram Connect]
-      summary: '[Wave 2A planned] Start interactive Telegram QR or phone login'
+      summary: Start interactive Telegram QR or phone login (owner only)
       description: >-
-        `[Wave 2A planned]` Initiates an interactive MTProto connection session
-        in QR or phone mode for the specified account (owner only).
+        Initiates an interactive MTProto connection session in QR or phone mode
+        for the specified account (owner only). Idempotent when called again
+        with the same mode during a non-terminal attempt.
       parameters:
         - $ref: '#/components/parameters/PathID'
         - $ref: '#/components/parameters/CompanyIDQuery'
@@ -407,14 +406,18 @@ paths:
               $ref: '#/components/schemas/ConnectAccountRequest'
       responses:
         '200':
-          description: Connection flow started
+          description: First observable connection state
           headers:
             X-Request-ID:
               $ref: '#/components/headers/X-Request-ID'
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ConnectAccountResponse'
+                $ref: '#/components/schemas/ConnectState'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -425,18 +428,34 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '500':
           $ref: '#/components/responses/InternalServerError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          description: Telegram did not respond in time (attempt canceled)
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   /accounts/{id}/connect/status:
     get:
       tags: [Telegram Connect]
-      summary: '[Wave 2A planned] Poll Telegram connection session state'
+      summary: Poll Telegram connection session state (owner only)
       description: >-
-        `[Wave 2A planned]` Returns the current state of an active or finished
-        interactive Telegram connection attempt (owner only).
+        Returns the current state of an active or recently finished interactive
+        Telegram connection attempt, or `{"state": "idle"}` when no attempt is
+        present (owner only).
       parameters:
         - $ref: '#/components/parameters/PathID'
         - $ref: '#/components/parameters/CompanyIDQuery'
@@ -446,10 +465,14 @@ paths:
           headers:
             X-Request-ID:
               $ref: '#/components/headers/X-Request-ID'
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ConnectAccountStatusResponse'
+                $ref: '#/components/schemas/ConnectState'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -466,10 +489,10 @@ paths:
   /accounts/{id}/confirm:
     post:
       tags: [Telegram Connect]
-      summary: '[Wave 2A planned] Submit Telegram login code and/or 2FA password'
+      summary: Submit Telegram login code and/or 2FA password (owner only)
       description: >-
-        `[Wave 2A planned]` Submits a phone confirmation code or 2FA password
-        for an in-progress Telegram connection attempt (owner only).
+        Submits a phone confirmation code or 2FA password for an in-progress
+        Telegram connection attempt (owner only).
       parameters:
         - $ref: '#/components/parameters/PathID'
         - $ref: '#/components/parameters/CompanyIDQuery'
@@ -481,14 +504,18 @@ paths:
               $ref: '#/components/schemas/ConfirmAccountRequest'
       responses:
         '200':
-          description: Confirmation accepted
+          description: Updated connection state after processing step
           headers:
             X-Request-ID:
               $ref: '#/components/headers/X-Request-ID'
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ConfirmAccountResponse'
+                $ref: '#/components/schemas/ConnectState'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -499,18 +526,33 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '500':
           $ref: '#/components/responses/InternalServerError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          description: Telegram did not respond in time (attempt continues; poll status)
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   /accounts/{id}/connect/cancel:
     post:
       tags: [Telegram Connect]
-      summary: '[Wave 2A planned] Cancel an active Telegram connection attempt'
+      summary: Cancel an active Telegram connection attempt (owner only)
       description: >-
-        `[Wave 2A planned]` Cancels an in-progress QR or phone login attempt
-        without modifying existing history (owner only).
+        Cancels an in-progress QR or phone login attempt without modifying
+        existing history (owner only, idempotent).
       parameters:
         - $ref: '#/components/parameters/PathID'
         - $ref: '#/components/parameters/CompanyIDQuery'
@@ -520,6 +562,10 @@ paths:
           headers:
             X-Request-ID:
               $ref: '#/components/headers/X-Request-ID'
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
           content:
             application/json:
               schema:
@@ -542,11 +588,12 @@ paths:
   /accounts/{id}/disconnect:
     post:
       tags: [Telegram Connect]
-      summary: '[Wave 2A planned] Disconnect a Telegram account preserving history'
+      summary: Disconnect a Telegram account preserving history (owner only)
       description: >-
-        `[Wave 2A planned]` Clears the stored MTProto session and sets account
-        status to `disconnected` without deleting chats, messages, contacts,
-        or analytics (owner only).
+        Cancels any active connection attempt, logs out the Telegram session
+        best-effort, clears the stored MTProto session, and sets account status
+        to `disconnected` without deleting chats, messages, contacts, alerts,
+        summaries, or analytics (owner only, idempotent).
       parameters:
         - $ref: '#/components/parameters/PathID'
         - $ref: '#/components/parameters/CompanyIDQuery'
@@ -559,9 +606,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/StatusResponse'
-              example:
-                status: disconnected
+                $ref: '#/components/schemas/DisconnectResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -570,6 +615,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -2005,7 +2052,8 @@ components:
 
     AccountMetrics:
       type: object
-      description: '[Wave 2B planned] Aggregated period metrics for a single account.'
+      description: Aggregated period metrics for a single account.
+      required: [messages_in, messages_out, active_chats, new_contacts, avg_response_time]
       properties:
         messages_in:
           type: integer
@@ -2077,46 +2125,45 @@ components:
 
     ConnectAccountRequest:
       type: object
-      description: '[Wave 2A planned]'
       properties:
         mode:
           type: string
           enum: [qr, phone]
           default: qr
 
-    ConnectAccountResponse:
+    ConnectState:
       type: object
-      description: '[Wave 2A planned]'
       required: [state]
       properties:
         state:
           type: string
-          enum: [waiting_qr, code_required, 2fa_required, active, error, canceled]
+          enum: [idle, waiting_qr, code_required, 2fa_required, active, error, canceled]
         qr_url:
           type: string
+          description: Present only when `state` is `waiting_qr`.
         expires_at:
           type: string
           format: date-time
-
-    ConnectAccountStatusResponse:
-      type: object
-      description: '[Wave 2A planned]'
-      required: [state]
-      properties:
-        state:
-          type: string
-          enum: [waiting_qr, code_required, 2fa_required, active, error, canceled]
-        qr_url:
-          type: string
-        expires_at:
-          type: string
-          format: date-time
+          description: Present only when `state` is `waiting_qr`.
         error:
           type: string
+          enum:
+            - timeout
+            - profile_mismatch
+            - account_changed
+            - phone_code_expired
+            - too_many_attempts
+            - flood_wait
+            - telegram_unavailable
+            - internal
+          description: Present only when `state` is `error`.
+        retry_after:
+          type: integer
+          minimum: 1
+          description: Present only when `error` is `flood_wait` (seconds).
 
     ConfirmAccountRequest:
       type: object
-      description: '[Wave 2A planned]'
       properties:
         code:
           type: string
@@ -2124,14 +2171,16 @@ components:
           type: string
           format: password
 
-    ConfirmAccountResponse:
+    DisconnectResponse:
       type: object
-      description: '[Wave 2A planned]'
-      required: [state]
+      required: [status, telegram_logout]
       properties:
-        state:
+        status:
           type: string
-          enum: [waiting_qr, code_required, 2fa_required, active, error, canceled]
+          enum: [disconnected]
+        telegram_logout:
+          type: string
+          enum: [done, failed, skipped]
 
     ChatStatus:
       type: string
