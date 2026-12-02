@@ -185,6 +185,12 @@ type createCompanyRequest struct {
 	NoReplyThreshold int64  `json:"no_reply_threshold"`
 }
 
+type updateCompanyRequest struct {
+	Name             *string `json:"name"`
+	Timezone         *string `json:"timezone"`
+	NoReplyThreshold *int64  `json:"no_reply_threshold"`
+}
+
 type createUserRequest struct {
 	CompanyID  json.RawMessage `json:"company_id"`
 	Email      string          `json:"email" binding:"required"`
@@ -261,6 +267,7 @@ func (h *Handler) InitRoutes() *gin.Engine {
 	// Companies
 	r.GET("/companies/:id", h.GetCompanyByID)
 	r.POST("/companies", ownerOnly, h.CreateCompany)
+	r.PATCH("/companies/:id", ownerOnly, h.UpdateCompany)
 
 	// Users
 	r.GET("/users", ownerOnly, h.ListUsers)
@@ -854,6 +861,45 @@ func (h *Handler) parseChatFilter(c *gin.Context) (domain.ChatFilter, error) {
 		}
 	}
 
+	if prob := c.Query("problematic"); prob != "" {
+		switch prob {
+		case "true":
+			filter.ProblematicOnly = true
+		case "false":
+			filter.ProblematicOnly = false
+		default:
+			return domain.ChatFilter{}, fmt.Errorf("%w: problematic must be true or false", domain.ErrValidation)
+		}
+	}
+
+	if fromStr := c.Query("from"); fromStr != "" {
+		if len(fromStr) != 10 {
+			return domain.ChatFilter{}, fmt.Errorf("%w: from must be in format YYYY-MM-DD", domain.ErrValidation)
+		}
+		from, err := time.Parse("2006-01-02", fromStr)
+		if err != nil {
+			return domain.ChatFilter{}, fmt.Errorf("%w: from must be in format YYYY-MM-DD", domain.ErrValidation)
+		}
+		fromUTC := from.UTC()
+		filter.From = &fromUTC
+	}
+
+	if toStr := c.Query("to"); toStr != "" {
+		if len(toStr) != 10 {
+			return domain.ChatFilter{}, fmt.Errorf("%w: to must be in format YYYY-MM-DD", domain.ErrValidation)
+		}
+		to, err := time.Parse("2006-01-02", toStr)
+		if err != nil {
+			return domain.ChatFilter{}, fmt.Errorf("%w: to must be in format YYYY-MM-DD", domain.ErrValidation)
+		}
+		toUTC := to.UTC()
+		filter.To = &toUTC
+	}
+
+	if filter.From != nil && filter.To != nil && filter.From.After(*filter.To) {
+		return domain.ChatFilter{}, fmt.Errorf("%w: from date must not be after to date", domain.ErrValidation)
+	}
+
 	if utf8.RuneCountInString(filter.Query) > 200 {
 		return domain.ChatFilter{}, fmt.Errorf("%w: q must be at most 200 characters", domain.ErrValidation)
 	}
@@ -886,8 +932,18 @@ func (h *Handler) parseChatFilter(c *gin.Context) (domain.ChatFilter, error) {
 	return filter, nil
 }
 
-func filterMockChats(filter domain.ChatFilter) []domain.Chat {
+func utcDayStart(t time.Time) time.Time {
+	u := t.UTC()
+	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+func (h *Handler) filterMockChats(filter domain.ChatFilter) []domain.Chat {
 	lowerQuery := strings.ToLower(filter.Query)
+
+	var activeAlertChats map[int64]bool
+	if filter.ProblematicOnly && h.demoAlerts != nil {
+		activeAlertChats = h.demoAlerts.activeChatIDs(filter.CompanyID)
+	}
 
 	mockMu.RLock()
 	res := make([]domain.Chat, 0)
@@ -917,6 +973,21 @@ func filterMockChats(filter domain.ChatFilter) []domain.Chat {
 		if filter.UnansweredOnly && chat.AwaitingReplySince == nil {
 			continue
 		}
+		if filter.From != nil && chat.LastMessageAt.Before(utcDayStart(*filter.From)) {
+			continue
+		}
+		if filter.To != nil && !chat.LastMessageAt.Before(utcDayStart(*filter.To).AddDate(0, 0, 1)) {
+			continue
+		}
+		if filter.ProblematicOnly {
+			isProblematic := activeAlertChats[chat.ID] ||
+				chat.Status == domain.ChatStatusUnhappy ||
+				chat.Status == domain.ChatStatusLost ||
+				chat.Status == domain.ChatStatusActionRequired
+			if !isProblematic {
+				continue
+			}
+		}
 		if lowerQuery != "" {
 			matched := false
 			for _, contact := range mockContacts {
@@ -939,6 +1010,21 @@ func filterMockChats(filter domain.ChatFilter) []domain.Chat {
 			if !matched {
 				continue
 			}
+		}
+		var latestMsg *domain.Message
+		for i := range mockMessages {
+			msg := &mockMessages[i]
+			if msg.ChatID != chat.ID {
+				continue
+			}
+			if latestMsg == nil ||
+				msg.SentAt.After(latestMsg.SentAt) ||
+				(msg.SentAt.Equal(latestMsg.SentAt) && msg.ID > latestMsg.ID) {
+				latestMsg = msg
+			}
+		}
+		if latestMsg != nil {
+			chat.LastMessageText = latestMsg.Text
 		}
 		res = append(res, chat)
 	}
@@ -989,7 +1075,7 @@ func (h *Handler) ListChats(c *gin.Context) {
 		if !h.allowDemo(c) {
 			return
 		}
-		c.JSON(http.StatusOK, filterMockChats(filter))
+		c.JSON(http.StatusOK, h.filterMockChats(filter))
 		return
 	}
 
@@ -1410,6 +1496,51 @@ func (h *Handler) GetCompanyByID(c *gin.Context) {
 		return
 	}
 	c.JSON(200, comp)
+}
+
+func (h *Handler) UpdateCompany(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "id must be a positive number"})
+		return
+	}
+	claims, err := h.requestAuth(c)
+	if err != nil {
+		handleUsecaseError(c, err, "")
+		return
+	}
+	if _, authenticated := AuthClaimsFromGin(c); authenticated || h.authRequired {
+		if claims.CompanyID != id {
+			handleUsecaseError(c, domain.ErrForbidden, "")
+			return
+		}
+	}
+
+	var req updateCompanyRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+
+	if h.companyUsecase == nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "company service unavailable"})
+		return
+	}
+
+	patch := domain.CompanyPatch{
+		Name:     req.Name,
+		Timezone: req.Timezone,
+	}
+	if req.NoReplyThreshold != nil {
+		threshold := time.Duration(*req.NoReplyThreshold)
+		patch.NoReplyThreshold = &threshold
+	}
+
+	updated, err := h.companyUsecase.Update(c.Request.Context(), id, patch)
+	if err != nil {
+		handleUsecaseError(c, err, "company not found")
+		return
+	}
+	c.JSON(http.StatusOK, updated)
 }
 
 // --- Chat Summaries ---

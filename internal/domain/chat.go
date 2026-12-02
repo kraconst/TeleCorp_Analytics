@@ -38,6 +38,7 @@ type Chat struct {
 	StatusSource       StatusSource `json:"status_source" db:"status_source"`
 	Priority           ChatPriority `json:"priority" db:"priority"`
 	LastMessageAt      time.Time    `json:"last_message_at" db:"last_message_at"`
+	LastMessageText    string       `json:"last_message_text,omitempty" db:"last_message_text"`
 	AwaitingReplySince *time.Time   `json:"awaiting_reply_since" db:"awaiting_reply_since"`
 	UnreadCount        int          `json:"unread_count" db:"unread_count"`
 }
@@ -49,14 +50,17 @@ const (
 
 // ChatFilter задаёт параметры фильтрации, поиска, сортировки и пагинации списка чатов компании.
 type ChatFilter struct {
-	CompanyID      int64         `json:"company_id"`
-	EmployeeID     *int64        `json:"employee_id,omitempty"`
-	AccountID      *int64        `json:"account_id,omitempty"`
-	Status         *ChatStatus   `json:"status,omitempty"`
-	Priority       *ChatPriority `json:"priority,omitempty"`
-	UnansweredOnly bool          `json:"unanswered_only,omitempty"`
-	Query          string        `json:"query,omitempty"`
-	SortBy         string        `json:"sort_by,omitempty"`
-	Limit          int           `json:"limit,omitempty"`
-	Offset         int           `json:"offset,omitempty"`
+	CompanyID       int64         `json:"company_id"`
+	EmployeeID      *int64        `json:"employee_id,omitempty"`
+	AccountID       *int64        `json:"account_id,omitempty"`
+	Status          *ChatStatus   `json:"status,omitempty"`
+	Priority        *ChatPriority `json:"priority,omitempty"`
+	UnansweredOnly  bool          `json:"unanswered_only,omitempty"`
+	ProblematicOnly bool          `json:"problematic_only,omitempty"`
+	From            *time.Time    `json:"from,omitempty"`
+	To              *time.Time    `json:"to,omitempty"`
+	Query           string        `json:"query,omitempty"`
+	SortBy          string        `json:"sort_by,omitempty"`
+	Limit           int           `json:"limit,omitempty"`
+	Offset          int           `json:"offset,omitempty"`
 }

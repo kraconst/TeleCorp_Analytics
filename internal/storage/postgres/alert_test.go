@@ -123,8 +123,34 @@ func TestAlertPostgresLifecycle(t *testing.T) {
 	if err != nil || len(alerts) != 1 || alerts[0].ID != second {
 		t.Fatalf("resolved alert remains active: %+v, %v", alerts, err)
 	}
+	activeFiltered, err := repo.ListByCompany(ctx, 1, domain.AlertFilter{Resolved: domain.AlertResolvedFalse})
+	if err != nil || len(activeFiltered) != 1 || activeFiltered[0].ID != second {
+		t.Fatalf("ListByCompany(resolved=false): %+v, %v", activeFiltered, err)
+	}
+	resolvedFiltered, err := repo.ListByCompany(ctx, 1, domain.AlertFilter{Resolved: domain.AlertResolvedTrue})
+	if err != nil || len(resolvedFiltered) != 1 || resolvedFiltered[0].ID != first || resolvedFiltered[0].ResolvedAt == nil {
+		t.Fatalf("ListByCompany(resolved=true): %+v, %v", resolvedFiltered, err)
+	}
+	allFiltered, err := repo.ListByCompany(ctx, 1, domain.AlertFilter{Resolved: domain.AlertResolvedAll})
+	if err != nil || len(allFiltered) != 2 || allFiltered[0].ID != second || allFiltered[1].ID != first {
+		t.Fatalf("ListByCompany(resolved=all): %+v, %v", allFiltered, err)
+	}
+	complaintType := domain.AlertTypeComplaint
+	byType, err := repo.ListByCompany(ctx, 1, domain.AlertFilter{Resolved: domain.AlertResolvedAll, Type: &complaintType})
+	if err != nil || len(byType) != 1 || byType[0].ID != second {
+		t.Fatalf("ListByCompany(resolved=all, type=complaint): %+v, %v", byType, err)
+	}
+	noReplyType := domain.AlertTypeNoReply
+	resolvedNoReply, err := repo.ListByCompany(ctx, 1, domain.AlertFilter{Resolved: domain.AlertResolvedTrue, Type: &noReplyType})
+	if err != nil || len(resolvedNoReply) != 1 || resolvedNoReply[0].ID != first {
+		t.Fatalf("ListByCompany(resolved=true, type=no_reply): %+v, %v", resolvedNoReply, err)
+	}
 	if err := repo.Resolve(ctx, 1, second); err != nil {
 		t.Fatal(err)
+	}
+	resolvedAll, err := repo.ListByCompany(ctx, 1, domain.AlertFilter{Resolved: domain.AlertResolvedTrue})
+	if err != nil || len(resolvedAll) != 2 || resolvedAll[0].ID != second || resolvedAll[1].ID != first {
+		t.Fatalf("ListByCompany(resolved=true) sort order: %+v, %v", resolvedAll, err)
 	}
 	alerts, err = repo.ListActiveByCompany(ctx, 1)
 	if err != nil || alerts == nil || len(alerts) != 0 {
@@ -288,6 +314,144 @@ func TestAlertStorage_DeduplicationAndNoReplyQueries(t *testing.T) {
 		}
 		if createdAt.Location() != time.UTC || createdAt.Before(before) || createdAt.After(after) {
 			t.Fatalf("expected UTC CreatedAt in [%v, %v], got %v", before, after, createdAt)
+		}
+	})
+}
+
+func TestAlertStorage_ListByCompany(t *testing.T) {
+	db, mock := setupMockDB(t)
+	defer db.Close()
+	storage := postgres.NewAlertStorage(db)
+	ctx := context.Background()
+
+	alertCols := []string{"id", "company_id", "chat_id", "type", "created_at", "resolved_at"}
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+
+	t.Run("default empty resolved filters active alerts and returns non-nil empty slice", func(t *testing.T) {
+		var capturedQuery string
+		var capturedArgs []driver.Value
+		mock.queryHandler = func(query string, args []driver.Value) (driver.Rows, error) {
+			capturedQuery = query
+			capturedArgs = args
+			return &mockRows{cols: alertCols, vals: [][]driver.Value{}}, nil
+		}
+
+		alerts, err := storage.ListByCompany(ctx, 1, domain.AlertFilter{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if alerts == nil || len(alerts) != 0 {
+			t.Fatalf("expected non-nil empty slice, got %#v", alerts)
+		}
+		cleanQ := strings.ToLower(strings.Join(strings.Fields(capturedQuery), " "))
+		for _, clause := range []string{
+			"from alerts al join chats c on c.id = al.chat_id join accounts a on a.id = c.account_id and a.company_id = al.company_id",
+			"where al.company_id = $1 and ($2::bigint is null or a.employee_id = $2)",
+			"and al.resolved_at is null",
+			"order by al.created_at desc, al.id desc",
+		} {
+			if !strings.Contains(cleanQ, clause) {
+				t.Errorf("query missing clause %q:\n%s", clause, capturedQuery)
+			}
+		}
+		if len(capturedArgs) != 2 || capturedArgs[0] != int64(1) || capturedArgs[1] != nil {
+			t.Errorf("unexpected args: %#v", capturedArgs)
+		}
+	})
+
+	t.Run("resolved=true filters non-null resolved_at and orders by resolved_at DESC", func(t *testing.T) {
+		var capturedQuery string
+		var capturedArgs []driver.Value
+		mock.queryHandler = func(query string, args []driver.Value) (driver.Rows, error) {
+			capturedQuery = query
+			capturedArgs = args
+			return &mockRows{
+				cols: alertCols,
+				vals: [][]driver.Value{{int64(9), int64(2), int64(30), "urgent", now.Add(-time.Hour), now}},
+			}, nil
+		}
+
+		alerts, err := storage.ListByCompany(ctx, 2, domain.AlertFilter{Resolved: domain.AlertResolvedTrue})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(alerts) != 1 || alerts[0].ID != 9 || alerts[0].ResolvedAt == nil {
+			t.Fatalf("unexpected alerts: %+v", alerts)
+		}
+		cleanQ := strings.ToLower(strings.Join(strings.Fields(capturedQuery), " "))
+		if !strings.Contains(cleanQ, "and al.resolved_at is not null") ||
+			!strings.Contains(cleanQ, "order by al.resolved_at desc, al.id desc") {
+			t.Errorf("unexpected resolved=true query:\n%s", capturedQuery)
+		}
+		if len(capturedArgs) != 2 || capturedArgs[0] != int64(2) || capturedArgs[1] != nil {
+			t.Errorf("unexpected args: %#v", capturedArgs)
+		}
+	})
+
+	t.Run("resolved=all with type and manager claims scopes by employee_id and alert type", func(t *testing.T) {
+		var capturedQuery string
+		var capturedArgs []driver.Value
+		mock.queryHandler = func(query string, args []driver.Value) (driver.Rows, error) {
+			capturedQuery = query
+			capturedArgs = args
+			return &mockRows{cols: alertCols, vals: [][]driver.Value{}}, nil
+		}
+
+		empID := int64(42)
+		mgrCtx := domain.WithAuthClaims(ctx, domain.AuthClaims{
+			UserID:     10,
+			CompanyID:  5,
+			Role:       domain.RoleManager,
+			EmployeeID: &empID,
+		})
+		alertType := domain.AlertTypeComplaint
+
+		_, err := storage.ListByCompany(mgrCtx, 5, domain.AlertFilter{
+			Resolved: domain.AlertResolvedAll,
+			Type:     &alertType,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		cleanQ := strings.ToLower(strings.Join(strings.Fields(capturedQuery), " "))
+		if strings.Contains(cleanQ, "al.resolved_at is null") || strings.Contains(cleanQ, "al.resolved_at is not null") {
+			t.Errorf("resolved=all should not filter by resolved_at:\n%s", capturedQuery)
+		}
+		if !strings.Contains(cleanQ, "and al.type = $3") || !strings.Contains(cleanQ, "order by al.created_at desc, al.id desc") {
+			t.Errorf("unexpected resolved=all + type query:\n%s", capturedQuery)
+		}
+		if len(capturedArgs) != 3 || capturedArgs[0] != int64(5) || capturedArgs[1] != int64(42) || capturedArgs[2] != "complaint" {
+			t.Errorf("unexpected args: %#v", capturedArgs)
+		}
+	})
+
+	t.Run("invalid resolved filter returns domain.ErrValidation", func(t *testing.T) {
+		called := false
+		mock.queryHandler = func(query string, args []driver.Value) (driver.Rows, error) {
+			called = true
+			return nil, errors.New("unexpected query")
+		}
+
+		_, err := storage.ListByCompany(ctx, 1, domain.AlertFilter{Resolved: "invalid"})
+		if !errors.Is(err, domain.ErrValidation) {
+			t.Fatalf("expected domain.ErrValidation, got %v", err)
+		}
+		if called {
+			t.Fatal("expected db not to be called for invalid resolved filter")
+		}
+	})
+
+	t.Run("cross-company manager claims returns domain.ErrForbidden", func(t *testing.T) {
+		empID := int64(42)
+		mgrCtx := domain.WithAuthClaims(ctx, domain.AuthClaims{
+			UserID:     10,
+			CompanyID:  99,
+			Role:       domain.RoleManager,
+			EmployeeID: &empID,
+		})
+		_, err := storage.ListByCompany(mgrCtx, 5, domain.AlertFilter{})
+		if !errors.Is(err, domain.ErrForbidden) {
+			t.Fatalf("expected domain.ErrForbidden, got %v", err)
 		}
 	})
 }

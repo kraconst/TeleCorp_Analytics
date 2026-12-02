@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kraconst/GO_server/internal/domain"
 	"github.com/kraconst/GO_server/internal/handler"
@@ -47,6 +48,23 @@ func TestListChats_FilterValidation_InvalidParams(t *testing.T) {
 		{name: "unanswered yes", query: "unanswered=yes"},
 		{name: "unanswered uppercase TRUE", query: "unanswered=TRUE"},
 		{name: "unanswered padded", query: "unanswered=" + url.QueryEscape(" true")},
+		{name: "problematic numeric 1", query: "problematic=1"},
+		{name: "problematic numeric 0", query: "problematic=0"},
+		{name: "problematic yes", query: "problematic=yes"},
+		{name: "problematic uppercase TRUE", query: "problematic=TRUE"},
+		{name: "problematic padded", query: "problematic=" + url.QueryEscape(" true")},
+		{name: "problematic trailing space", query: "problematic=" + url.QueryEscape("false ")},
+		{name: "from invalid format", query: "from=2026-9-1"},
+		{name: "from slash format", query: "from=2026/09/01"},
+		{name: "from invalid calendar date", query: "from=2026-02-30"},
+		{name: "from non-date", query: "from=yesterday"},
+		{name: "from leading space", query: "from=" + url.QueryEscape(" 2026-09-01")},
+		{name: "from trailing space", query: "from=" + url.QueryEscape("2026-09-01 ")},
+		{name: "to invalid format", query: "to=2026-9-1"},
+		{name: "to invalid month", query: "to=2026-13-01"},
+		{name: "to RFC3339 rejected", query: "to=2026-09-01T00:00:00Z"},
+		{name: "to padded", query: "to=" + url.QueryEscape(" 2026-09-01")},
+		{name: "from after to", query: "from=2026-09-15&to=2026-09-01"},
 		{name: "sort unknown", query: "sort=created_at"},
 		{name: "sort uppercase", query: "sort=LAST_MESSAGE"},
 		{name: "sort trailing space", query: "sort=" + url.QueryEscape("last_message ")},
@@ -113,6 +131,12 @@ func TestListChats_UsecaseBacked_FilterPropagationAndBoundaries(t *testing.T) {
 		if gotFilter.UnansweredOnly {
 			t.Errorf("expected UnansweredOnly=false")
 		}
+		if gotFilter.ProblematicOnly {
+			t.Errorf("expected ProblematicOnly=false")
+		}
+		if gotFilter.From != nil || gotFilter.To != nil {
+			t.Errorf("expected nil From/To, got From=%v To=%v", gotFilter.From, gotFilter.To)
+		}
 		if gotFilter.Query != "" {
 			t.Errorf("expected empty Query, got %q", gotFilter.Query)
 		}
@@ -135,7 +159,7 @@ func TestListChats_UsecaseBacked_FilterPropagationAndBoundaries(t *testing.T) {
 		chatUC := usecase.NewChatUsecase(repo, nil, nil, nil)
 		r := setupTestRouter(handler.New(nil, nil, nil, nil, chatUC, nil, nil, nil, nil, nil))
 
-		req, _ := http.NewRequest(http.MethodGet, "/chats?company_id=&status=&employee_id=&account_id=&priority=&unanswered=&q=&sort=&limit=&offset=", nil)
+		req, _ := http.NewRequest(http.MethodGet, "/chats?company_id=&status=&employee_id=&account_id=&priority=&unanswered=&problematic=&from=&to=&q=&sort=&limit=&offset=", nil)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 
@@ -145,7 +169,8 @@ func TestListChats_UsecaseBacked_FilterPropagationAndBoundaries(t *testing.T) {
 		if gotFilter.CompanyID != 1 || gotFilter.SortBy != domain.ChatSortLastMessage || gotFilter.Limit != 50 || gotFilter.Offset != 0 {
 			t.Fatalf("expected default filter values, got %+v", gotFilter)
 		}
-		if gotFilter.Status != nil || gotFilter.EmployeeID != nil || gotFilter.AccountID != nil || gotFilter.Priority != nil || gotFilter.UnansweredOnly || gotFilter.Query != "" {
+		if gotFilter.Status != nil || gotFilter.EmployeeID != nil || gotFilter.AccountID != nil || gotFilter.Priority != nil ||
+			gotFilter.UnansweredOnly || gotFilter.ProblematicOnly || gotFilter.From != nil || gotFilter.To != nil || gotFilter.Query != "" {
 			t.Fatalf("expected empty optional filters, got %+v", gotFilter)
 		}
 	})
@@ -161,7 +186,7 @@ func TestListChats_UsecaseBacked_FilterPropagationAndBoundaries(t *testing.T) {
 		chatUC := usecase.NewChatUsecase(repo, nil, nil, nil)
 		r := setupTestRouter(handler.New(nil, nil, nil, nil, chatUC, nil, nil, nil, nil, nil))
 
-		rawURL := "/chats?company_id=3&status=negotiation&employee_id=7&account_id=12&priority=high&unanswered=true&q=" +
+		rawURL := "/chats?company_id=3&status=negotiation&employee_id=7&account_id=12&priority=high&unanswered=true&problematic=true&from=2026-09-01&to=2026-09-15&q=" +
 			url.QueryEscape("  КП 100%  ") + "&sort=awaiting_reply&limit=100&offset=25"
 		req, _ := http.NewRequest(http.MethodGet, rawURL, nil)
 		w := httptest.NewRecorder()
@@ -187,6 +212,17 @@ func TestListChats_UsecaseBacked_FilterPropagationAndBoundaries(t *testing.T) {
 		}
 		if !gotFilter.UnansweredOnly {
 			t.Errorf("expected UnansweredOnly=true")
+		}
+		if !gotFilter.ProblematicOnly {
+			t.Errorf("expected ProblematicOnly=true")
+		}
+		wantFrom := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+		wantTo := time.Date(2026, 9, 15, 0, 0, 0, 0, time.UTC)
+		if gotFilter.From == nil || !gotFilter.From.Equal(wantFrom) {
+			t.Errorf("expected From=%v, got %v", wantFrom, gotFilter.From)
+		}
+		if gotFilter.To == nil || !gotFilter.To.Equal(wantTo) {
+			t.Errorf("expected To=%v, got %v", wantTo, gotFilter.To)
 		}
 		if gotFilter.Query != "КП 100%" {
 			t.Errorf("expected trimmed Query=%q, got %q", "КП 100%", gotFilter.Query)
@@ -218,7 +254,7 @@ func TestListChats_UsecaseBacked_FilterPropagationAndBoundaries(t *testing.T) {
 		chatUC := usecase.NewChatUsecase(repo, nil, nil, nil)
 		r := setupTestRouter(handler.New(nil, nil, nil, nil, chatUC, nil, nil, nil, nil, nil))
 
-		req, _ := http.NewRequest(http.MethodGet, "/chats?priority=low&unanswered=false&sort=last_message&limit=1&offset=0", nil)
+		req, _ := http.NewRequest(http.MethodGet, "/chats?priority=low&unanswered=false&problematic=false&from=2026-09-10&to=2026-09-10&sort=last_message&limit=1&offset=0", nil)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 
@@ -230,6 +266,13 @@ func TestListChats_UsecaseBacked_FilterPropagationAndBoundaries(t *testing.T) {
 		}
 		if gotFilter.UnansweredOnly {
 			t.Errorf("expected UnansweredOnly=false")
+		}
+		if gotFilter.ProblematicOnly {
+			t.Errorf("expected ProblematicOnly=false")
+		}
+		wantDay := time.Date(2026, 9, 10, 0, 0, 0, 0, time.UTC)
+		if gotFilter.From == nil || !gotFilter.From.Equal(wantDay) || gotFilter.To == nil || !gotFilter.To.Equal(wantDay) {
+			t.Errorf("expected From=To=%v, got From=%v To=%v", wantDay, gotFilter.From, gotFilter.To)
 		}
 		if gotFilter.SortBy != domain.ChatSortLastMessage {
 			t.Errorf("expected SortBy=last_message, got %q", gotFilter.SortBy)
@@ -386,6 +429,134 @@ func TestListChats_MockMode_FiltersSearchSortPagination(t *testing.T) {
 		chats, body := getChats(t, "/chats?company_id=2")
 		if len(chats) != 0 || body != "[]" {
 			t.Fatalf("expected [] for foreign company_id=2, got %s", body)
+		}
+	})
+
+	t.Run("last_message_text populated for chat 1 and omitted for chat 2", func(t *testing.T) {
+		chats, _ := getChats(t, "/chats?account_id=1")
+		if len(chats) != 1 || chats[0].ID != 1 {
+			t.Fatalf("expected chat 1, got %+v", chats)
+		}
+		if chats[0].LastMessageText != "Добрый день! Сейчас направлю КП." {
+			t.Fatalf("unexpected LastMessageText for chat 1: %q", chats[0].LastMessageText)
+		}
+
+		chats2, body2 := getChats(t, "/chats?account_id=2")
+		if len(chats2) != 1 || chats2[0].ID != 2 {
+			t.Fatalf("expected chat 2, got %+v", chats2)
+		}
+		if chats2[0].LastMessageText != "" {
+			t.Fatalf("expected empty LastMessageText for chat 2, got %q", chats2[0].LastMessageText)
+		}
+		if strings.Contains(body2, "last_message_text") {
+			t.Fatalf("expected last_message_text to be omitted for chat without messages, got %s", body2)
+		}
+	})
+
+	t.Run("filter by from and to dates in mock mode", func(t *testing.T) {
+		chats, _ := getChats(t, "/chats?from=2026-09-01&to=2026-09-01")
+		if len(chats) != 1 || chats[0].ID != 1 {
+			t.Fatalf("expected [1] for 2026-09-01..2026-09-01, got %+v", chats)
+		}
+
+		chats, _ = getChats(t, "/chats?from=2026-09-15")
+		if len(chats) != 1 || chats[0].ID != 2 {
+			t.Fatalf("expected [2] for from=2026-09-15, got %+v", chats)
+		}
+
+		chats, _ = getChats(t, "/chats?to=2026-09-14")
+		if len(chats) != 1 || chats[0].ID != 1 {
+			t.Fatalf("expected [1] for to=2026-09-14, got %+v", chats)
+		}
+
+		chats, body := getChats(t, "/chats?from=2026-10-01")
+		if len(chats) != 0 || body != "[]" {
+			t.Fatalf("expected [] for future from date, got %s", body)
+		}
+	})
+
+	t.Run("filter by problematic in mock mode reflects active demo alerts and status", func(t *testing.T) {
+		freshRouter := setupTestRouter(handler.New(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil))
+		reqChats := func(path string) ([]domain.Chat, string) {
+			t.Helper()
+			req, _ := http.NewRequest(http.MethodGet, path, nil)
+			w := httptest.NewRecorder()
+			freshRouter.ServeHTTP(w, req)
+			if w.Code != http.StatusOK {
+				t.Fatalf("expected 200 for %s, got %d: %s", path, w.Code, w.Body.String())
+			}
+			var out []domain.Chat
+			if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+				t.Fatalf("failed to decode %s: %v", path, err)
+			}
+			return out, w.Body.String()
+		}
+		setStatus := func(chatID string, status domain.ChatStatus) {
+			t.Helper()
+			req, _ := http.NewRequest(http.MethodPost, "/chats/"+chatID+"/status", strings.NewReader(`{"status":"`+string(status)+`"}`))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			freshRouter.ServeHTTP(w, req)
+			if w.Code != http.StatusOK {
+				t.Fatalf("expected 200 setting chat %s status to %s, got %d: %s", chatID, status, w.Code, w.Body.String())
+			}
+		}
+
+		// Ensure deterministic non-problematic baseline statuses (previous mock tests may mutate global mockChats).
+		initialChats, _ := reqChats("/chats")
+		origStatus := make(map[int64]domain.ChatStatus, len(initialChats))
+		for _, ch := range initialChats {
+			origStatus[ch.ID] = ch.Status
+		}
+		t.Cleanup(func() {
+			if st, ok := origStatus[1]; ok {
+				setStatus("1", st)
+			}
+			if st, ok := origStatus[2]; ok {
+				setStatus("2", st)
+			}
+		})
+		setStatus("1", domain.ChatStatusNewLead)
+		setStatus("2", domain.ChatStatusNegotiation)
+
+		chats, _ := reqChats("/chats?problematic=true")
+		if len(chats) != 2 {
+			t.Fatalf("expected 2 problematic chats initially, got %+v", chats)
+		}
+
+		resolveReq, _ := http.NewRequest(http.MethodPost, "/alerts/1/resolve", nil)
+		w := httptest.NewRecorder()
+		freshRouter.ServeHTTP(w, resolveReq)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200 resolving alert 1, got %d: %s", w.Code, w.Body.String())
+		}
+
+		chats, _ = reqChats("/chats?problematic=true")
+		if len(chats) != 1 || chats[0].ID != 2 {
+			t.Fatalf("expected only chat 2 problematic after resolving alert 1, got %+v", chats)
+		}
+
+		resolveReq2, _ := http.NewRequest(http.MethodPost, "/alerts/2/resolve", nil)
+		w2 := httptest.NewRecorder()
+		freshRouter.ServeHTTP(w2, resolveReq2)
+		if w2.Code != http.StatusOK {
+			t.Fatalf("expected 200 resolving alert 2, got %d: %s", w2.Code, w2.Body.String())
+		}
+
+		chats, body := reqChats("/chats?problematic=true")
+		if len(chats) != 0 || body != "[]" {
+			t.Fatalf("expected [] when all demo alerts resolved and statuses non-problematic, got %s", body)
+		}
+
+		setStatus("2", domain.ChatStatusUnhappy)
+		chats, _ = reqChats("/chats?problematic=true")
+		if len(chats) != 1 || chats[0].ID != 2 {
+			t.Fatalf("expected chat 2 problematic due to unhappy status, got %+v", chats)
+		}
+
+		chats, _ = reqChats("/chats?problematic=false")
+		if len(chats) != 2 {
+			t.Fatalf("expected 2 chats for problematic=false, got %d", len(chats))
 		}
 	})
 }

@@ -27,3 +27,18 @@ type NoReplyChat struct {
 	CompanyID int64 `db:"company_id"`
 	ChatID    int64 `db:"chat_id"`
 }
+
+// AlertResolvedFilter задаёт режим фильтрации алертов по статусу закрытия.
+type AlertResolvedFilter string
+
+const (
+	AlertResolvedFalse AlertResolvedFilter = "false"
+	AlertResolvedTrue  AlertResolvedFilter = "true"
+	AlertResolvedAll   AlertResolvedFilter = "all"
+)
+
+// AlertFilter задаёт параметры фильтрации списка алертов компании.
+type AlertFilter struct {
+	Resolved AlertResolvedFilter `json:"resolved,omitempty"`
+	Type     *AlertType          `json:"type,omitempty"`
+}

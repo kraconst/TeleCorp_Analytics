@@ -1,6 +1,6 @@
 # RFC 05: Подключение Telegram из UI и стыковка API с фронтендом (Команда 2)
 
-- **Status:** In Progress — 2A Implemented (`feature/wave2-2a`, коммит `aff969b`; живой вход в Telegram проверяется человеком); 2B Implemented (в `main`, merge `7b02018`); 2C Implemented (`origin/feature/wave2-frontend-api-2c`, коммит `0ddfde4`, в `main` ещё не влит)
+- **Status:** Implemented (2A, 2B и 2C влиты в `main`; живой вход в Telegram проверяется человеком)
 - **Date:** 2026-12-01
 - **Owner:** Команда 2 — участники 2A (подключение/отключение Telegram), 2B (метрики карточки аккаунта и докрутка аналитики), 2C (стыковка API с `PLAN.md` и `api/openapi.yaml`)
 - **Источник требований:** `docs/wave2_group2_tg_api_frontend_sync.md`, `docs/telecorp-spec.docx` (FR-9, FR-12, FR-13, FR-19, FR-21, NFR-28), `docs/rfc/01-telegram-sync.md`, `docs/rfc/04-auth-rbac.md`

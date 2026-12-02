@@ -593,7 +593,7 @@ func TestChatStorage_ListByFilter(t *testing.T) {
 
 	chatCols := []string{
 		"id", "account_id", "contact_id", "status", "status_source", "priority",
-		"last_message_at", "awaiting_reply_since", "unread_count",
+		"last_message_at", "awaiting_reply_since", "unread_count", "last_message_text",
 	}
 
 	t.Run("base filter with companyID and limit uses default sort and returns non-nil empty slice", func(t *testing.T) {
@@ -626,10 +626,11 @@ func TestChatStorage_ListByFilter(t *testing.T) {
 
 		cleanQ := strings.ToLower(strings.Join(strings.Fields(capturedQuery), " "))
 		requiredClauses := []string{
-			"select c.id, c.account_id, c.contact_id, c.status, c.status_source, c.priority, c.last_message_at, c.awaiting_reply_since, c.unread_count",
+			"select c.id, c.account_id, c.contact_id, c.status, c.status_source, c.priority, c.last_message_at, c.awaiting_reply_since, c.unread_count, coalesce(lm.text, '') as last_message_text",
 			"from chats c",
 			"join accounts a on c.account_id = a.id",
 			"join contacts ct on c.contact_id = ct.id and ct.company_id = a.company_id",
+			"left join lateral ( select m.text from messages m where m.chat_id = c.id order by m.sent_at desc, m.id desc limit 1 ) lm on true",
 			"where a.company_id = $1",
 			"order by c.last_message_at desc, c.id desc",
 			"limit $2",
@@ -640,11 +641,15 @@ func TestChatStorage_ListByFilter(t *testing.T) {
 			}
 		}
 		forbiddenClauses := []string{
+			"join companies",
 			"and c.status =",
 			"and a.employee_id =",
 			"and c.account_id =",
 			"and c.priority =",
 			"awaiting_reply_since is not null",
+			"c.last_message_at >=",
+			"c.last_message_at <",
+			"chat_summaries",
 			"ilike",
 			"offset",
 		}
@@ -676,7 +681,7 @@ func TestChatStorage_ListByFilter(t *testing.T) {
 			return &mockRows{
 				cols: chatCols,
 				vals: [][]driver.Value{
-					{int64(99), int64(12), int64(34), "waiting_reply", "auto", "high", fixedTime, fixedTime, 2},
+					{int64(99), int64(12), int64(34), "waiting_reply", "auto", "high", fixedTime, fixedTime, 2, "Latest message preview"},
 				},
 			}, nil
 		}
@@ -700,7 +705,7 @@ func TestChatStorage_ListByFilter(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if len(list) != 1 || list[0].ID != 99 || list[0].Priority != domain.ChatPriorityHigh {
+		if len(list) != 1 || list[0].ID != 99 || list[0].Priority != domain.ChatPriorityHigh || list[0].LastMessageText != "Latest message preview" {
 			t.Fatalf("unexpected chats result: %#v", list)
 		}
 
@@ -708,12 +713,14 @@ func TestChatStorage_ListByFilter(t *testing.T) {
 		expectedClauses := []string{
 			"join accounts a on c.account_id = a.id",
 			"join contacts ct on c.contact_id = ct.id and ct.company_id = a.company_id",
+			"left join lateral ( select m.text from messages m where m.chat_id = c.id order by m.sent_at desc, m.id desc limit 1 ) lm on true",
+			"join companies comp on comp.id = a.company_id",
 			"where a.company_id = $1",
 			"and c.status = $2",
 			"and a.employee_id = $3",
 			"and c.account_id = $4",
 			"and c.priority = $5",
-			"and c.awaiting_reply_since is not null",
+			"and c.awaiting_reply_since is not null and comp.no_reply_threshold >= 0 and now() - c.awaiting_reply_since > (comp.no_reply_threshold / 1000000000.0) * interval '1 second'",
 			`and (ct.name ilike $6 escape '\' or ct.username ilike $6 escape '\' or exists (select 1 from messages m where m.chat_id = c.id and m.text ilike $6 escape '\'))`,
 			"order by c.awaiting_reply_since asc nulls last, c.id desc",
 			"limit $7",
@@ -752,6 +759,57 @@ func TestChatStorage_ListByFilter(t *testing.T) {
 		}
 		if capturedArgs[7] != int64(40) {
 			t.Errorf("arg $8 (offset): got %v, want 40", capturedArgs[7])
+		}
+	})
+
+	t.Run("from, to and problematic filters normalize non-midnight UTC bounds and scope alerts by company_id", func(t *testing.T) {
+		var capturedQuery string
+		var capturedArgs []driver.Value
+
+		mock.queryHandler = func(query string, args []driver.Value) (driver.Rows, error) {
+			capturedQuery = query
+			capturedArgs = args
+			return &mockRows{cols: chatCols, vals: [][]driver.Value{}}, nil
+		}
+
+		tzPlus3 := time.FixedZone("UTC+3", 3*3600)
+		from := time.Date(2026, 11, 10, 17, 45, 30, 0, tzPlus3) // 2026-11-10 14:45:30Z -> normalized to 2026-11-10 00:00:00Z
+		to := time.Date(2026, 11, 15, 23, 59, 59, 0, time.UTC)  // 2026-11-15 23:59:59Z -> normalized to 2026-11-16 00:00:00Z
+
+		_, err := storage.ListByFilter(ctx, domain.ChatFilter{
+			CompanyID:       4,
+			From:            &from,
+			To:              &to,
+			ProblematicOnly: true,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		cleanQ := strings.ToLower(strings.Join(strings.Fields(capturedQuery), " "))
+		expectedClauses := []string{
+			"and c.last_message_at >= $2",
+			"and c.last_message_at < $3",
+			"exists (select 1 from alerts al where al.chat_id = c.id and al.company_id = a.company_id and al.resolved_at is null)",
+			"c.status in ('unhappy', 'lost', 'action_required')",
+			"exists (select 1 from chat_summaries cs where cs.chat_id = c.id and cs.risk = 'high')",
+		}
+		for _, clause := range expectedClauses {
+			if !strings.Contains(cleanQ, clause) {
+				t.Errorf("query missing clause %q:\n%s", clause, capturedQuery)
+			}
+		}
+
+		if len(capturedArgs) != 3 {
+			t.Fatalf("expected 3 args, got %d: %#v", len(capturedArgs), capturedArgs)
+		}
+		gotFrom, ok := capturedArgs[1].(time.Time)
+		if !ok || !gotFrom.Equal(time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)) || gotFrom.Location() != time.UTC {
+			t.Errorf("arg $2 (from): got %v, want 2026-11-10T00:00:00Z", capturedArgs[1])
+		}
+		gotTo, ok := capturedArgs[2].(time.Time)
+		if !ok || !gotTo.Equal(time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)) || gotTo.Location() != time.UTC {
+			t.Errorf("arg $3 (to exclusive): got %v, want 2026-11-16T00:00:00Z", capturedArgs[2])
 		}
 	})
 
@@ -895,6 +953,110 @@ func TestChatStorage_UpdateAutoStatus(t *testing.T) {
 		err := storage.UpdateAutoStatus(ctx, 7, 1, domain.ChatStatusLost)
 		if err == nil || !strings.Contains(err.Error(), "update auto chat status") {
 			t.Fatalf("expected wrapped error, got %v", err)
+		}
+	})
+}
+
+func TestCompanyStorage_Update(t *testing.T) {
+	db, mock := setupMockDB(t)
+	defer db.Close()
+	storage := postgres.NewCompanyStorage(db)
+	ctx := context.Background()
+
+	companyCols := []string{"id", "name", "timezone", "no_reply_threshold", "created_at"}
+	createdAt := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+
+	t.Run("empty patch returns domain.ErrValidation without querying db", func(t *testing.T) {
+		called := false
+		mock.queryHandler = func(query string, args []driver.Value) (driver.Rows, error) {
+			called = true
+			return nil, errors.New("unexpected query")
+		}
+
+		_, err := storage.Update(ctx, 1, domain.CompanyPatch{})
+		if !errors.Is(err, domain.ErrValidation) {
+			t.Fatalf("expected domain.ErrValidation, got %v", err)
+		}
+		if called {
+			t.Fatal("expected db not to be called for empty patch")
+		}
+	})
+
+	t.Run("partial update updates only provided column and returns updated company", func(t *testing.T) {
+		var capturedQuery string
+		var capturedArgs []driver.Value
+		mock.queryHandler = func(query string, args []driver.Value) (driver.Rows, error) {
+			capturedQuery = query
+			capturedArgs = args
+			return &mockRows{
+				cols: companyCols,
+				vals: [][]driver.Value{{int64(7), "New Corp", "Europe/Moscow", int64(2 * time.Hour), createdAt}},
+			}, nil
+		}
+
+		name := "New Corp"
+		comp, err := storage.Update(ctx, 7, domain.CompanyPatch{Name: &name})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if comp.ID != 7 || comp.Name != "New Corp" || comp.NoReplyThreshold != 2*time.Hour {
+			t.Fatalf("unexpected company: %+v", comp)
+		}
+
+		cleanQ := strings.ToLower(strings.Join(strings.Fields(capturedQuery), " "))
+		if !strings.Contains(cleanQ, "update companies set name = $1 where id = $2 returning id, name, timezone, no_reply_threshold, created_at") {
+			t.Errorf("unexpected query: %s", capturedQuery)
+		}
+		if len(capturedArgs) != 2 || capturedArgs[0] != "New Corp" || capturedArgs[1] != int64(7) {
+			t.Errorf("unexpected args: %#v", capturedArgs)
+		}
+	})
+
+	t.Run("full patch updates name, timezone and no_reply_threshold in nanoseconds", func(t *testing.T) {
+		var capturedQuery string
+		var capturedArgs []driver.Value
+		threshold := 30 * time.Minute
+		mock.queryHandler = func(query string, args []driver.Value) (driver.Rows, error) {
+			capturedQuery = query
+			capturedArgs = args
+			return &mockRows{
+				cols: companyCols,
+				vals: [][]driver.Value{{int64(3), "Acme", "UTC", int64(threshold), createdAt}},
+			}, nil
+		}
+
+		name := "Acme"
+		tz := "UTC"
+		comp, err := storage.Update(ctx, 3, domain.CompanyPatch{
+			Name:             &name,
+			Timezone:         &tz,
+			NoReplyThreshold: &threshold,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if comp.Timezone != "UTC" || comp.NoReplyThreshold != threshold {
+			t.Fatalf("unexpected company: %+v", comp)
+		}
+
+		cleanQ := strings.ToLower(strings.Join(strings.Fields(capturedQuery), " "))
+		if !strings.Contains(cleanQ, "set name = $1, timezone = $2, no_reply_threshold = $3 where id = $4 returning id, name, timezone, no_reply_threshold, created_at") {
+			t.Errorf("unexpected query: %s", capturedQuery)
+		}
+		if len(capturedArgs) != 4 || capturedArgs[0] != "Acme" || capturedArgs[1] != "UTC" || capturedArgs[2] != int64(threshold) || capturedArgs[3] != int64(3) {
+			t.Errorf("unexpected args: %#v", capturedArgs)
+		}
+	})
+
+	t.Run("missing company maps sql.ErrNoRows to domain.ErrNotFound", func(t *testing.T) {
+		mock.queryHandler = func(query string, args []driver.Value) (driver.Rows, error) {
+			return &mockRows{cols: companyCols, vals: [][]driver.Value{}}, nil
+		}
+
+		tz := "UTC"
+		_, err := storage.Update(ctx, 404, domain.CompanyPatch{Timezone: &tz})
+		if !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("expected domain.ErrNotFound, got %v", err)
 		}
 	})
 }

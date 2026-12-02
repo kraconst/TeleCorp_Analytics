@@ -3,6 +3,9 @@ package handler
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -31,16 +34,47 @@ func (h *Handler) ListAlerts(c *gin.Context) {
 		handleUsecaseError(c, err, "")
 		return
 	}
+
+	filter := domain.AlertFilter{
+		Resolved: domain.AlertResolvedFalse,
+	}
+	if r := c.Query("resolved"); r != "" {
+		switch domain.AlertResolvedFilter(r) {
+		case domain.AlertResolvedFalse, domain.AlertResolvedTrue, domain.AlertResolvedAll:
+			filter.Resolved = domain.AlertResolvedFilter(r)
+		default:
+			handleUsecaseError(c, fmt.Errorf("%w: resolved must be true, false, or all", domain.ErrValidation), "")
+			return
+		}
+	}
+	if t := c.Query("type"); t != "" {
+		alertType := domain.AlertType(t)
+		switch alertType {
+		case domain.AlertTypeNoReply,
+			domain.AlertTypeComplaint,
+			domain.AlertTypeRefusal,
+			domain.AlertTypeNegative,
+			domain.AlertTypeUrgent:
+			filter.Type = &alertType
+		default:
+			handleUsecaseError(c, fmt.Errorf("%w: invalid alert type", domain.ErrValidation), "")
+			return
+		}
+	}
+
 	service := h.alerts(c)
 	if service == nil {
 		return
 	}
-	alerts, err := service.ListActiveByCompany(c.Request.Context(), companyID)
+	alerts, err := service.ListByCompany(c.Request.Context(), companyID, filter)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
 	}
-	c.JSON(200, alerts)
+	if alerts == nil {
+		alerts = make([]domain.Alert, 0)
+	}
+	c.JSON(http.StatusOK, alerts)
 }
 
 func (h *Handler) ResolveAlert(c *gin.Context) {
@@ -98,16 +132,64 @@ func (s *demoAlertStore) FindExpiredNoReplyChats(context.Context) ([]domain.NoRe
 	return []domain.NoReplyChat{}, nil
 }
 
-func (s *demoAlertStore) ListActiveByCompany(_ context.Context, companyID int64) ([]domain.Alert, error) {
+func (s *demoAlertStore) ListActiveByCompany(ctx context.Context, companyID int64) ([]domain.Alert, error) {
+	return s.ListByCompany(ctx, companyID, domain.AlertFilter{Resolved: domain.AlertResolvedFalse})
+}
+
+func (s *demoAlertStore) ListByCompany(_ context.Context, companyID int64, filter domain.AlertFilter) ([]domain.Alert, error) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	alerts := make([]domain.Alert, 0)
 	for _, alert := range s.alerts {
+		if alert.CompanyID != companyID {
+			continue
+		}
+		switch filter.Resolved {
+		case "", domain.AlertResolvedFalse:
+			if alert.ResolvedAt != nil {
+				continue
+			}
+		case domain.AlertResolvedTrue:
+			if alert.ResolvedAt == nil {
+				continue
+			}
+		case domain.AlertResolvedAll:
+		default:
+			s.mu.RUnlock()
+			return nil, fmt.Errorf("%w: resolved must be true, false, or all", domain.ErrValidation)
+		}
+		if filter.Type != nil && alert.Type != *filter.Type {
+			continue
+		}
+		alerts = append(alerts, alert)
+	}
+	s.mu.RUnlock()
+
+	sort.Slice(alerts, func(i, j int) bool {
+		if filter.Resolved == domain.AlertResolvedTrue {
+			ri, rj := alerts[i].ResolvedAt, alerts[j].ResolvedAt
+			if ri != nil && rj != nil && !ri.Equal(*rj) {
+				return ri.After(*rj)
+			}
+			return alerts[i].ID > alerts[j].ID
+		}
+		if !alerts[i].CreatedAt.Equal(alerts[j].CreatedAt) {
+			return alerts[i].CreatedAt.After(alerts[j].CreatedAt)
+		}
+		return alerts[i].ID > alerts[j].ID
+	})
+	return alerts, nil
+}
+
+func (s *demoAlertStore) activeChatIDs(companyID int64) map[int64]bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ids := make(map[int64]bool)
+	for _, alert := range s.alerts {
 		if alert.CompanyID == companyID && alert.ResolvedAt == nil {
-			alerts = append(alerts, alert)
+			ids[alert.ChatID] = true
 		}
 	}
-	return alerts, nil
+	return ids
 }
 
 func (s *demoAlertStore) Resolve(_ context.Context, companyID, id int64) error {

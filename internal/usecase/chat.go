@@ -63,6 +63,15 @@ func isValidChatPriority(priority domain.ChatPriority) bool {
 		priority == domain.ChatPriorityHigh
 }
 
+func normalizeUTCDayStart(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	u := t.UTC()
+	day := time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
+	return &day
+}
+
 func (u *ChatUsecase) SetManualStatus(ctx context.Context, companyID, chatID int64, status domain.ChatStatus) error {
 	if companyID <= 0 {
 		return fmt.Errorf("%w: invalid company_id", domain.ErrValidation)
@@ -142,6 +151,11 @@ func (u *ChatUsecase) ListByFilter(ctx context.Context, filter domain.ChatFilter
 	}
 	if filter.Priority != nil && !isValidChatPriority(*filter.Priority) {
 		return nil, fmt.Errorf("%w: invalid priority '%s'", domain.ErrValidation, *filter.Priority)
+	}
+	filter.From = normalizeUTCDayStart(filter.From)
+	filter.To = normalizeUTCDayStart(filter.To)
+	if filter.From != nil && filter.To != nil && filter.From.After(*filter.To) {
+		return nil, fmt.Errorf("%w: from cannot be after to", domain.ErrValidation)
 	}
 
 	filter.Query = strings.TrimSpace(filter.Query)
