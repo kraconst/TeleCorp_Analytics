@@ -1,5 +1,15 @@
+import { adaptAccountDetails } from './adapters';
 import { apiRequest, withCompany } from './client';
-import type { Account } from '@/types/api';
+import type {
+  Account,
+  AccountDetails,
+  AccountDetailsRaw,
+  ConnectMode,
+  ConnectState,
+  DateRange,
+  DisconnectResult,
+  SyncResult,
+} from '@/types/api';
 
 export interface AccountInput {
   employee_id: number;
@@ -10,8 +20,18 @@ export interface AccountInput {
 export const listAccounts = (companyId: number, signal?: AbortSignal) =>
   apiRequest<Account[]>(withCompany('/accounts', companyId), { signal }).then((data) => data ?? []);
 
-export const getAccount = (companyId: number, accountId: number, signal?: AbortSignal) =>
-  apiRequest<Account>(withCompany(`/accounts/${accountId}`, companyId), { signal });
+export const getAccount = async (
+  companyId: number,
+  accountId: number,
+  range?: DateRange,
+  signal?: AbortSignal,
+): Promise<AccountDetails> => {
+  const raw = await apiRequest<AccountDetailsRaw>(
+    withCompany(`/accounts/${accountId}`, companyId, range ? { from: range.from, to: range.to } : {}),
+    { signal },
+  );
+  return adaptAccountDetails(raw);
+};
 
 export const createAccount = (companyId: number, input: AccountInput, signal?: AbortSignal) =>
   apiRequest<Account>(withCompany('/accounts', companyId), {
@@ -29,5 +49,73 @@ export const assignAccount = (
   apiRequest<{ status: string }>(withCompany(`/accounts/${accountId}/assign`, companyId), {
     method: 'POST',
     body: { employee_id: employeeId },
+    signal,
+  });
+
+export const startAccountConnect = (
+  companyId: number,
+  accountId: number,
+  mode: ConnectMode = 'phone',
+  signal?: AbortSignal,
+) =>
+  apiRequest<ConnectState>(withCompany(`/accounts/${accountId}/connect`, companyId), {
+    method: 'POST',
+    body: { mode },
+    timeoutMs: 65_000,
+    signal,
+  });
+
+export const getAccountConnectStatus = (
+  companyId: number,
+  accountId: number,
+  signal?: AbortSignal,
+) =>
+  apiRequest<ConnectState>(withCompany(`/accounts/${accountId}/connect/status`, companyId), {
+    signal,
+  });
+
+export const confirmAccountConnect = (
+  companyId: number,
+  accountId: number,
+  payload: { code?: string; password?: string },
+  signal?: AbortSignal,
+) =>
+  apiRequest<ConnectState>(withCompany(`/accounts/${accountId}/confirm`, companyId), {
+    method: 'POST',
+    body: payload,
+    timeoutMs: 65_000,
+    signal,
+  });
+
+export const cancelAccountConnect = (
+  companyId: number,
+  accountId: number,
+  signal?: AbortSignal,
+) =>
+  apiRequest<{ status: string }>(withCompany(`/accounts/${accountId}/connect/cancel`, companyId), {
+    method: 'POST',
+    timeoutMs: 30_000,
+    signal,
+  });
+
+export const disconnectAccount = (
+  companyId: number,
+  accountId: number,
+  signal?: AbortSignal,
+) =>
+  apiRequest<DisconnectResult>(withCompany(`/accounts/${accountId}/disconnect`, companyId), {
+    method: 'POST',
+    timeoutMs: 30_000,
+    signal,
+  });
+
+export const syncAccount = (
+  companyId: number,
+  accountId: number,
+  signal?: AbortSignal,
+) =>
+  apiRequest<SyncResult>(withCompany(`/accounts/${accountId}/sync`, companyId), {
+    method: 'POST',
+    timeoutMs: 120_000,
     signal,
   });

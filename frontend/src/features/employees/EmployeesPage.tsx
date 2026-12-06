@@ -1,10 +1,11 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Check, Pencil, Plus, UserRoundX, UsersRound } from 'lucide-react';
+import { Check, KeyRound, Pencil, Plus, UserRoundX, UsersRound } from 'lucide-react';
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { assignAccount } from '@/api/accounts';
+import { inviteManager } from '@/api/auth';
 import { useAccounts, useEmployees } from '@/api/hooks';
 import { createEmployee, deactivateEmployee, updateEmployee } from '@/api/employees';
 import { queryKeys } from '@/api/queryKeys';
@@ -21,6 +22,81 @@ import type { Account, Employee } from '@/types/api';
 
 const employeeSchema = z.object({ name: z.string().trim().min(2, 'Введите имя сотрудника').max(200), position: z.string().trim().max(200) });
 type EmployeeFormValues = z.infer<typeof employeeSchema>;
+
+const inviteSchema = z.object({
+  email: z.string().trim().email('Введите корректный email').max(255),
+  password: z.string().min(8, 'Минимум 8 символов').max(72, 'Максимум 72 символа'),
+});
+type InviteFormValues = z.infer<typeof inviteSchema>;
+
+function InviteManagerDialog({
+  employee,
+  isAuthenticated,
+  onOpenAuth,
+  onClose,
+}: {
+  employee: Employee;
+  isAuthenticated: boolean;
+  onOpenAuth: () => void;
+  onClose: () => void;
+}) {
+  const { showToast } = useToast();
+  const { register, handleSubmit, formState: { errors } } = useForm<InviteFormValues>({
+    resolver: zodResolver(inviteSchema),
+    defaultValues: { email: '', password: '' },
+  });
+  const mutation = useMutation({
+    mutationFn: (values: InviteFormValues) =>
+      inviteManager({ email: values.email, password: values.password, employee_id: employee.id }),
+    onSuccess: (created) => {
+      showToast(`Доступ для менеджера создан (${created.email})`);
+      onClose();
+    },
+  });
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !mutation.isPending) onClose();
+      }}
+      title={`Выдать доступ: ${employee.name}`}
+      description="Создаст учётную запись менеджера с доступом только к его аккаунтам и чатам"
+    >
+      {!isAuthenticated ? (
+        <div className="space-y-4 p-5">
+          <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900">
+            Создание учётной записи менеджера (POST /users/invite) требует JWT-авторизации владельца. Войдите под учётной записью владельца, чтобы выдать доступ.
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={onClose}>Закрыть</Button>
+            <Button onClick={() => { onClose(); onOpenAuth(); }}>Войти как владелец</Button>
+          </div>
+        </div>
+      ) : (
+        <form className="space-y-4 p-5" onSubmit={handleSubmit((values) => mutation.mutate(values))}>
+          <label className="block text-xs font-medium text-stone-600">
+            Email менеджера
+            <Input className="mt-2" type="email" placeholder="manager@company.ru" {...register('email')} />
+            {errors.email && <span className="mt-1 block text-red-600">{errors.email.message}</span>}
+          </label>
+          <label className="block text-xs font-medium text-stone-600">
+            Временный пароль <span className="font-normal text-stone-500">(от 8 символов)</span>
+            <Input className="mt-2" type="password" placeholder="Минимум 8 символов" {...register('password')} />
+            {errors.password && <span className="mt-1 block text-red-600">{errors.password.message}</span>}
+          </label>
+          {mutation.isError && <ErrorState description={mutation.error.message} />}
+          <div className="flex justify-end gap-2 border-t border-stone-200 pt-4">
+            <Button variant="ghost" onClick={onClose} disabled={mutation.isPending}>Отмена</Button>
+            <Button type="submit" disabled={mutation.isPending}>
+              {mutation.isPending ? 'Создаём…' : 'Выдать доступ'}
+            </Button>
+          </div>
+        </form>
+      )}
+    </Dialog>
+  );
+}
 
 function EmployeeFormDialog({ companyId, employee, employees, open, onOpenChange }: { companyId: number; employee?: Employee; employees: Employee[]; open: boolean; onOpenChange: (open: boolean) => void }) {
   const queryClient = useQueryClient();
@@ -106,13 +182,14 @@ function DeactivateDialog({ companyId, employee, accounts, employees, onClose }:
 }
 
 export function EmployeesPage() {
-  const { session } = useDevSession();
+  const { session, isAuthenticated, setAuthDialogOpen } = useDevSession();
   const { showToast } = useToast();
   const employeesQuery = useEmployees(session.companyId);
   const accountsQuery = useAccounts(session.companyId);
   const [showArchived, setShowArchived] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Employee | undefined>();
+  const [inviting, setInviting] = useState<Employee | undefined>();
   const [deactivating, setDeactivating] = useState<Employee | undefined>();
   const [deactivationAccounts, setDeactivationAccounts] = useState<Account[]>([]);
   const [deactivationBusyId, setDeactivationBusyId] = useState<number | undefined>();
@@ -137,11 +214,20 @@ export function EmployeesPage() {
       {employeesQuery.isError ? <ErrorState description={employeesQuery.error.message} onRetry={() => void employeesQuery.refetch()} /> : employeesQuery.isLoading ? <Skeleton className="h-64" /> : employees.length === 0 ? <EmptyState icon={UsersRound} title="Сотрудники не найдены" description={showArchived ? 'Добавьте первого сотрудника' : 'Активных сотрудников нет. Включите отображение архива или добавьте нового.'} /> : (
         <div className="overflow-hidden rounded-xl border border-stone-200 bg-white"><ul className="divide-y divide-stone-100">{employees.map((employee) => {
           const linked = (accountsQuery.data ?? []).filter((account) => account.employee_id === employee.id);
-          return <li key={employee.id} className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:px-5"><div className="flex min-w-0 flex-1 items-center gap-3"><span className="grid size-10 shrink-0 place-items-center rounded-lg bg-stone-100 font-display text-sm font-medium text-stone-600">{employee.name.slice(0, 1).toUpperCase()}</span><div className="min-w-0"><p className="truncate text-sm font-medium text-stone-900">{employee.name}</p><p className="mt-0.5 truncate text-xs text-stone-500">{employee.position || 'Должность не указана'}</p></div></div><div className="flex items-center gap-2"><Badge className={employee.is_active ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-stone-200 bg-stone-100 text-stone-500'}>{employee.is_active ? 'Активен' : 'Деактивирован'}</Badge><span className="text-xs tabular-nums text-stone-500">{linked.length} аккаунтов</span></div><div className="flex gap-2"><Button variant="ghost" size="sm" onClick={() => { setEditing(employee); setFormOpen(true); }}><Pencil className="size-4" /> Изменить</Button>{employee.is_active && <Button variant="ghost" size="sm" className="text-red-600 hover:bg-red-50 hover:text-red-700" onClick={() => void prepareDeactivation(employee)} disabled={deactivationBusyId === employee.id}><UserRoundX className="size-4" /> Деактивировать</Button>}</div></li>;
+          return <li key={employee.id} className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:px-5"><div className="flex min-w-0 flex-1 items-center gap-3"><span className="grid size-10 shrink-0 place-items-center rounded-lg bg-stone-100 font-display text-sm font-medium text-stone-600">{employee.name.slice(0, 1).toUpperCase()}</span><div className="min-w-0"><p className="truncate text-sm font-medium text-stone-900">{employee.name}</p><p className="mt-0.5 truncate text-xs text-stone-500">{employee.position || 'Должность не указана'}</p></div></div><div className="flex items-center gap-2"><Badge className={employee.is_active ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-stone-200 bg-stone-100 text-stone-500'}>{employee.is_active ? 'Активен' : 'Деактивирован'}</Badge><span className="text-xs tabular-nums text-stone-500">{linked.length} аккаунтов</span></div><div className="flex flex-wrap gap-2">{employee.is_active && <Button variant="secondary" size="sm" onClick={() => setInviting(employee)}><KeyRound className="size-4" /> Выдать доступ</Button>}<Button variant="ghost" size="sm" onClick={() => { setEditing(employee); setFormOpen(true); }}><Pencil className="size-4" /> Изменить</Button>{employee.is_active && <Button variant="ghost" size="sm" className="text-red-600 hover:bg-red-50 hover:text-red-700" onClick={() => void prepareDeactivation(employee)} disabled={deactivationBusyId === employee.id}><UserRoundX className="size-4" /> Деактивировать</Button>}</div></li>;
         })}</ul></div>
       )}
       <p className="text-xs text-stone-500">Переписки и аналитика остаются в истории после деактивации</p>
       <EmployeeFormDialog key={`${editing?.id ?? 'new'}-${formOpen}`} companyId={session.companyId} employee={editing} employees={employeesQuery.data ?? []} open={formOpen} onOpenChange={setFormOpen} />
+      {inviting && (
+        <InviteManagerDialog
+          key={inviting.id}
+          employee={inviting}
+          isAuthenticated={isAuthenticated}
+          onOpenAuth={() => setAuthDialogOpen(true)}
+          onClose={() => setInviting(undefined)}
+        />
+      )}
       {deactivating && <DeactivateDialog key={deactivating.id} companyId={session.companyId} employee={deactivating} accounts={deactivationAccounts} employees={employeesQuery.data ?? []} onClose={() => { setDeactivating(undefined); setDeactivationAccounts([]); void accountsQuery.refetch(); }} />}
     </div>
   );

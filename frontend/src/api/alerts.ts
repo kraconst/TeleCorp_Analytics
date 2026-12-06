@@ -1,8 +1,23 @@
 import { apiRequest, withCompany } from './client';
-import type { Alert } from '@/types/api';
+import type { Alert, AlertResolvedFilter, AlertType } from '@/types/api';
 
-export const listAlerts = (companyId: number, signal?: AbortSignal) =>
-  apiRequest<Alert[]>(withCompany('/alerts', companyId), { signal }).then((data) => data ?? []);
+export interface AlertQueryFilters {
+  resolved?: AlertResolvedFilter;
+  type?: AlertType;
+}
+
+export const listAlerts = (
+  companyId: number,
+  filters: AlertQueryFilters = {},
+  signal?: AbortSignal,
+) =>
+  apiRequest<Alert[]>(
+    withCompany('/alerts', companyId, {
+      resolved: filters.resolved,
+      type: filters.type,
+    }),
+    { signal },
+  ).then((data) => data ?? []);
 
 export const resolveAlert = (companyId: number, alertId: number, signal?: AbortSignal) =>
   apiRequest<{ status: string }>(withCompany(`/alerts/${alertId}/resolve`, companyId), {

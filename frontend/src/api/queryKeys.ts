@@ -1,12 +1,30 @@
-import type { ChatStatus } from '@/types/api';
+import type { AlertQueryFilters } from './alerts';
+import type { ServerChatFilters } from './chats';
 
 export const queryKeys = {
   accounts: (companyId: number) => ['accounts', companyId] as const,
   account: (companyId: number, accountId: number) => ['accounts', companyId, accountId] as const,
+  accountDetails: (companyId: number, accountId: number, from?: string, to?: string) =>
+    ['accounts', companyId, accountId, { from, to }] as const,
   employees: (companyId: number) => ['employees', companyId] as const,
   contacts: (companyId: number) => ['contacts', companyId] as const,
-  chats: (companyId: number, status?: ChatStatus, employeeId?: number) =>
-    ['chats', 'list', companyId, { status, employeeId }] as const,
+  chats: (companyId: number, filters: ServerChatFilters = {}) =>
+    [
+      'chats',
+      'list',
+      companyId,
+      {
+        status: filters.status,
+        employeeId: filters.employeeId,
+        accountId: filters.accountId,
+        query: filters.query,
+        unanswered: filters.unanswered,
+        problematic: filters.problematic,
+        priority: filters.priority,
+        from: filters.from,
+        to: filters.to,
+      },
+    ] as const,
   chatLists: (companyId: number) => ['chats', 'list', companyId] as const,
   chat: (companyId: number, chatId: number) => ['chats', 'detail', companyId, chatId] as const,
   chatAnalytics: (companyId: number, chatId: number) =>
@@ -14,7 +32,9 @@ export const queryKeys = {
   messages: (companyId: number, chatId: number, total: number) =>
     ['chats', 'messages', companyId, chatId, total] as const,
   summary: (companyId: number, chatId: number) => ['chats', 'summary', companyId, chatId] as const,
-  alerts: (companyId: number) => ['alerts', companyId] as const,
+  alertsAll: (companyId: number) => ['alerts', companyId] as const,
+  alerts: (companyId: number, filters: AlertQueryFilters = {}) =>
+    ['alerts', companyId, { resolved: filters.resolved ?? 'false', type: filters.type }] as const,
   company: (companyId: number) => ['company', companyId] as const,
   dashboard: (companyId: number, from: string, to: string) =>
     ['analytics', 'dashboard', companyId, from, to] as const,

@@ -23,6 +23,7 @@ export function parseChatUrl(params: URLSearchParams): ParsedChatUrl {
     accountId: positiveInteger(params.get('account_id')),
     query: params.get('q')?.trim() || undefined,
     unanswered: params.get('unanswered') === 'true' || undefined,
+    ...(params.get('problematic') === 'true' ? { problematic: true } : {}),
     chatId: positiveInteger(params.get('chat_id')),
   };
 }

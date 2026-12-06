@@ -1,6 +1,8 @@
 import {
   BellRing,
   LayoutDashboard,
+  LogIn,
+  LogOut,
   Menu,
   MessagesSquare,
   Settings,
@@ -14,8 +16,10 @@ import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { useAccounts, useAlerts, useChats, useCompany } from '@/api/hooks';
 import { useDevSession } from '@/context/DevSessionContext';
 import { cn } from '@/lib/utils';
+import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { LoadingState } from '@/components/ui/States';
+import { AuthDialog, AuthRequiredScreen } from '@/features/auth/AuthDialog';
 import { CompanySettingsDialog } from '@/features/company/CompanySettingsDialog';
 import { DevSwitcher } from './DevSwitcher';
 import { DisconnectedAccountsBanner } from './DisconnectedAccountsBanner';
@@ -37,24 +41,41 @@ const pageTitles: Record<string, string> = {
 };
 
 export function AppShell() {
-  const { session } = useDevSession();
+  const {
+    session,
+    authUser,
+    isAuthenticated,
+    authLoading,
+    authRequired,
+    authDialogOpen,
+    setAuthDialogOpen,
+    logout,
+  } = useDevSession();
   const location = useLocation();
-  const accounts = useAccounts(session.companyId);
-  const alerts = useAlerts(session.companyId);
+  const canQuery = !authLoading && (!authRequired || isAuthenticated);
+  const accounts = useAccounts(session.companyId, canQuery);
+  const alerts = useAlerts(session.companyId, { resolved: 'false' }, canQuery);
   const managerEmployeeId = session.role === 'manager' ? (session.employeeId ?? undefined) : undefined;
   const scopedChats = useChats(
     session.companyId,
-    undefined,
-    managerEmployeeId,
-    session.role === 'manager' && managerEmployeeId !== undefined,
+    { employeeId: managerEmployeeId },
+    canQuery && session.role === 'manager' && managerEmployeeId !== undefined,
   );
-  const company = useCompany(session.companyId);
+  const company = useCompany(session.companyId, canQuery);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const isChats = location.pathname === '/chats';
   const visibleNavigation = navigation.filter((item) => (item.roles as readonly string[]).includes(session.role));
   const visibleChatIds = new Set((scopedChats.data ?? []).map((chat) => chat.id));
   const visibleAlertCount = (alerts.data ?? []).filter((alert) => session.role === 'owner' || visibleChatIds.has(alert.chat_id)).length;
+
+  if (authLoading) {
+    return <LoadingState label="Проверяем сессию…" className="h-dvh" />;
+  }
+
+  if (authRequired && !isAuthenticated) {
+    return <AuthRequiredScreen />;
+  }
 
   const navigationContent = (
     <>
@@ -129,7 +150,30 @@ export function AppShell() {
               <p className="hidden truncate text-xs text-stone-500 sm:block">{company.data?.name ?? `Компания #${session.companyId}`}</p>
             </div>
           </div>
-          <DevSwitcher />
+          {isAuthenticated && authUser ? (
+            <div className="flex items-center gap-2">
+              <div className="hidden items-center gap-2 rounded-lg border border-stone-200 bg-stone-50 px-3 py-1.5 sm:flex">
+                <span className="max-w-44 truncate text-xs font-medium text-stone-700">
+                  {authUser.email}
+                </span>
+                <Badge className="border-blue-200 bg-blue-50 text-blue-700">
+                  {authUser.role === 'owner' ? 'Владелец' : 'Менеджер'}
+                </Badge>
+              </div>
+              <Button variant="ghost" size="sm" onClick={logout} title="Выйти из учётной записи">
+                <LogOut className="size-4" />
+                <span className="hidden sm:inline">Выйти</span>
+              </Button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <DevSwitcher />
+              <Button variant="secondary" size="sm" onClick={() => setAuthDialogOpen(true)}>
+                <LogIn className="size-4" />
+                <span className="hidden sm:inline">Войти</span>
+              </Button>
+            </div>
+          )}
         </header>
         <DisconnectedAccountsBanner
           accounts={accounts.data ?? []}
@@ -144,6 +188,7 @@ export function AppShell() {
         </main>
       </div>
       <CompanySettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+      <AuthDialog open={authDialogOpen} onOpenChange={setAuthDialogOpen} />
     </div>
   );
 }

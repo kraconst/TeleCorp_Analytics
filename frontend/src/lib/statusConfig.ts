@@ -40,7 +40,7 @@ export const chatStatusOrder: ChatStatus[] = [
 export const chatStatusConfig: Record<ChatStatus, StatusMeta> = {
   new_lead: { label: 'Новый лид', className: 'border-sky-200 bg-sky-50 text-sky-700' },
   negotiation: { label: 'Переговоры', className: 'border-blue-200 bg-blue-50 text-blue-700' },
-  waiting_reply: { label: 'Ждёт ответа', className: 'border-amber-200 bg-amber-50 text-amber-800' },
+  waiting_reply: { label: 'Ждём клиента', className: 'border-amber-200 bg-amber-50 text-amber-800' },
   action_required: {
     label: 'Требует внимания',
     className: 'border-red-200 bg-red-50 text-red-700',

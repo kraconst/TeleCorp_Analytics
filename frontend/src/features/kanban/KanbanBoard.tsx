@@ -37,7 +37,7 @@ function KanbanCard({ chat, onOpen }: { chat: ChatListItem; onOpen: () => void }
         {chat.unread_count > 0 && <Badge className="border-blue-200 bg-blue-50 text-blue-700">{chat.unread_count} новых</Badge>}
         <span className="ml-auto text-xs tabular-nums text-stone-500">{formatRelativeTime(chat.last_message_at, now)}</span>
       </div>
-      {chat.awaiting_reply_since && <p className="mt-2 flex items-center gap-1 text-xs tabular-nums text-amber-700"><Timer className="size-4" /> Ждёт {formatWaitingTime(chat.awaiting_reply_since, now)}</p>}
+      {chat.awaiting_reply_since && <p className="mt-2 flex items-center gap-1 text-xs tabular-nums text-amber-700"><Timer className="size-4" /> Клиент ждёт {formatWaitingTime(chat.awaiting_reply_since, now)}</p>}
     </article>
   );
 }

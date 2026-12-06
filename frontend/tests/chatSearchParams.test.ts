@@ -18,4 +18,9 @@ describe('chat URL state', () => {
     expect(next.get('chat_id')).toBe('2');
     expect(next.get('view')).toBe('kanban');
   });
+
+  it('parses problematic=true only when explicitly enabled', () => {
+    expect(parseChatUrl(new URLSearchParams('problematic=true')).problematic).toBe(true);
+    expect(parseChatUrl(new URLSearchParams('problematic=false')).problematic).toBeUndefined();
+  });
 });

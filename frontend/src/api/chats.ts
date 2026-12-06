@@ -3,6 +3,7 @@ import type {
   Chat,
   ChatAnalytics,
   ChatDetails,
+  ChatPriority,
   ChatStatus,
   ChatSummary,
   Message,
@@ -12,6 +13,16 @@ import type {
 export interface ServerChatFilters {
   status?: ChatStatus;
   employeeId?: number;
+  accountId?: number;
+  priority?: ChatPriority;
+  unanswered?: boolean;
+  problematic?: boolean;
+  query?: string;
+  from?: string;
+  to?: string;
+  sort?: 'last_message' | 'awaiting_reply';
+  limit?: number;
+  offset?: number;
 }
 
 export const listChats = (
@@ -23,6 +34,16 @@ export const listChats = (
     withCompany('/chats', companyId, {
       status: filters.status,
       employee_id: filters.employeeId,
+      account_id: filters.accountId,
+      priority: filters.priority,
+      unanswered: filters.unanswered ? 'true' : undefined,
+      problematic: filters.problematic ? 'true' : undefined,
+      q: filters.query?.trim() || undefined,
+      from: filters.from,
+      to: filters.to,
+      sort: filters.sort,
+      limit: filters.limit,
+      offset: filters.offset,
     }),
     { signal },
   ).then((data) => data ?? []);

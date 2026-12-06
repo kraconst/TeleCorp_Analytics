@@ -15,17 +15,29 @@ import { ChatsToolbar } from './ChatsToolbar';
 import { MessageStreamColumn } from './MessageStreamColumn';
 
 export function ChatsWorkspacePage() {
-  const { session } = useDevSession();
+  const { session, isAuthenticated } = useDevSession();
   const [searchParams, setSearchParams] = useSearchParams();
   const filters = useMemo(() => parseChatUrl(searchParams), [searchParams]);
   const now = useSharedNow();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const employeeId = session.role === 'manager' ? (session.employeeId ?? undefined) : filters.employeeId;
   const enabled = session.role === 'owner' || session.employeeId !== null;
-  const chatsQuery = useChats(session.companyId, filters.status, employeeId, enabled);
-  const allChatsQuery = useChats(session.companyId, undefined, employeeId, enabled);
+  const chatsQuery = useChats(
+    session.companyId,
+    {
+      status: filters.status,
+      employeeId,
+      accountId: filters.accountId,
+      query: filters.query,
+      unanswered: filters.unanswered,
+      problematic: filters.problematic,
+    },
+    enabled,
+  );
+  const allChatsQuery = useChats(session.companyId, { employeeId }, enabled);
   const accountsQuery = useAccounts(session.companyId);
-  const employeesQuery = useEmployees(session.companyId);
+  const employeesEnabled = !isAuthenticated || session.role === 'owner';
+  const employeesQuery = useEmployees(session.companyId, employeesEnabled);
   const contactsQuery = useContacts(session.companyId);
   const companyQuery = useCompany(session.companyId);
 
@@ -52,13 +64,12 @@ export function ChatsWorkspacePage() {
     employeesQuery.data ?? [],
   ), [allChatsQuery.data, contactsQuery.data, accountsQuery.data, employeesQuery.data]);
   const filtered = useMemo(() => filterChats(enriched, {
-    ...filters,
-    employeeId,
+    unanswered: filters.unanswered,
     noReplyThresholdMinutes: companyQuery.data?.noReplyThresholdMinutes,
-  }, now), [enriched, filters, employeeId, companyQuery.data?.noReplyThresholdMinutes, now]);
+  }, now), [enriched, filters.unanswered, companyQuery.data?.noReplyThresholdMinutes, now]);
   const selectedItem = allEnriched.find((chat) => chat.id === filters.chatId);
   const outsideFilter = filters.chatId !== undefined && !filtered.some((chat) => chat.id === filters.chatId);
-  const hasFilters = Boolean(filters.status || filters.employeeId || filters.accountId || filters.query || filters.unanswered);
+  const hasFilters = Boolean(filters.status || filters.employeeId || filters.accountId || filters.query || filters.unanswered || filters.problematic);
 
   useEffect(() => {
     if (filters.view !== 'split' || filters.chatId || filtered.length === 0) return;
@@ -97,7 +108,7 @@ export function ChatsWorkspacePage() {
         </div>
       ) : (
         <div className="flex min-h-0 min-w-0 flex-1">
-          <div className={`${filters.chatId ? 'hidden lg:flex' : 'flex'} h-full w-full shrink-0 border-r border-stone-200 lg:w-[320px] xl:w-[360px]`}>
+          <div className={`${filters.chatId ? 'hidden lg:flex' : 'flex'} h-full w-full min-w-0 shrink-0 overflow-hidden border-r border-stone-200 lg:w-[320px] xl:w-[360px]`}>
             <ChatListColumn
               chats={filtered}
               filters={{ ...filters, employeeId }}

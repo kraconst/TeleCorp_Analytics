@@ -53,6 +53,7 @@ export interface Chat {
   status_source: StatusSource;
   priority: ChatPriority;
   last_message_at: string;
+  last_message_text?: string;
   awaiting_reply_since: string | null;
   unread_count: number;
 }
@@ -167,6 +168,10 @@ export interface ChatFilters {
   accountId?: number;
   query?: string;
   unanswered?: boolean;
+  problematic?: boolean;
+  from?: string;
+  to?: string;
+  priority?: ChatPriority;
   noReplyThresholdMinutes?: number;
 }
 
@@ -178,4 +183,113 @@ export interface DateRange {
 export interface ApiRequestOptions extends Omit<RequestInit, 'body'> {
   body?: unknown;
   timeoutMs?: number;
+  skipAuth?: boolean;
+}
+
+export interface AuthUser {
+  id: number;
+  company_id: number;
+  email: string;
+  role: ActiveUserRole;
+  employee_id: number | null;
+  created_at: string;
+}
+
+export interface AuthLoginResponse {
+  token: string;
+  user: AuthUser;
+}
+
+export interface AuthRegisterResponse {
+  token: string;
+  user: AuthUser;
+  company: CompanyRaw;
+}
+
+export interface MeResponse {
+  user: AuthUser;
+  company: CompanyRaw;
+}
+
+export interface InviteManagerRequest {
+  email: string;
+  password: string;
+  employee_id: number;
+}
+
+export interface InviteManagerResponse {
+  id: number;
+  email: string;
+  role: ActiveUserRole;
+  employee_id: number | null;
+}
+
+export interface CompanyPatch {
+  name?: string;
+  timezone?: string;
+  no_reply_threshold?: number;
+}
+
+export type AlertResolvedFilter = 'false' | 'true' | 'all';
+
+export type ConnectMode = 'qr' | 'phone';
+
+export type ConnectStateName =
+  | 'idle'
+  | 'waiting_qr'
+  | 'code_required'
+  | '2fa_required'
+  | 'active'
+  | 'error'
+  | 'canceled';
+
+export type ConnectErrorCode =
+  | 'timeout'
+  | 'profile_mismatch'
+  | 'account_changed'
+  | 'phone_code_expired'
+  | 'too_many_attempts'
+  | 'flood_wait'
+  | 'telegram_unavailable'
+  | 'internal';
+
+export interface ConnectState {
+  state: ConnectStateName;
+  qr_url?: string;
+  expires_at?: string;
+  error?: ConnectErrorCode | string;
+  retry_after?: number;
+}
+
+export type TelegramLogoutResult = 'done' | 'failed' | 'skipped';
+
+export interface DisconnectResult {
+  status: string;
+  telegram_logout: TelegramLogoutResult;
+}
+
+export interface SyncResult {
+  chats_processed: number;
+  new_messages: number;
+  notifications_dropped?: number;
+}
+
+export interface AccountMetricsRaw {
+  messages_in: number;
+  messages_out: number;
+  active_chats: number;
+  new_contacts: number;
+  avg_response_time: number;
+}
+
+export interface AccountMetrics extends Omit<AccountMetricsRaw, 'avg_response_time'> {
+  avgResponseSeconds: number;
+}
+
+export interface AccountDetailsRaw extends Account {
+  metrics?: AccountMetricsRaw;
+}
+
+export interface AccountDetails extends Account {
+  metrics?: AccountMetrics;
 }

@@ -1,7 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { apiRequest, ApiError, withCompany } from '@/api/client';
+import {
+  apiRequest,
+  ApiError,
+  clearAuthToken,
+  getAuthToken,
+  setAuthToken,
+  setUnauthorizedHandler,
+  withCompany,
+} from '@/api/client';
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  clearAuthToken();
+  setUnauthorizedHandler(null);
+  vi.unstubAllGlobals();
+});
 
 describe('API client', () => {
   it('serializes only defined company query params', () => {
@@ -24,5 +36,30 @@ describe('API client', () => {
   it('turns HTML proxy failures into readable errors', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('<html>Bad gateway</html>', { status: 502 })));
     await expect(apiRequest('/health')).rejects.toMatchObject({ status: 502, message: 'Сервер временно недоступен' });
+  });
+
+  it('attaches stored Bearer token unless skipAuth is true', async () => {
+    setAuthToken('jwt-token-123');
+    expect(getAuthToken()).toBe('jwt-token-123');
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 })));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await apiRequest('/me');
+    expect(fetchMock.mock.calls[0][1].headers).toMatchObject({ Authorization: 'Bearer jwt-token-123' });
+
+    await apiRequest('/auth/login', { method: 'POST', body: { email: 'a@b.c', password: 'secret' }, skipAuth: true });
+    expect(fetchMock.mock.calls[1][1].headers).not.toHaveProperty('Authorization');
+  });
+
+  it('triggers unauthorized handler on 401 except when skipAuth is true', async () => {
+    const onUnauthorized = vi.fn();
+    setUnauthorizedHandler(onUnauthorized);
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(() => Promise.resolve(new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 }))));
+
+    await expect(apiRequest('/accounts')).rejects.toMatchObject({ status: 401, message: 'unauthorized' });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+
+    await expect(apiRequest('/auth/login', { method: 'POST', body: {}, skipAuth: true })).rejects.toMatchObject({ status: 401 });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
   });
 });

@@ -31,7 +31,7 @@ function SearchInput({ value, onChange }: { value: string; onChange: (value: str
         ref={inputRef}
         defaultValue={value}
         className="pl-9 pr-3"
-        placeholder="Поиск по клиенту"
+        placeholder="Поиск по клиенту и сообщениям"
         onChange={(event) => {
           const next = event.target.value;
           window.clearTimeout(timer.current);
@@ -71,7 +71,7 @@ export function ChatListColumn({
   const activeEmployees = employees.filter((employee) => employee.is_active || employee.id === filters.employeeId);
 
   return (
-    <section className="flex h-full min-h-0 flex-col bg-white" aria-label="Список чатов">
+    <section className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-white" aria-label="Список чатов">
       <div className="shrink-0 space-y-3 border-b border-stone-200 p-3">
         <SearchInput value={filters.query ?? ''} onChange={(value) => onFiltersChange({ q: value || undefined, chat_id: undefined })} />
         <div className="grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] gap-2">
@@ -100,31 +100,42 @@ export function ChatListColumn({
             </div>
           )}
         </div>
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <Select
             aria-label="Фильтр по аккаунту"
-            className="h-8 border-0 bg-stone-50 pl-2 text-xs"
+            className="h-8 min-w-32 flex-1 border-0 bg-stone-50 pl-2 text-xs"
             value={filters.accountId ?? ''}
             onChange={(event) => onFiltersChange({ account_id: event.target.value ? Number(event.target.value) : undefined, chat_id: undefined })}
           >
             <option value="">Все аккаунты</option>
             {accounts.map((account) => <option key={account.id} value={account.id}>{displayUsername(account.username)}</option>)}
           </Select>
-          <label className="flex shrink-0 cursor-pointer items-center gap-2 text-xs text-stone-600">
-            <input
-              type="checkbox"
-              className="size-4 accent-blue-600"
-              checked={filters.unanswered ?? false}
-              onChange={(event) => onFiltersChange({ unanswered: event.target.checked || undefined, chat_id: undefined })}
-            />
-            Просроченные
-          </label>
+          <div className="flex shrink-0 items-center gap-3">
+            <label className="flex cursor-pointer items-center gap-1.5 text-xs text-stone-600">
+              <input
+                type="checkbox"
+                className="size-4 accent-blue-600"
+                checked={filters.unanswered ?? false}
+                onChange={(event) => onFiltersChange({ unanswered: event.target.checked || undefined, chat_id: undefined })}
+              />
+              Просроченные
+            </label>
+            <label className="flex cursor-pointer items-center gap-1.5 text-xs text-stone-600">
+              <input
+                type="checkbox"
+                className="size-4 accent-blue-600"
+                checked={filters.problematic ?? false}
+                onChange={(event) => onFiltersChange({ problematic: event.target.checked || undefined, chat_id: undefined })}
+              />
+              Проблемные
+            </label>
+          </div>
         </div>
         {filters.unanswered && thresholdMinutes === undefined && (
           <p className="text-xs leading-4 text-amber-700">Порог компании ещё не загружен; фильтр применится после загрузки</p>
         )}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
         {isLoading ? (
           <div className="space-y-3 p-3">{Array.from({ length: 6 }, (_, index) => <Skeleton key={index} className="h-24" />)}</div>
         ) : error ? (
@@ -142,17 +153,17 @@ export function ChatListColumn({
               const isOverdue = chat.awaiting_reply_since && thresholdMinutes !== undefined &&
                 now.getTime() - new Date(chat.awaiting_reply_since).getTime() > thresholdMinutes * 60_000;
               return (
-                <li key={chat.id}>
+                <li key={chat.id} className="min-w-0 max-w-full overflow-hidden">
                   <button
                     className={cn(
-                      'relative w-full cursor-pointer px-3 py-3 text-left transition-colors hover:bg-stone-50',
+                      'relative block w-full min-w-0 max-w-full cursor-pointer overflow-hidden px-3 py-3 text-left transition-colors hover:bg-stone-50',
                       selected && 'bg-stone-100 before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-blue-600',
                     )}
                     onClick={() => onSelect(chat.id)}
                     aria-current={selected ? 'true' : undefined}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
+                    <div className="flex min-w-0 items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-medium text-stone-900">{contactDisplayName(chat)}</p>
                         <p className="mt-0.5 truncate text-xs text-stone-500">
                           {displayUsername(chat.contact?.username)} · {chat.employee?.name || chat.account?.employee_name || 'Сотрудник не найден'}
@@ -160,6 +171,11 @@ export function ChatListColumn({
                       </div>
                       <span className="shrink-0 text-xs tabular-nums text-stone-500">{formatRelativeTime(chat.last_message_at, now)}</span>
                     </div>
+                    {chat.last_message_text && (
+                      <p className="mt-1.5 max-w-full truncate text-xs text-stone-600">
+                        {chat.last_message_text}
+                      </p>
+                    )}
                     <div className="mt-2 flex flex-wrap items-center gap-2">
                       <Badge className={getStatusMeta(chatStatusConfig, chat.status, 'Неизвестный статус').className}>{getStatusMeta(chatStatusConfig, chat.status, 'Неизвестный статус').label}</Badge>
                       {chat.priority === 'high' && <Badge className={priorityConfig.high.className}>Высокий</Badge>}
@@ -167,7 +183,7 @@ export function ChatListColumn({
                     </div>
                     {chat.awaiting_reply_since && (
                       <p className={cn('mt-2 flex items-center gap-1 text-xs tabular-nums text-stone-500', isOverdue && 'font-medium text-red-700')}>
-                        <Timer className="size-4" /> Ждёт ответа {formatWaitingTime(chat.awaiting_reply_since, now)}
+                        <Timer className="size-4 shrink-0" /> Клиент ждёт ответа {formatWaitingTime(chat.awaiting_reply_since, now)}
                       </p>
                     )}
                   </button>

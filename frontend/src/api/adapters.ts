@@ -1,4 +1,8 @@
 import type {
+  AccountDetails,
+  AccountDetailsRaw,
+  AccountMetrics,
+  AccountMetricsRaw,
   AccountRating,
   AccountRatingRaw,
   Company,
@@ -35,6 +39,16 @@ export function adaptAccountRating(raw: AccountRatingRaw): AccountRating {
 export function adaptCompany(raw: CompanyRaw): Company {
   const { no_reply_threshold, ...company } = raw;
   return { ...company, noReplyThresholdMinutes: durationToMinutes(no_reply_threshold) };
+}
+
+export function adaptAccountMetrics(raw: AccountMetricsRaw): AccountMetrics {
+  const { avg_response_time, ...metrics } = raw;
+  return { ...metrics, avgResponseSeconds: durationToSeconds(avg_response_time) };
+}
+
+export function adaptAccountDetails(raw: AccountDetailsRaw): AccountDetails {
+  const { metrics, ...account } = raw;
+  return metrics ? { ...account, metrics: adaptAccountMetrics(metrics) } : account;
 }
 
 export function asList<T>(value: T[] | null | undefined): T[] {
