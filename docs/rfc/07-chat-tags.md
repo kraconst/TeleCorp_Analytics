@@ -24,7 +24,9 @@
   - Поле `chats.status` остаётся одиночным (канбан и воронка не меняют семантику).
   - Имя тега (`name`) непустое после trim, от 1 до 64 символов; `slug` формируется в нижнем регистре и уникален в пределах компании (`company_id`).
   - Допустимый цвет тега (`color`) — ограниченный набор пресетов (`slate`, `blue`, `emerald`, `amber`, `red`, `violet`, `orange`) или значение по умолчанию `slate`.
-  - Автоматические AI-рекомендации могут только добавлять отсутствующие на чате связи `(chat_id, tag_id)` из существующего справочника компании и не должны удалять или изменять связи со статусом `source = 'manual'`.
+  - Автоматические AI-рекомендации могут только добавлять отсутствующие на чате связи `(chat_id, tag_id)` из динамически переданного справочника компании и не должны удалять или изменять связи со статусом `source = 'manual'` либо ранее заглушённые пользователем (`muted`).
+  - Если пользователь вручную снял тег, ранее добавленный AI (`source = 'auto'`), в `chat_tags` фиксируется состояние `muted` для этой пары `(chat_id, tag_id)`, чтобы при последующих прогонах ИИ не добавлял этот тег повторно (при явном ручном возврате тега состояние сбрасывается обратно на `active` + `manual`).
+  - Каждая компания сама задаёт лимиты `max_tags_per_company` (по умолчанию `100`) и `max_tags_per_chat` (по умолчанию `20`) в настройках компании (`PATCH /companies/:id`). При достижении лимита создание нового тега или привязка сверх лимита чата возвращает `400 Bad Request` (`ErrValidation`).
   - Ручное снятие тега с чата доступно независимо от того, был ли тег добавлен вручную или ИИ.
 - **Граничные случаи:**
   - Повторное назначение уже привязанного тега идемпотентно (`200 OK`); если существующая связь имела `source = 'auto'`, а пользователь назначает её вручную, `source` обновляется на `'manual'`.
@@ -71,10 +73,7 @@
 - **Идемпотентность:** `PUT /chats/:id/tags/:tag_id` (`ON CONFLICT (chat_id, tag_id) DO UPDATE ...`) и `DELETE /chats/:id/tags/:tag_id` идемпотентны; `POST /tags` возвращает `409 Conflict` при повторном `slug`.
 - **Фоновые задачи:** отдельные воркеры не требуются; возможные авто-теги применяются внутри уже существующей очереди `summaryUsecase` по аналогии с `ApplyAIAnalysis`.
 - **Таймауты и внешние отказы:** `ctx` HTTP-запроса пробрасывается в `usecase` и PostgreSQL; ошибка применения AI-тегов логируется как частичный успех и не отменяет сохранение уже сформированного саммари.
-- **Открытые вопросы:**
-  1. Нужен ли лимит на количество тегов в компании (например, до 100 активных тегов на компанию) и на один чат (например, до 20 тегов), чтобы не перегружать карточки UI и AI-промпт?
-  2. Если пользователь вручную снял тег, ранее проставленный AI, нужно ли запоминать запрет («mute») для этого тега в чате, чтобы AI не добавил его повторно при следующем сообщении?
-  3. Должны ли AI-подсказки тегов передаваться из уже существующего справочника компании в контекст LLM динамически (с увеличением размера промпта) или опираться на фиксированный пресет системных тегов?
+- **Открытые вопросы:** нет (решения зафиксированы: лимиты настраиваются компанией через `max_tags_per_company` и `max_tags_per_chat`; ручное снятие AI-тега ставит `muted`; справочник тегов компании передаётся в LLM динамически в `AnalyzeChatInput.AvailableTags`).
 - **Ожидаемые проверки:** `go fmt ./...`, `go vet ./...`, `go test -race -count=1 ./...`, `go build ./...`, проверка обратимости миграций `000013` (`up -> down -> up`), живые интеграционные тесты PostgreSQL для `company_id` и RBAC `owner`/`manager`, контрактные тесты `httptest` + обновление `api/openapi.yaml`.
 
 ## 4. Контракты
@@ -154,7 +153,9 @@
     - `chat_id BIGINT NOT NULL`
     - `tag_id BIGINT NOT NULL`
     - `source VARCHAR(16) NOT NULL DEFAULT 'manual'`
+    - `state VARCHAR(16) NOT NULL DEFAULT 'active'` (`'active'` | `'muted'`)
     - `created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`
+  - Изменения `companies`: добавление `max_tags_per_company INT NOT NULL DEFAULT 100` и `max_tags_per_chat INT NOT NULL DEFAULT 20` (редактируются через `PATCH /companies/:id`).
 - **Ключи:**
   - `tags.company_id -> companies(id) ON DELETE CASCADE`
   - `chat_tags PRIMARY KEY (chat_id, tag_id)`
@@ -164,7 +165,8 @@
   - `UNIQUE (company_id, slug)` в `tags`
   - `CHECK (char_length(btrim(name)) BETWEEN 1 AND 64)` и `CHECK (char_length(slug) BETWEEN 1 AND 64)` в `tags`
   - `CHECK (color IN ('slate', 'blue', 'emerald', 'amber', 'red', 'violet', 'orange'))` в `tags`
-  - `CHECK (source IN ('manual', 'auto'))` в `chat_tags`
+  - `CHECK (source IN ('manual', 'auto'))` и `CHECK (state IN ('active', 'muted'))` в `chat_tags`
+  - `CHECK (max_tags_per_company BETWEEN 1 AND 500)` и `CHECK (max_tags_per_chat BETWEEN 1 AND 100)` в `companies`
 - **Индексы:**
   - `idx_tags_company_name` на `tags (company_id, name, id)` для быстрого вывода справочника компании.
   - `idx_chat_tags_tag_id_chat_id` на `chat_tags (tag_id, chat_id)` для фильтрации `GET /chats?tag=...` и `exclude_tag`.
