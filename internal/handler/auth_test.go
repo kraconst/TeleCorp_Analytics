@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -29,15 +30,17 @@ const (
 )
 
 type httpAuthRepo struct {
-	company     domain.Company
-	owner       domain.User
-	manager     domain.User
-	registered  domain.Employee
-	invite      domain.User
-	registerErr error
-	inviteErr   error
-	meCompanyID int64
-	meUserID    int64
+	company          domain.Company
+	owner            domain.User
+	manager          domain.User
+	registered       domain.Employee
+	invite           domain.User
+	registerErr      error
+	inviteErr        error
+	meCompanyID      int64
+	meUserID         int64
+	managerInactive  bool
+	managerAccessErr error
 }
 
 func (r *httpAuthRepo) Register(_ context.Context, company domain.Company, employee domain.Employee, owner domain.User) (domain.Company, domain.User, error) {
@@ -62,11 +65,20 @@ func (r *httpAuthRepo) GetByEmail(_ context.Context, email string) (*domain.User
 
 func (r *httpAuthRepo) GetByCompanyAndID(_ context.Context, companyID, userID int64) (*domain.User, error) {
 	r.meCompanyID, r.meUserID = companyID, userID
-	if r.owner.ID == userID && r.owner.CompanyID == companyID {
-		owner := r.owner
-		return &owner, nil
+	for _, user := range []domain.User{r.owner, r.manager} {
+		if user.ID != 0 && user.ID == userID && user.CompanyID == companyID {
+			return &user, nil
+		}
 	}
 	return nil, domain.ErrNotFound
+}
+
+func (r *httpAuthRepo) HasActiveManager(_ context.Context, companyID, userID, employeeID int64) (bool, error) {
+	if r.managerAccessErr != nil {
+		return false, r.managerAccessErr
+	}
+	return !r.managerInactive && r.manager.ID == userID && r.manager.CompanyID == companyID &&
+		r.manager.EmployeeID != nil && *r.manager.EmployeeID == employeeID, nil
 }
 
 func (r *httpAuthRepo) InviteManager(_ context.Context, user domain.User) (domain.User, error) {
@@ -448,4 +460,32 @@ func TestAuthHTTPChecksNonCanonicalPaths(t *testing.T) {
 	assertAuthStatus(t, authHTTPRequest(strict, http.MethodGet, "/me/", "", ""), http.StatusUnauthorized)
 	optional := newHTTPAuthRouter(t, repo, &httpLegacyUserRepo{}, false, true)
 	assertAuthStatus(t, authHTTPRequest(optional, http.MethodGet, "/me/", "", "", "Bearer invalid"), http.StatusUnauthorized)
+}
+
+func TestAuthHTTPRechecksManagerActivity(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		required bool
+	}{
+		{"strict", true},
+		{"optional", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := authTestUsers(t)
+			repo.company = domain.Company{ID: authCompanyID}
+			router := newHTTPAuthRouter(t, repo, &httpLegacyUserRepo{}, tc.required, true)
+			manager := "Bearer " + authTestLogin(t, router, repo.manager.Email)
+			owner := "Bearer " + authTestLogin(t, router, repo.owner.Email)
+			login := `{"email":"manager@example.test","password":"` + authTestPassword + `"}`
+			assertAuthStatus(t, authHTTPRequest(router, http.MethodGet, "/me", "", "", manager), http.StatusOK)
+
+			repo.managerInactive = true
+			assertAuthStatus(t, authHTTPRequest(router, http.MethodPost, "/auth/login", login, ""), http.StatusUnauthorized)
+			assertAuthStatus(t, authHTTPRequest(router, http.MethodGet, "/me", "", "", manager), http.StatusUnauthorized)
+			assertAuthStatus(t, authHTTPRequest(router, http.MethodGet, "/me", "", "", owner), http.StatusOK)
+
+			repo.managerAccessErr = errors.New("manager lookup failed")
+			assertAuthStatus(t, authHTTPRequest(router, http.MethodGet, "/me", "", "", manager), http.StatusInternalServerError)
+		})
+	}
 }

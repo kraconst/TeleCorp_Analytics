@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jmoiron/sqlx"
@@ -33,7 +34,20 @@ func lockChatAccount(ctx context.Context, tx *sqlx.Tx, companyID, chatID int64, 
 	if err := tx.GetContext(ctx, &assignedEmployeeID, query, companyID, chatID); err != nil {
 		return mapPgError(fmt.Errorf("lock chat account: %w", err))
 	}
-	if managerEmployeeID != nil && assignedEmployeeID != *managerEmployeeID {
+	if managerEmployeeID == nil {
+		return nil
+	}
+	if assignedEmployeeID != *managerEmployeeID {
+		return domain.ErrForbidden
+	}
+	active, err := lockEmployeeActivity(ctx, tx, companyID, *managerEmployeeID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return domain.ErrForbidden
+	}
+	if err != nil {
+		return err
+	}
+	if !active {
 		return domain.ErrForbidden
 	}
 	return nil
