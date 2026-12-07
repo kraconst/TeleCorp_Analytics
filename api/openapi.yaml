@@ -125,6 +125,7 @@ paths:
     post:
       tags: [Auth]
       summary: Authenticate user and issue JWT token
+      description: Manager accounts require an active employee in the same company.
       security: []
       requestBody:
         required: true
@@ -780,6 +781,7 @@ paths:
     post:
       tags: [Employees]
       summary: Deactivate an employee preserving history (owner only)
+      description: Deactivation preserves assignments and history. Subsequent login and authenticated requests by a linked manager return 401.
       parameters:
         - $ref: '#/components/parameters/PathID'
         - $ref: '#/components/parameters/CompanyIDQuery'

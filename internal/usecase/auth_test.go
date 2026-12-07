@@ -32,6 +32,10 @@ func (s *authRepoStub) GetByCompanyAndID(context.Context, int64, int64) (*domain
 	return nil, domain.ErrNotFound
 }
 
+func (s *authRepoStub) HasActiveManager(context.Context, int64, int64, int64) (bool, error) {
+	return false, nil
+}
+
 func (s *authRepoStub) InviteManager(_ context.Context, user domain.User) (domain.User, error) {
 	return s.invite(user)
 }
@@ -82,7 +86,7 @@ func TestAuthRegisterAndLogin(t *testing.T) {
 	if err != nil || result.Company.ID != 42 || result.User.PasswordHash != "" {
 		t.Fatalf("unexpected registration result, company ID %d: %v", result.Company.ID, err)
 	}
-	claims, err := auth.VerifyToken(result.Token)
+	claims, err := auth.Authenticate(t.Context(), result.Token)
 	if err != nil || claims.UserID != 71 || claims.CompanyID != 42 || claims.Role != domain.RoleOwner ||
 		claims.EmployeeID == nil || *claims.EmployeeID != employeeID {
 		t.Fatalf("unexpected token claims: %+v, err=%v", claims, err)

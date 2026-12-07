@@ -188,6 +188,21 @@ func TestStorageRBACPostgres(t *testing.T) {
 		if err := audit.RecordMessageRead(manager, 1, 111, 410); !errors.Is(err, domain.ErrForbidden) {
 			t.Fatalf("audit after reassignment: %v", err)
 		}
+		if err := accounts.AssignEmployee(owner, 1, 210, employeeID); err != nil {
+			t.Fatal(err)
+		}
+		if err := postgres.NewEmployeeStorage(db).Deactivate(ctx, 1, employeeID); err != nil {
+			t.Fatal(err)
+		}
+		if err := audit.RecordMessageRead(manager, 1, 111, 410); !errors.Is(err, domain.ErrForbidden) {
+			t.Fatalf("audit after deactivation: %v", err)
+		}
+		if err := chats.UpdateStatus(manager, 1, 410, domain.ChatStatusLost, domain.StatusSourceManual); !errors.Is(err, domain.ErrForbidden) {
+			t.Fatalf("status mutation after deactivation: %v", err)
+		}
+		if account, err := accounts.GetByID(owner, 210); err != nil || account.EmployeeID != employeeID {
+			t.Fatalf("deactivation changed the account assignment: %v, %v", account, err)
+		}
 		var entries []struct {
 			UserID int64 `db:"user_id"`
 			ChatID int64 `db:"chat_id"`

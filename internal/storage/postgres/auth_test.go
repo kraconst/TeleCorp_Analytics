@@ -102,6 +102,21 @@ func TestAuthStorageRegistrationAndInvitationPostgres(t *testing.T) {
 		invited.EmployeeID == nil || *invited.EmployeeID != managerEmployeeID || invited.Email != "manager@example.test" || invited.PasswordHash != "" {
 		t.Fatalf("active employee invitation failed: %v", err)
 	}
+	if active, err := repo.HasActiveManager(ctx, registeredCompany.ID, invited.ID, managerEmployeeID); err != nil || !active {
+		t.Fatalf("active manager lookup: %v, %v", active, err)
+	}
+	if active, err := repo.HasActiveManager(ctx, otherCompany.ID, invited.ID, managerEmployeeID); err != nil || active {
+		t.Fatalf("cross-company manager lookup: %v, %v", active, err)
+	}
+	if active, err := repo.HasActiveManager(ctx, registeredCompany.ID, invited.ID, *otherOwner.EmployeeID); err != nil || active {
+		t.Fatalf("wrong employee manager lookup: %v, %v", active, err)
+	}
+	if err := employees.Deactivate(ctx, registeredCompany.ID, managerEmployeeID); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := repo.HasActiveManager(ctx, registeredCompany.ID, invited.ID, managerEmployeeID); err != nil || active {
+		t.Fatalf("deactivated manager lookup: %v, %v", active, err)
+	}
 }
 
 func newAuthTestDB(t *testing.T) (context.Context, *sqlx.DB) {

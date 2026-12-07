@@ -110,11 +110,44 @@ func (u *AuthUsecase) Login(ctx context.Context, email, password string) (AuthSe
 		}
 		return AuthSession{}, domain.ErrInvalidCredentials
 	}
+	if err := u.checkManagerAccess(ctx, domain.AuthClaims{
+		UserID: user.ID, CompanyID: user.CompanyID, Role: user.Role, EmployeeID: user.EmployeeID,
+	}); err != nil {
+		return AuthSession{}, err
+	}
 	return u.session(*user)
 }
 
-func (u *AuthUsecase) VerifyToken(token string) (domain.AuthClaims, error) {
-	return u.tokens.Verify(token)
+// Authenticate validates the bearer token and checks current manager access.
+func (u *AuthUsecase) Authenticate(ctx context.Context, token string) (domain.AuthClaims, error) {
+	claims, err := u.tokens.Verify(token)
+	if err != nil {
+		return domain.AuthClaims{}, domain.ErrInvalidCredentials
+	}
+	if err := u.checkManagerAccess(ctx, claims); err != nil {
+		return domain.AuthClaims{}, err
+	}
+	return claims, nil
+}
+
+func (u *AuthUsecase) checkManagerAccess(ctx context.Context, claims domain.AuthClaims) error {
+	if claims.Role != domain.RoleManager {
+		return nil
+	}
+	if claims.EmployeeID == nil || *claims.EmployeeID <= 0 {
+		return domain.ErrInvalidCredentials
+	}
+	if isNilDependency(u.repo) {
+		return errors.New("auth repository is not configured")
+	}
+	active, err := u.repo.HasActiveManager(ctx, claims.CompanyID, claims.UserID, *claims.EmployeeID)
+	if err != nil {
+		return fmt.Errorf("check manager access: %w", err)
+	}
+	if !active {
+		return domain.ErrInvalidCredentials
+	}
+	return nil
 }
 
 func (u *AuthUsecase) Me(ctx context.Context, claims domain.AuthClaims) (domain.User, domain.Company, error) {
