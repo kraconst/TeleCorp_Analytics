@@ -1,4 +1,4 @@
-.PHONY: test vet build up down logs reset-demo
+.PHONY: test vet build sim up down logs reset-demo
 
 test:
 	go test -race ./...
@@ -8,6 +8,9 @@ vet:
 
 build:
 	go build ./...
+
+sim:
+	go run ./cmd/sim $(SIM_ARGS)
 
 up:
 	mkdir -p frontend/dist
