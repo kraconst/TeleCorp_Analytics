@@ -150,6 +150,7 @@ export function ChatListColumn({
           <ul className="divide-y divide-stone-100">
             {chats.map((chat) => {
               const selected = filters.chatId === chat.id;
+              const statusMeta = getStatusMeta(chatStatusConfig, chat.status, 'Неизвестный статус');
               const isOverdue = chat.awaiting_reply_since && thresholdMinutes !== undefined &&
                 now.getTime() - new Date(chat.awaiting_reply_since).getTime() > thresholdMinutes * 60_000;
               return (
@@ -177,7 +178,9 @@ export function ChatListColumn({
                       </p>
                     )}
                     <div className="mt-2 flex flex-wrap items-center gap-2">
-                      <Badge className={getStatusMeta(chatStatusConfig, chat.status, 'Неизвестный статус').className}>{getStatusMeta(chatStatusConfig, chat.status, 'Неизвестный статус').label}</Badge>
+                      <Badge className={statusMeta.className}>
+                        {chat.status === 'waiting_reply' ? 'Менеджер ждёт ответа' : statusMeta.label}
+                      </Badge>
                       {chat.priority === 'high' && <Badge className={priorityConfig.high.className}>Высокий</Badge>}
                       {chat.unread_count > 0 && <span className="rounded-md bg-blue-600 px-2 py-0.5 text-xs font-medium tabular-nums text-white">{chat.unread_count}</span>}
                     </div>

@@ -134,6 +134,25 @@ test('deep link loads latest history and persists manual status after reload', a
   await expect(page.getByText('Вне фильтра', { exact: true })).toBeVisible();
 });
 
+test('manager waiting badge disappears from the chat list after a status change', async ({ page }) => {
+  const backend = await mockBackend(page);
+  backend.chats[0].status = 'waiting_reply';
+
+  await page.goto('/chats?view=split&chat_id=1');
+  const chatRow = page.getByRole('region', { name: 'Список чатов' })
+    .getByRole('button', { name: /Алексей Смирнов/ });
+  const waitingBadge = chatRow.getByText('Менеджер ждёт ответа', { exact: true });
+  const clientTimer = chatRow.getByText('Клиент ждёт ответа');
+  await expect(waitingBadge).toBeVisible();
+  await expect(clientTimer).toBeVisible();
+
+  await page.getByLabel('Изменить статус чата').selectOption('negotiation');
+  await expect(page.getByText('Статус чата обновлён', { exact: true })).toBeVisible();
+  await expect(chatRow.getByText('Переговоры', { exact: true })).toBeVisible();
+  await expect(waitingBadge).toHaveCount(0);
+  await expect(clientTimer).toBeVisible();
+});
+
 test('older history decreases offset and keeps existing messages', async ({ page }) => {
   const backend = await mockBackend(page);
   await page.goto('/chats?view=split&chat_id=1');
