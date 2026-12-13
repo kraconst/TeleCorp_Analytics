@@ -158,7 +158,7 @@ func (h *Handler) DisconnectAccount(c *gin.Context) {
 		h.requestLogger(ctx).WarnContext(ctx, "telegram logout failed on disconnect",
 			"company_id", companyID,
 			"account_id", accountID,
-			"error", truncate(result.LogoutError.Error(), maxLoggedErrorLen),
+			"error_code", "telegram_logout_failed",
 		)
 	}
 	c.JSON(http.StatusOK, result)
@@ -256,7 +256,7 @@ func writeAccountConnectError(c *gin.Context, err error) {
 	case errors.Is(err, usecase.ErrConnectInvalidPassword):
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid password"})
 	case errors.Is(err, context.DeadlineExceeded):
-		_ = c.Error(err)
+		_ = c.Error(context.DeadlineExceeded)
 		c.JSON(http.StatusGatewayTimeout, gin.H{"error": "Telegram did not respond in time"})
 	default:
 		handleUsecaseError(c, err, "account not found")

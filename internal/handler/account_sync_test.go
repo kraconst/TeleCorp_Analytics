@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/kraconst/GO_server/internal/domain"
@@ -66,6 +67,46 @@ func TestSyncAccountEndpointReturns503WithoutConfiguredService(t *testing.T) {
 	h.InitRoutes().ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/accounts/1/sync", nil))
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body)
+	}
+}
+
+func TestSyncAccountDeliversTimeoutAfterServerWriteDeadline(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const ordinaryWriteTimeout = 100 * time.Millisecond
+	h := New(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h.SetAccountSync(accountSyncFunc(func(ctx context.Context, companyID, accountID int64) (usecase.SyncResult, error) {
+		timer := time.NewTimer(2 * ordinaryWriteTimeout)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			return usecase.SyncResult{ChatsProcessed: 1, NewMessages: 2}, context.DeadlineExceeded
+		case <-ctx.Done():
+			return usecase.SyncResult{}, ctx.Err()
+		}
+	}))
+
+	server := httptest.NewUnstartedServer(h.InitRoutes())
+	server.Config.WriteTimeout = ordinaryWriteTimeout
+	server.Start()
+	defer server.Close()
+	client := server.Client()
+	client.Timeout = 5 * time.Second
+	response, err := client.Post(server.URL+"/accounts/9/sync?company_id=3", "", nil)
+	if err != nil {
+		t.Fatalf("receive sync response: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusGatewayTimeout {
+		t.Fatalf("expected 504, got %d", response.StatusCode)
+	}
+	var payload struct {
+		Result usecase.SyncResult `json:"result"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Result.ChatsProcessed != 1 || payload.Result.NewMessages != 2 {
+		t.Fatalf("expected partial sync result, got %+v", payload.Result)
 	}
 }
 

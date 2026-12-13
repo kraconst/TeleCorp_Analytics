@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/kraconst/GO_server/internal/domain"
 	"github.com/kraconst/GO_server/internal/handler"
+	"github.com/kraconst/GO_server/internal/requestid"
 	"github.com/kraconst/GO_server/internal/usecase"
 )
 
@@ -35,6 +36,7 @@ type fakeAccountConnect struct {
 	mode      domain.ConnectMode
 	code      string
 	password  string
+	requestID string
 	state     domain.ConnectState
 	result    usecase.DisconnectResult
 	err       error
@@ -45,9 +47,10 @@ func (f *fakeAccountConnect) record(method string, companyID, accountID int64) {
 	f.method, f.companyID, f.accountID = method, companyID, accountID
 }
 
-func (f *fakeAccountConnect) Start(_ context.Context, companyID, accountID int64, mode domain.ConnectMode) (domain.ConnectState, error) {
+func (f *fakeAccountConnect) Start(ctx context.Context, companyID, accountID int64, mode domain.ConnectMode) (domain.ConnectState, error) {
 	f.record("connect", companyID, accountID)
 	f.mode = mode
+	f.requestID = requestid.FromContext(ctx)
 	return f.state, f.err
 }
 
@@ -355,8 +358,30 @@ func TestAccountDisconnectFailedLogoutIsPartialSuccess(t *testing.T) {
 		t.Fatalf("status=%d body=%s, want 200 with telegram_logout failed", res.Code, res.Body)
 	}
 	logs := env.logs.String()
-	if !strings.Contains(logs, "telegram logout failed on disconnect") || !strings.Contains(logs, "AUTH_KEY_UNREGISTERED") {
+	if !strings.Contains(logs, "telegram logout failed on disconnect") || !strings.Contains(logs, "telegram_logout_failed") {
 		t.Fatalf("logout failure was not logged: %s", logs)
+	}
+	if strings.Contains(logs, "AUTH_KEY_UNREGISTERED") {
+		t.Fatal("logout log contains provider error text")
+	}
+}
+
+func TestAccountConnectTimeoutLogsRequestID(t *testing.T) {
+	const id = "telegram-start-42"
+	service := &fakeAccountConnect{err: fmt.Errorf("provider-detail-marker: %w", context.DeadlineExceeded)}
+	env := newConnectTestEnv(t, service)
+	req := httptest.NewRequest(http.MethodPost, "/accounts/9/connect", nil)
+	req.Header.Set("Authorization", env.owner)
+	req.Header.Set(handler.RequestIDHeader, id)
+	res := httptest.NewRecorder()
+	env.router.ServeHTTP(res, req)
+	if res.Code != http.StatusGatewayTimeout || res.Header().Get(handler.RequestIDHeader) != id || service.requestID != id {
+		t.Fatalf("status=%d header=%q context request ID=%q", res.Code, res.Header().Get(handler.RequestIDHeader), service.requestID)
+	}
+	assertFlatError(t, res, "Telegram did not respond in time")
+	logs := env.logs.String()
+	if !strings.Contains(logs, `"request_id":"`+id+`"`) || !strings.Contains(logs, `"status":504`) || strings.Contains(logs, "provider-detail-marker") {
+		t.Fatalf("unexpected timeout log: %s", logs)
 	}
 }
 

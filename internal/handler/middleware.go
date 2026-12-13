@@ -115,9 +115,13 @@ func (h *Handler) authenticate() gin.HandlerFunc {
 			unauthorized(c)
 			return
 		}
-		claims, err := h.authUsecase.VerifyToken(fields[1])
-		if err != nil {
+		claims, err := h.authUsecase.Authenticate(c.Request.Context(), fields[1])
+		if errors.Is(err, domain.ErrInvalidCredentials) {
 			unauthorized(c)
+			return
+		}
+		if err != nil {
+			handleUsecaseError(c, err, "")
 			return
 		}
 

@@ -155,6 +155,7 @@ type AuthRepository interface {
 	Register(ctx context.Context, company domain.Company, employee domain.Employee, owner domain.User) (domain.Company, domain.User, error)
 	GetByEmail(ctx context.Context, email string) (*domain.User, error)
 	GetByCompanyAndID(ctx context.Context, companyID, userID int64) (*domain.User, error)
+	HasActiveManager(ctx context.Context, companyID, userID, employeeID int64) (bool, error)
 	InviteManager(ctx context.Context, user domain.User) (domain.User, error)
 }
 

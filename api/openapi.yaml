@@ -125,6 +125,7 @@ paths:
     post:
       tags: [Auth]
       summary: Authenticate user and issue JWT token
+      description: Manager accounts require an active employee in the same company.
       security: []
       requestBody:
         required: true
@@ -332,7 +333,9 @@ paths:
       tags: [Accounts]
       summary: Synchronize Telegram dialogs and messages for an account (owner only)
       description: >-
-        Runs a synchronous MTProto sync for the account. On session failure (`409`),
+        Runs a synchronous MTProto sync for the account with a 10-minute
+        processing deadline. Clients should allow additional time to receive
+        the response. On session failure (`409`),
         in-flight conflict (`409`), server deadline timeout (`504`), or mid-sync
         error (`500`) after partial progress, the response body includes the
         committed `result` object alongside `error`.
@@ -780,6 +783,7 @@ paths:
     post:
       tags: [Employees]
       summary: Deactivate an employee preserving history (owner only)
+      description: Deactivation preserves assignments and history. Subsequent login and authenticated requests by a linked manager return 401.
       parameters:
         - $ref: '#/components/parameters/PathID'
         - $ref: '#/components/parameters/CompanyIDQuery'

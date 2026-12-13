@@ -18,6 +18,7 @@ import (
 	"github.com/gotd/td/tgerr"
 	"github.com/kraconst/GO_server/internal/config"
 	"github.com/kraconst/GO_server/internal/domain"
+	"github.com/kraconst/GO_server/internal/requestid"
 	"github.com/kraconst/GO_server/internal/usecase"
 )
 
@@ -226,7 +227,7 @@ type fakeLoginDriver struct {
 	logoutErr error
 }
 
-func (d *fakeLoginDriver) Login(ctx context.Context, fn func(context.Context, loginSession) error) error {
+func (d *fakeLoginDriver) Login(ctx context.Context, _ *slog.Logger, fn func(context.Context, loginSession) error) error {
 	d.mu.Lock()
 	s := &fakeLoginSession{}
 	if d.factory != nil {
@@ -794,6 +795,7 @@ func TestConnectAttemptsLimit(t *testing.T) {
 }
 
 func TestConnectStartWaitTimeoutCancelsAttempt(t *testing.T) {
+	logs := captureConnectLogs(t)
 	exited := make(chan struct{})
 	f := newConnectFixture(t, func() *fakeLoginSession {
 		return &fakeLoginSession{qr: func(ctx context.Context, _ func(string, time.Time)) error {
@@ -804,7 +806,8 @@ func TestConnectStartWaitTimeoutCancelsAttempt(t *testing.T) {
 	})
 	result := make(chan error, 1)
 	go func() {
-		_, err := f.m.Start(context.Background(), testAccount(2), domain.ConnectModeQR)
+		ctx := requestid.WithContext(context.Background(), "start-timeout")
+		_, err := f.m.Start(ctx, testAccount(2), domain.ConnectModeQR)
 		result <- err
 	}()
 	f.clock.waitTimer(t, connectStartWait)
@@ -820,6 +823,8 @@ func TestConnectStartWaitTimeoutCancelsAttempt(t *testing.T) {
 	if state, _ := f.m.Status(1, 2); state.State != domain.ConnectStateCanceled {
 		t.Fatalf("state after Start timeout = %+v", state)
 	}
+	assertConnectLog(t, logs.String(), `"request_id":"start-timeout"`, `"phase":"qr_token"`, `"result":"started"`)
+	assertConnectLog(t, logs.String(), `"request_id":"start-timeout"`, "telegram connect wait timed out", `"phase":"initial_state"`)
 }
 
 func TestConfirmWithoutPendingStep(t *testing.T) {
@@ -1102,31 +1107,36 @@ func TestConnectStateFieldsMatchState(t *testing.T) {
 }
 
 func TestConnectLogsHideSecrets(t *testing.T) {
-	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&lockedWriter{w: &logs}, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	defer slog.SetDefault(previous)
-
+	logs := captureConnectLogs(t)
 	f := newConnectFixture(t, func() *fakeLoginSession {
 		return &fakeLoginSession{
-			password: func(context.Context, string) error { return errors.New("check password: rpc error code 500") },
+			password: func(_ context.Context, password string) error {
+				return fmt.Errorf("provider echoed %s", password)
+			},
 			signIn: func(context.Context, string, string, string) error {
 				return errLoginPasswordNeeded
 			},
 		}
 	})
-	f.start(t, domain.ConnectModePhone)
-	state, err := f.confirm(t, testGoodCode, testGoodPass)
+	startCtx := requestid.WithContext(t.Context(), "phone-start")
+	state, err := f.m.Start(startCtx, testAccount(testRef.AccountID), domain.ConnectModePhone)
+	expectState(t, state, err, domain.ConnectStateCodeRequired, "")
+	confirmCtx := requestid.WithContext(t.Context(), "phone-confirm")
+	state, err = f.m.Confirm(confirmCtx, testRef.CompanyID, testRef.AccountID, testGoodCode, testGoodPass)
 	expectState(t, state, err, domain.ConnectStateError, domain.ConnectErrorInternal)
 	f2 := newConnectFixture(t, nil)
 	f2.start(t, domain.ConnectModeQR)
 	f2.waitState(t, domain.ConnectStateActive)
 
+	f.m.Close()
+	f2.m.Close()
 	out := logs.String()
-	if !strings.Contains(out, "***1234") || !strings.Contains(out, domain.ConnectErrorInternal) {
-		t.Fatalf("expected masked phone and error code in logs: %s", out)
-	}
-	for _, secret := range []string{testGoodCode, testGoodPass, testQRURL, testSelfPhone, string(testSessionData)} {
+	assertConnectLog(t, out, `"request_id":"phone-start"`, `"phase":"send_code"`, `"result":"ready"`)
+	assertConnectLog(t, out, `"request_id":"phone-confirm"`, `"connect_request_id":"phone-start"`, `"phase":"sign_in"`, `"result":"2fa_required"`)
+	assertConnectLog(t, out, `"request_id":"phone-confirm"`, `"phase":"verify_2fa"`, `"result":"failed"`)
+	assertConnectLog(t, out, `"request_id":"phone-start"`, `"error_code":"`+domain.ConnectErrorInternal+`"`)
+	assertConnectLog(t, out, `"phase":"qr_token"`, `"result":"ready"`)
+	for _, secret := range []string{testGoodCode, testGoodPass, testQRURL, testSelfPhone, "***1234", "code-hash", string(testSessionData)} {
 		if strings.Contains(out, secret) {
 			t.Fatalf("logs contain a secret %q: %s", secret, out)
 		}
@@ -1144,12 +1154,33 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 	return l.w.Write(p)
 }
 
-func TestMaskPhone(t *testing.T) {
-	for in, want := range map[string]string{testPhone: "***1234", "123": "***", "": "***", "+1 (555) 000-9876": "***9876"} {
-		if got := maskPhone(in); got != want {
-			t.Errorf("maskPhone(%q) = %q, want %q", in, got, want)
+func captureConnectLogs(t *testing.T) *lockedWriter {
+	t.Helper()
+	logs := &lockedWriter{w: &bytes.Buffer{}}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return logs
+}
+
+func (l *lockedWriter) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.String()
+}
+
+func assertConnectLog(t *testing.T, logs string, fields ...string) {
+	t.Helper()
+	for _, line := range strings.Split(logs, "\n") {
+		found := true
+		for _, field := range fields {
+			found = found && strings.Contains(line, field)
+		}
+		if found {
+			return
 		}
 	}
+	t.Errorf("no log line contains %q in %s", fields, logs)
 }
 
 func TestConnectManagerLogOutClearsTerminalActiveStatusImmediately(t *testing.T) {

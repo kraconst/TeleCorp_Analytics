@@ -69,6 +69,24 @@ func (s *UserStorage) GetByCompanyAndID(ctx context.Context, companyID, userID i
 	return &user, nil
 }
 
+// HasActiveManager verifies that the user's current employee link still grants access.
+func (s *UserStorage) HasActiveManager(ctx context.Context, companyID, userID, employeeID int64) (bool, error) {
+	const query = `
+		SELECT EXISTS (
+			SELECT 1
+			FROM users u
+			JOIN employees e ON e.id = u.employee_id AND e.company_id = u.company_id
+			WHERE u.company_id = $1 AND u.id = $2 AND e.id = $3
+			  AND u.role = 'manager' AND e.is_active
+		)
+	`
+	var active bool
+	if err := s.db.GetContext(ctx, &active, query, companyID, userID, employeeID); err != nil {
+		return false, authStorageError("check active manager", err)
+	}
+	return active, nil
+}
+
 // InviteManager checks employment and inserts the manager under the same transaction.
 func (s *UserStorage) InviteManager(ctx context.Context, user domain.User) (domain.User, error) {
 	if user.CompanyID <= 0 || user.EmployeeID == nil || *user.EmployeeID <= 0 {
@@ -80,7 +98,7 @@ func (s *UserStorage) InviteManager(ctx context.Context, user domain.User) (doma
 	}
 	defer tx.Rollback()
 
-	active, err := lockInviteEmployee(ctx, tx, user.CompanyID, *user.EmployeeID)
+	active, err := lockEmployeeActivity(ctx, tx, user.CompanyID, *user.EmployeeID)
 	if err != nil {
 		return domain.User{}, err
 	}
@@ -99,11 +117,11 @@ func (s *UserStorage) InviteManager(ctx context.Context, user domain.User) (doma
 	return invited, nil
 }
 
-func lockInviteEmployee(ctx context.Context, tx *sqlx.Tx, companyID, employeeID int64) (bool, error) {
+func lockEmployeeActivity(ctx context.Context, tx *sqlx.Tx, companyID, employeeID int64) (bool, error) {
 	const query = `SELECT is_active FROM employees WHERE company_id = $1 AND id = $2 FOR SHARE`
 	var active bool
 	if err := tx.GetContext(ctx, &active, query, companyID, employeeID); err != nil {
-		return false, authStorageError("select invitation employee", err)
+		return false, authStorageError("lock employee activity", err)
 	}
 	return active, nil
 }

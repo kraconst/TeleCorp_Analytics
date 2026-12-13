@@ -1,0 +1,460 @@
+import { expect, test, type Page, type Route } from '@playwright/test';
+
+function fulfill(route: Route, data: unknown, status = 200) {
+  return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) });
+}
+
+async function mockBackend(page: Page, options: { secondAlert?: boolean; unknownChatStatus?: boolean; connectingAccount?: boolean; longSummary?: boolean } = {}) {
+  const requestedMessageOffsets: number[] = [];
+  const accountRequests: number[] = [];
+  const accounts = [
+    { id: 1, company_id: 1, employee_id: 1, phone: '+79991112233', username: '@sales_anna', employee_name: 'Анна Ковалёва', telegram_user_id: 11, status: 'active', last_activity_at: '2026-11-25T10:00:00Z', created_at: '2026-09-01T10:00:00Z' },
+    { id: 2, company_id: 1, employee_id: 2, phone: '+79994445566', username: '@support_oleg', employee_name: 'Олег Соколов', telegram_user_id: 12, status: 'active', last_activity_at: null, created_at: '2026-09-02T10:00:00Z' },
+  ];
+  if (options.connectingAccount) accounts[0].status = 'connecting';
+  const employees = [
+    { id: 1, company_id: 1, name: 'Анна Ковалёва', position: 'Старший менеджер', is_active: true },
+    { id: 2, company_id: 1, name: 'Олег Соколов', position: 'Менеджер поддержки', is_active: true },
+  ];
+  const contacts = [
+    { id: 1, company_id: 1, telegram_user_id: 101, name: 'Алексей Смирнов', username: 'asmirnov' },
+    { id: 2, company_id: 1, telegram_user_id: 102, name: 'Марина Белова', username: 'marina_b' },
+  ];
+  const chats = [
+    { id: 1, account_id: 1, contact_id: 1, status: 'action_required', status_source: 'auto', priority: 'high', last_message_at: '2026-11-25T14:02:00Z', awaiting_reply_since: new Date(Date.now() - 3 * 3600_000).toISOString(), unread_count: 3 },
+    { id: 2, account_id: 2, contact_id: 2, status: 'negotiation', status_source: 'manual', priority: 'normal', last_message_at: '2026-11-25T12:45:00Z', awaiting_reply_since: null, unread_count: 0 },
+  ];
+  const summary = { chat_id: 1, topic: 'КП и счёт с НДС на 15 лицензий', agreements: 'Согласована скидка 10% при оплате до пятницы', next_step: 'Выставить счёт и отправить PDF в чат', open_questions: 'Проверить реквизиты юридического лица', risk: 'high', last_message_id: 120, generated_at: '2026-11-25T14:05:00Z' };
+  if (options.longSummary) summary.topic = 'ДлинныйИдентификатор'.repeat(20);
+  if (options.unknownChatStatus) chats[0].status = 'unexpected-db-value';
+  const messages = Array.from({ length: 120 }, (_, index) => {
+    const id = index + 1;
+    return { id, chat_id: 1, telegram_message_id: id, direction: id % 2 ? 'in' : 'out', text: id === 120 ? 'Когда пришлёте счёт с НДС?' : `Сообщение ${id}`, media_type: null, sent_at: new Date(Date.UTC(2026, 10, 20, 9) + id * 60_000).toISOString() };
+  });
+  let alertResolvedAt: string | null = null;
+  let accountConnectStarted = false;
+  let accountConnectPolls = 0;
+
+  await page.route('**/api/**', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname.replace(/^\/api/, '');
+    if (path === '/accounts' && request.method() === 'GET') {
+      accountRequests.push(Date.now());
+      return fulfill(route, accounts);
+    }
+    if (path === '/accounts' && request.method() === 'POST') {
+      const body = request.postDataJSON() as { employee_id: number; phone: string; username?: string };
+      const employee = employees.find((item) => item.id === body.employee_id)!;
+      const account = { id: 3, company_id: 1, employee_id: body.employee_id, phone: body.phone, username: body.username ?? '', employee_name: employee.name, telegram_user_id: 0, status: 'connecting', last_activity_at: null, created_at: new Date().toISOString() };
+      accounts.push(account);
+      return fulfill(route, account, 201);
+    }
+    if (path === '/accounts/3/connect' && request.method() === 'POST') {
+      expect(request.postDataJSON()).toEqual({ mode: 'qr' });
+      accountConnectStarted = true;
+      return fulfill(route, { state: 'waiting_qr', qr_url: 'tg://login?token=test' });
+    }
+    if (path === '/accounts/3/connect/status' && request.method() === 'GET') {
+      if (!accountConnectStarted) return fulfill(route, { state: 'idle' });
+      accountConnectPolls += 1;
+      if (accountConnectPolls === 1) {
+        return fulfill(route, { state: 'waiting_qr', qr_url: 'tg://login?token=test' });
+      }
+      const account = accounts.find((item) => item.id === 3)!;
+      account.status = 'active';
+      return fulfill(route, { state: 'active' });
+    }
+    const assignMatch = path.match(/^\/accounts\/(\d+)\/assign$/);
+    if (assignMatch && request.method() === 'POST') {
+      const account = accounts.find((item) => item.id === Number(assignMatch[1]))!;
+      const body = request.postDataJSON() as { employee_id: number };
+      account.employee_id = body.employee_id;
+      account.employee_name = employees.find((item) => item.id === body.employee_id)!.name;
+      return fulfill(route, { status: 'assigned' });
+    }
+    if (path === '/employees/1/deactivate' && request.method() === 'POST') {
+      employees[0].is_active = false;
+      return fulfill(route, { status: 'deactivated' });
+    }
+    if (path === '/employees') return fulfill(route, employees);
+    if (path === '/contacts') return fulfill(route, contacts);
+    if (path === '/companies/1') return fulfill(route, { id: 1, name: 'ООО «Север»', timezone: 'Europe/Moscow', no_reply_threshold: 7_200_000_000_000, created_at: '2026-09-01T00:00:00Z' });
+    if (path === '/analytics/dashboard') return fulfill(route, { messages_in: 1420, messages_out: 1180, active_chats: 85, new_contacts: 34, avg_response_time: 240_000_000_000, unanswered_chats: 1 });
+    if (path === '/analytics/accounts') return fulfill(route, [{ account_id: 1, username: '@sales_anna', employee_name: 'Анна Ковалёва', messages_in: 850, messages_out: 720, total_messages: 1570, active_chats: 52, new_contacts: 21, avg_response_time: 180_000_000_000 }]);
+    if (path === '/alerts') {
+      const alerts = [{ id: 1, company_id: 1, chat_id: 1, type: 'no_reply', created_at: '2026-11-25T14:10:00Z', resolved_at: alertResolvedAt }];
+      if (options.secondAlert) alerts.push({ id: 2, company_id: 1, chat_id: 2, type: 'complaint', created_at: '2026-11-25T14:12:00Z', resolved_at: null });
+      const resolved = url.searchParams.get('resolved') ?? 'false';
+      return fulfill(route, alerts.filter((alert) => resolved === 'all' || (resolved === 'true') === Boolean(alert.resolved_at)));
+    }
+    if (path === '/alerts/1/resolve' && request.method() === 'POST') {
+      alertResolvedAt = new Date().toISOString();
+      return fulfill(route, { status: 'resolved' });
+    }
+    if (path === '/chats/1/status' && request.method() === 'POST') {
+      const body = request.postDataJSON() as { status: string };
+      chats[0].status = body.status;
+      chats[0].status_source = 'manual';
+      return fulfill(route, { status: 'updated' });
+    }
+    if (path === '/chats/1/messages') {
+      const offset = Number(url.searchParams.get('offset') ?? 0);
+      const limit = Number(url.searchParams.get('limit') ?? 50);
+      requestedMessageOffsets.push(offset);
+      return fulfill(route, messages.slice(offset, offset + limit));
+    }
+    if (path === '/chats/1/analytics') return fulfill(route, { chat_id: 1, total_messages: 120, messages_in: 60, messages_out: 60, media_messages: 0, response_count: 60, avg_response_seconds: 185.5, max_response_seconds: 2280, unanswered_messages: 1, awaiting_reply_since: chats[0].awaiting_reply_since, first_message_at: messages[0].sent_at, last_message_at: messages[119].sent_at, daily_activity: [{ day: '2026-11-20', messages_in: 60, messages_out: 60 }] });
+    if (path === '/chats/2/analytics') return fulfill(route, { chat_id: 2, total_messages: 0, messages_in: 0, messages_out: 0, media_messages: 0, response_count: 0, avg_response_seconds: null, max_response_seconds: null, unanswered_messages: 0, awaiting_reply_since: null, first_message_at: null, last_message_at: null, daily_activity: [] });
+    if (path === '/chats/1') return fulfill(route, { ...chats[0], contact: contacts[0], summary });
+    if (path === '/chats/2') return fulfill(route, { ...chats[1], contact: contacts[1] });
+    if (path === '/chats') {
+      const status = url.searchParams.get('status');
+      const employeeId = Number(url.searchParams.get('employee_id') ?? 0);
+      const filtered = chats.filter((chat) => (!status || chat.status === status) && (!employeeId || accounts.find((account) => account.id === chat.account_id)?.employee_id === employeeId));
+      return fulfill(route, filtered);
+    }
+    return fulfill(route, { error: `Not mocked: ${request.method()} ${path}` }, 404);
+  });
+  return { requestedMessageOffsets, chats, accountRequests };
+}
+
+test('deep link loads latest history and persists manual status after reload', async ({ page }, testInfo) => {
+  const backend = await mockBackend(page);
+  await page.goto('/chats?view=split&status=action_required&chat_id=1');
+  await expect(page.getByRole('heading', { name: 'Алексей Смирнов', exact: true })).toBeVisible();
+  await expect(page.getByText('Когда пришлёте счёт с НДС?', { exact: true })).toBeVisible();
+  await expect(page.getByText('КП и счёт с НДС на 15 лицензий', { exact: true })).toBeVisible();
+  expect(backend.requestedMessageOffsets[0]).toBe(70);
+  await page.screenshot({ path: testInfo.outputPath('chats-desktop.png'), fullPage: true });
+  await page.getByLabel('Изменить статус чата').selectOption('interested');
+  await expect(page.getByText('Статус чата обновлён', { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel('Изменить статус чата')).toHaveValue('interested');
+  await expect(page.getByText('Вне фильтра', { exact: true })).toBeVisible();
+});
+
+test('older history decreases offset and keeps existing messages', async ({ page }) => {
+  const backend = await mockBackend(page);
+  await page.goto('/chats?view=split&chat_id=1');
+  await expect(page.getByText('Когда пришлёте счёт с НДС?', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Более ранние сообщения' }).click();
+  await expect(page.getByText('Сообщение 21', { exact: true })).toBeVisible();
+  await expect(page.getByText('Когда пришлёте счёт с НДС?', { exact: true })).toBeVisible();
+  expect(backend.requestedMessageOffsets.slice(0, 2)).toEqual([70, 20]);
+});
+
+test('alert resolution updates the active queue and persists in the server archive', async ({ page }) => {
+  await mockBackend(page);
+  await page.goto('/alerts');
+  await expect(page.getByRole('heading', { name: 'Алексей Смирнов', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Обработано' }).click();
+  await expect(page.getByRole('heading', { name: 'Активных алертов нет' })).toBeVisible();
+  await page.getByRole('button', { name: /Архив\s+1/ }).click();
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Алексей Смирнов', exact: true })).toBeVisible();
+  await expect(page.getByText('Обработан', { exact: true })).toBeVisible();
+});
+
+test('dashboard overdue KPI opens the matching chat filter', async ({ page }) => {
+  await mockBackend(page);
+  await page.goto('/dashboard?from=2026-11-01&to=2026-11-25');
+  await expect(page.getByRole('heading', { name: 'Состояние отдела', exact: true, level: 2 })).toBeVisible();
+  await page.getByRole('link', { name: /Чаты без ответа/ }).click();
+  await expect(page).toHaveURL(/\/chats\?unanswered=true/);
+  await expect(page.getByRole('heading', { name: 'Алексей Смирнов', exact: true })).toBeVisible();
+});
+
+test('mobile keeps list, message stream and details drawer usable', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockBackend(page);
+  await page.goto('/chats');
+  await expect(page.getByPlaceholder('Поиск по клиенту')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath('chats-mobile-list.png'), fullPage: true });
+  await page.getByRole('button', { name: /Алексей Смирнов/ }).first().click();
+  await expect(page.getByText('Когда пришлёте счёт с НДС?', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Открыть детали чата' }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await expect(page.getByRole('dialog').getByText('КП и счёт с НДС на 15 лицензий', { exact: true })).toBeVisible();
+});
+
+
+test('kanban fits desktop columns and scrolls within the board on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 1500, height: 900 });
+  await mockBackend(page);
+  await page.goto('/chats?view=kanban');
+  const board = page.getByRole('region', { name: 'Канбан чатов', exact: true });
+  const lastColumn = board.getByRole('region', { name: 'Потерян', exact: true });
+  await expect(lastColumn).toBeInViewport();
+  await expect.poll(() => board.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => board.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeGreaterThan(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await lastColumn.scrollIntoViewIfNeeded();
+  await expect(lastColumn).toBeInViewport();
+});
+
+test('dashboard date controls fit on mobile and retain the quick ranges', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockBackend(page);
+  await page.goto('/dashboard');
+  const period = page.getByRole('group', { name: 'Период дашборда' });
+  const preset = period.getByRole('button', { name: '7 дней', exact: true });
+  await preset.click();
+  const from = period.getByLabel('С', { exact: true });
+  const to = period.getByLabel('По', { exact: true });
+  const [presetBox, fromBox, toBox] = await Promise.all([preset.boundingBox(), from.boundingBox(), to.boundingBox()]);
+  expect(fromBox!.y).toBeGreaterThanOrEqual(presetBox!.y + presetBox!.height);
+  expect(fromBox!.y).toBe(toBox!.y);
+  expect(await period.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  const diff = Date.parse(await to.inputValue()) - Date.parse(await from.inputValue());
+  expect(diff).toBe(6 * 86_400_000);
+});
+
+test('chat list remains navigable on tablet and long summaries fit on desktop', async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 900 });
+  await mockBackend(page, { longSummary: true });
+  await page.goto('/chats');
+  const chat = page.getByRole('button', { name: /Алексей Смирнов/ }).first();
+  await expect(chat).toBeVisible();
+  await chat.click();
+  await expect(page.getByRole('region', { name: 'Переписка с Алексей Смирнов' })).toBeVisible();
+  await page.getByRole('button', { name: 'Вернуться к списку' }).click();
+  await expect(chat).toBeVisible();
+  await chat.click();
+
+  await page.setViewportSize({ width: 1500, height: 900 });
+  const details = page.getByRole('complementary', { name: 'Детали выбранного чата' });
+  const topic = details.getByText(/^ДлинныйИдентификатор/);
+  await expect(topic).toBeVisible();
+  expect(await topic.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test('kanban drag and drop moves a card to the exact target status', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  const backend = await mockBackend(page);
+  await page.goto('/chats?view=kanban');
+  const handle = page.getByRole('button', { name: 'Перетащить чат с Алексей Смирнов' });
+  const targetColumn = page.getByRole('region', { name: 'Ждём клиента', exact: true });
+  await expect(handle).toBeVisible();
+  const source = await handle.boundingBox();
+  const target = await targetColumn.getByText('Перетащите карточку сюда').boundingBox();
+  expect(source).not.toBeNull();
+  expect(target).not.toBeNull();
+  await page.mouse.move(source!.x + source!.width / 2, source!.y + source!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(target!.x + target!.width / 2, target!.y + target!.height / 2, { steps: 20 });
+  await page.mouse.up();
+  await expect(page.getByText('Статус чата обновлён', { exact: true })).toBeVisible();
+  expect(backend.chats[0].status).toBe('waiting_reply');
+  await expect(targetColumn.getByText('Алексей Смирнов', { exact: true })).toBeVisible();
+});
+
+test('account creation opens QR enrollment and polls until the server reports active', async ({ page }) => {
+  await mockBackend(page);
+  await page.goto('/accounts');
+  await page.getByRole('button', { name: 'Добавить аккаунт' }).click();
+  await page.getByLabel('Номер телефона').fill('+79990001122');
+  await page.getByLabel(/Username/).fill('@sales_new');
+  await page.getByLabel('Ответственный').selectOption('2');
+  await page.getByRole('button', { name: 'Создать и подключить' }).click();
+  const connect = page.getByRole('dialog', { name: 'Подключение Telegram-аккаунта' });
+  await connect.getByRole('button', { name: /QR/ }).click();
+  await expect(connect.getByText('Отсканируйте QR-код в Telegram', { exact: true })).toBeVisible();
+  await expect(connect.getByRole('heading', { name: 'Аккаунт успешно подключён' })).toBeVisible({ timeout: 10_000 });
+});
+
+test('QR expiry counts down every second between status polls', async ({ page }) => {
+  const now = new Date('2026-12-13T12:00:00Z');
+  await page.clock.install({ time: now });
+  await mockBackend(page, { connectingAccount: true });
+  await page.route('**/api/accounts/1/connect/status?*', (route) =>
+    fulfill(route, {
+      state: 'waiting_qr',
+      qr_url: 'tg://login?token=countdown-test',
+      expires_at: new Date(now.getTime() + 40_000).toISOString(),
+    }),
+  );
+  await page.goto('/accounts');
+  await page.getByRole('button', { name: 'Подключить', exact: true }).click();
+  const connect = page.getByRole('dialog', { name: 'Подключение Telegram-аккаунта' });
+  const countdown = connect.getByText(/^\d+ сек$/);
+  const seconds = async () => Number.parseInt(await countdown.innerText(), 10);
+  await expect(countdown).toBeVisible();
+  const initialSeconds = await seconds();
+  expect(initialSeconds).toBeGreaterThan(0);
+  await page.clock.runFor(1000);
+  await expect.poll(seconds).toBeLessThan(initialSeconds);
+  await page.clock.fastForward(40_000);
+  await expect(countdown).toHaveText('0 сек');
+});
+
+test('Telegram 2FA password can be shown and hidden without submitting', async ({ page }) => {
+  await mockBackend(page, { connectingAccount: true });
+  await page.route('**/api/accounts/1/connect/status?*', (route) =>
+    fulfill(route, { state: '2fa_required' }),
+  );
+  const submissions: unknown[] = [];
+  await page.route('**/api/accounts/1/confirm?*', (route) => {
+    submissions.push(route.request().postDataJSON());
+    return fulfill(route, { error: 'invalid password' }, 400);
+  });
+  await page.goto('/accounts');
+  await page.getByRole('button', { name: 'Подключить', exact: true }).click();
+  const connect = page.getByRole('dialog', { name: 'Подключение Telegram-аккаунта' });
+  const password = connect.getByLabel('Облачный пароль (2FA)');
+  await password.fill('dummy-2fa-password');
+  await expect(password).toHaveAttribute('type', 'password');
+  await connect.getByRole('button', { name: 'Показать пароль' }).click();
+  await expect(password).toHaveAttribute('type', 'text');
+  await connect.getByRole('button', { name: 'Скрыть пароль' }).click();
+  await expect(password).toHaveAttribute('type', 'password');
+  expect(submissions).toHaveLength(0);
+  await connect.getByRole('button', { name: 'Показать пароль' }).click();
+  await connect.getByRole('button', { name: 'Подтвердить 2FA' }).click();
+  await expect.poll(() => submissions).toEqual([{ password: 'dummy-2fa-password' }]);
+  await expect(password).toHaveAttribute('type', 'password');
+});
+
+test('employee deactivation reassigns linked accounts first', async ({ page }) => {
+  const backend = await mockBackend(page);
+  await page.goto('/employees');
+  const row = page.locator('li').filter({ hasText: 'Анна Ковалёва' });
+  const initialAccountRequests = backend.accountRequests.length;
+  await row.getByRole('button', { name: 'Деактивировать' }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  expect(backend.accountRequests.length).toBeGreaterThan(initialAccountRequests);
+  await expect(page.getByText('@sales_anna', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Передать и деактивировать' }).click();
+  await expect(page.getByText('Сотрудник деактивирован; история сохранена', { exact: true })).toBeVisible();
+  await expect(page.getByRole('dialog')).not.toBeVisible();
+  await expect(page.locator('li').filter({ hasText: 'Анна Ковалёва' })).toHaveCount(0);
+});
+
+test('manager deep link to dashboard returns to own chats', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('telecorp.auth-token.v1', 'manager-token'));
+  await mockBackend(page, { secondAlert: true });
+  await page.route('**/api/me', (route) =>
+    fulfill(route, {
+      user: { id: 2, company_id: 1, role: 'manager', employee_id: 2, email: 'manager@example.invalid' },
+      company: { id: 1, name: 'ООО «Север»', timezone: 'Europe/Moscow', no_reply_threshold: 7_200_000_000_000 },
+    }),
+  );
+  await page.goto('/dashboard');
+  await expect(page).toHaveURL(/\/chats$/);
+  await expect(page.getByRole('banner').getByText('Менеджер', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Дашборд' })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Марина Белова', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Алексей Смирнов/ })).toHaveCount(0);
+  await expect(page.getByLabel('Фильтр по аккаунту').locator('option')).toHaveText(['Все аккаунты', '@support_oleg']);
+  const alertNavigation = page.getByRole('link', { name: /Алерты/ });
+  await expect(alertNavigation).toContainText('1');
+  await alertNavigation.click();
+  await expect(page.getByRole('button', { name: /Активные\s+1/ })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Марина Белова', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Алексей Смирнов', exact: true })).toHaveCount(0);
+});
+
+test('session check preserves the token on 503 and network failure, then restores manager access', async ({ page }) => {
+  const tokenKey = 'telecorp.auth-token.v1';
+  await page.addInitScript(({ key }) => localStorage.setItem(key, 'manager-token'), { key: tokenKey });
+  const backend = await mockBackend(page);
+  let checks = 0;
+  await page.route('**/api/me', async (route) => {
+    checks += 1;
+    expect(route.request().headers().authorization).toBe('Bearer manager-token');
+    if (checks === 1) return fulfill(route, { error: 'Сервер временно недоступен' }, 503);
+    if (checks === 2) return route.abort('failed');
+    return fulfill(route, {
+      user: { id: 2, company_id: 1, role: 'manager', employee_id: 2, email: 'manager@example.invalid' },
+      company: { id: 1, name: 'ООО «Север»', timezone: 'Europe/Moscow', no_reply_threshold: 7_200_000_000_000 },
+    });
+  });
+
+  await page.goto('/dashboard');
+  await expect(page.getByRole('alert')).toContainText('Сервер временно недоступен');
+  expect(await page.evaluate((key) => localStorage.getItem(key), tokenKey)).toBe('manager-token');
+  expect(backend.accountRequests).toHaveLength(0);
+  await expect(page.getByRole('navigation')).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Повторить' }).click();
+  await expect(page.getByRole('alert')).toContainText('Не удалось связаться с сервером');
+  expect(await page.evaluate((key) => localStorage.getItem(key), tokenKey)).toBe('manager-token');
+  expect(backend.accountRequests).toHaveLength(0);
+
+  await page.getByRole('button', { name: 'Повторить' }).click();
+  await expect(page).toHaveURL(/\/chats$/);
+  await expect(page.getByText('manager@example.invalid', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Марина Белова', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Алексей Смирнов/ })).toHaveCount(0);
+});
+
+test('session check with 401 removes the token and requires sign-in', async ({ page }) => {
+  const tokenKey = 'telecorp.auth-token.v1';
+  await page.addInitScript(({ key }) => localStorage.setItem(key, 'expired-token'), { key: tokenKey });
+  const backend = await mockBackend(page);
+  await page.route('**/api/me', (route) => fulfill(route, { error: 'Требуется авторизация' }, 401));
+
+  await page.goto('/chats');
+  await expect(page.getByText('Сервер требует авторизацию по JWT')).toBeVisible();
+  await expect(page.getByText(/Dev Session/)).toHaveCount(0);
+  expect(await page.evaluate((key) => localStorage.getItem(key), tokenKey)).toBeNull();
+  expect(backend.accountRequests).toHaveLength(0);
+});
+
+test('registration uses the server threshold and shows no Dev Session controls', async ({ page }) => {
+  await mockBackend(page);
+  await page.route('**/api/auth/register', (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      company_name: 'Тестовая компания',
+      owner_name: 'Тестовый владелец',
+      email: 'owner@example.invalid',
+      password: 'registration-test-password',
+      timezone: 'Europe/Moscow',
+    });
+    return fulfill(route, {
+      token: 'owner-token',
+      user: { id: 1, company_id: 1, role: 'owner', employee_id: 1, email: 'owner@example.invalid' },
+      company: { id: 1, name: 'Тестовая компания', timezone: 'Europe/Moscow', no_reply_threshold: 7_200_000_000_000 },
+    }, 201);
+  });
+
+  await page.goto('/chats');
+  await expect(page.getByRole('banner').getByText('Dev Session', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Войти', exact: true }).click();
+  const auth = page.getByRole('dialog', { name: 'Авторизация' });
+  await auth.getByRole('tab', { name: 'Регистрация компании' }).click();
+  await expect(auth.getByLabel(/Порог/)).toHaveCount(0);
+  await auth.getByLabel('Название компании').fill('Тестовая компания');
+  await auth.getByLabel('Имя владельца').fill('Тестовый владелец');
+  await auth.getByLabel('Email владельца').fill('owner@example.invalid');
+  await auth.getByLabel(/Пароль/).fill('registration-test-password');
+  await auth.getByRole('button', { name: 'Создать компанию' }).click();
+  await expect(page.getByRole('banner').getByText('owner@example.invalid', { exact: true })).toBeVisible();
+});
+
+test('debounced search keeps keyboard focus and updates the URL', async ({ page }) => {
+  await mockBackend(page);
+  await page.goto('/chats');
+  const search = page.getByPlaceholder('Поиск по клиенту');
+  await search.focus();
+  await search.fill('ива');
+  await page.waitForTimeout(350);
+  await expect(search).toBeFocused();
+  await search.type('н');
+  await page.waitForTimeout(350);
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue('иван');
+  await expect(page).toHaveURL(/q=%D0%B8%D0%B2%D0%B0%D0%BD/);
+});
+
+test('unknown enum values render neutral labels without crashing the workspace', async ({ page }) => {
+  await mockBackend(page, { unknownChatStatus: true });
+  await page.goto('/chats');
+  await expect(page.getByText('Неизвестный статус', { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Алексей Смирнов', exact: true })).toBeVisible();
+  await expect(page.getByText('Когда пришлёте счёт с НДС?', { exact: true })).toBeVisible();
+});
