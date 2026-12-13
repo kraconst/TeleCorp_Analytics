@@ -12,6 +12,7 @@
 - [x] **Регрессионный прогон на `154ed57`.** Независимая проверка прошла на Go с `-race` и PostgreSQL 16 с нулём пропусков. Vitest — 47 из 47, Playwright — 13 из 13, линтер и сборки Go и фронтенда прошли. Playwright использовал имитатор API.
 - [x] **Конфигурация CI.** Добавлены PostgreSQL 16 и отдельная проверка фронтенда, включая ESLint, Vitest, сборку и Playwright. `actionlint` и ревью workflow прошли. Проверка результатов отклонила реальный вывод Go-тестов с пропусками при запуске без `TEST_POSTGRES_DSN`. [Workflow](../.github/workflows/ci.yml)
 - [x] **Проверочный GitHub Actions.** В ветке `ci/stabilization-verification` прошли задачи Go и фронтенда. [Прогон на `f877c85`](https://github.com/kraconst/TeleCorp_Analytics/actions/runs/49116365636)
+- [x] **CI с диагностикой Telegram.** Кандидат с `8b367ed` прошёл Go с PostgreSQL и проверки фронтенда в `ci/stabilization-telegram-verification`. Диагностика вошла в `stabilization`. [Прогон на `c78b67b`](https://github.com/kraconst/TeleCorp_Analytics/actions/runs/49154500402)
 
 ## Что осталось выполнить
 
