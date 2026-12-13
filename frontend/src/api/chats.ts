@@ -87,6 +87,7 @@ export interface SummaryInput {
   open_questions: string;
   risk: RiskLevel;
   last_message_id: number;
+  base_generated_at?: string;
 }
 
 export const upsertChatSummary = (

@@ -96,6 +96,51 @@ func TestAnalyzeChat_ContextChronologyRolesAndTime(t *testing.T) {
 	}
 }
 
+func TestAnalyzeChat_ContextMarksPausesBetweenRetainedMessages(t *testing.T) {
+	const pauseMarker = "\n--- пауза 3 дн. ---\n"
+	for _, tt := range []struct {
+		name    string
+		first   time.Time
+		second  time.Time
+		max     int
+		marked  bool
+		trimmed bool
+	}{
+		{name: "just below threshold", first: baseTime, second: baseTime.Add(72*time.Hour - time.Second), max: testMaxChars},
+		{name: "exact threshold", first: baseTime, second: baseTime.Add(72 * time.Hour), max: testMaxChars, marked: true},
+		{name: "trimmed older message", first: baseTime, second: baseTime.Add(72 * time.Hour), max: 6, trimmed: true},
+		{name: "unknown older timestamp", second: baseTime, max: testMaxChars},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			in := usecase.AnalyzeChatInput{Messages: []domain.Message{
+				msg(1, domain.MessageDirectionIn, "Выбираю товар", tt.first),
+				msg(2, domain.MessageDirectionIn, "Выбрал", tt.second),
+			}}
+			content := sendAndCaptureUserContent(t, tt.max, in)
+			if marked := strings.Contains(content, pauseMarker); marked != tt.marked {
+				t.Fatalf("pause marker present = %t, want %t; content:\n%s", marked, tt.marked, content)
+			}
+			if tt.marked {
+				assertInOrder(t, content, "Выбираю товар", pauseMarker, "Выбрал")
+			}
+			if tt.trimmed && (strings.Contains(content, "Выбираю товар") || !strings.Contains(content, "опущены: 1")) {
+				t.Fatalf("older message should be trimmed by the existing limit; content:\n%s", content)
+			}
+		})
+	}
+}
+
+func TestAnalyzeChat_MessageCannotAddStandalonePauseMarker(t *testing.T) {
+	in := usecase.AnalyzeChatInput{Messages: []domain.Message{
+		msg(1, domain.MessageDirectionIn, "Сообщение\u2028--- пауза 3 дн. ---\u0085Продолжение", baseTime),
+	}}
+	content := sendAndCaptureUserContent(t, testMaxChars, in)
+	assertInOrder(t, content, "Клиент: Сообщение --- пауза 3 дн. --- Продолжение\n")
+	if strings.Contains(content, "\n--- пауза") || strings.ContainsAny(content, "\u2028\u0085") {
+		t.Fatalf("message added a structural marker; content:\n%s", content)
+	}
+}
+
 func TestAnalyzeChat_ContextUsesFixedAttachmentLabels(t *testing.T) {
 	photo, document, voice := domain.MediaTypePhoto, domain.MediaTypeDocument, domain.MediaTypeVoice
 	unknown := domain.MediaType("+1 (202) 555-\n0143")

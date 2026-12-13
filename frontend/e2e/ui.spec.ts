@@ -132,7 +132,7 @@ async function mockBackend(page: Page, options: { secondAlert?: boolean; unknown
     }
     return fulfill(route, { error: `Not mocked: ${request.method()} ${path}` }, 404);
   });
-  return { requestedMessageOffsets, chats, accountRequests, employeeRequests, accounts, accountAssignments, deactivationRequests };
+  return { requestedMessageOffsets, chats, summary, accountRequests, employeeRequests, accounts, accountAssignments, deactivationRequests };
 }
 
 test('deep link loads latest history and persists manual status after reload', async ({ page }, testInfo) => {
@@ -167,6 +167,57 @@ test('manager waiting badge disappears from the chat list after a status change'
   await expect(chatRow.getByText('Переговоры', { exact: true })).toBeVisible();
   await expect(waitingBadge).toHaveCount(0);
   await expect(clientTimer).toBeVisible();
+});
+
+test('a stale summary edit keeps the draft and reloads the latest version', async ({ page }) => {
+  const backend = await mockBackend(page);
+  let chatFetchUnavailable = false;
+  await page.route(/\/api\/chats\/1(?:\?|$)/, (route) => chatFetchUnavailable
+    ? fulfill(route, { error: 'Временный сбой загрузки чата' }, 503)
+    : route.fallback());
+  const edits: { topic: string; base_generated_at: string }[] = [];
+  await page.route(/\/api\/chats\/1\/summary(?:\?|$)/, (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    const edit = route.request().postDataJSON() as (typeof edits)[number];
+    edits.push(edit);
+    if (edit.base_generated_at !== backend.summary.generated_at) {
+      return fulfill(route, { error: 'resource conflict' }, 409);
+    }
+    backend.summary.topic = edit.topic;
+    return fulfill(route, { status: 'saved' });
+  });
+
+  await page.goto('/chats?view=split&chat_id=1');
+  await page.getByRole('button', { name: 'Изменить', exact: true }).click();
+  const topic = page.getByRole('textbox', { name: 'Тема', exact: true });
+  await topic.fill('Ручная тема');
+  backend.summary.topic = 'Клиент выбрал товар';
+  backend.summary.generated_at = '2026-11-25T14:10:00Z';
+  chatFetchUnavailable = true;
+
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+  await expect(page.getByText(/Саммари уже обновилось/)).toBeVisible();
+  expect(edits).toEqual([expect.objectContaining({
+    topic: 'Ручная тема',
+    base_generated_at: '2026-11-25T14:05:00Z',
+  })]);
+  await expect(topic).toHaveValue('Ручная тема');
+  const refetchError = page.getByRole('alert').filter({ hasText: 'Не удалось обновить данные чата' });
+  await expect(refetchError).toBeVisible();
+  chatFetchUnavailable = false;
+  await refetchError.getByRole('button', { name: 'Повторить' }).click();
+  await expect(refetchError).not.toBeVisible();
+  await expect(topic).toHaveValue('Ручная тема');
+  await page.getByRole('button', { name: 'Отмена', exact: true }).click();
+  await page.getByRole('button', { name: 'Изменить', exact: true }).click();
+  await expect(topic).toHaveValue('Клиент выбрал товар');
+  await topic.fill('Ручная тема');
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+  await expect(page.getByText('Резюме сохранено', { exact: true })).toBeVisible();
+  expect(edits[1]).toMatchObject({
+    topic: 'Ручная тема',
+    base_generated_at: '2026-11-25T14:10:00Z',
+  });
 });
 
 test('older history decreases offset and keeps existing messages', async ({ page }) => {

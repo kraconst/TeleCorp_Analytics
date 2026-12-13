@@ -200,12 +200,13 @@ type createUserRequest struct {
 }
 
 type upsertChatSummaryRequest struct {
-	Topic         string           `json:"topic"`
-	Agreements    string           `json:"agreements"`
-	NextStep      string           `json:"next_step"`
-	OpenQuestions string           `json:"open_questions"`
-	Risk          domain.RiskLevel `json:"risk"`
-	LastMessageID int64            `json:"last_message_id"`
+	Topic           string           `json:"topic"`
+	Agreements      string           `json:"agreements"`
+	NextStep        string           `json:"next_step"`
+	OpenQuestions   string           `json:"open_questions"`
+	Risk            domain.RiskLevel `json:"risk"`
+	LastMessageID   int64            `json:"last_message_id"`
+	BaseGeneratedAt *time.Time       `json:"base_generated_at"`
 }
 
 type updateEmployeeRequest struct {
@@ -1620,14 +1621,15 @@ func (h *Handler) UpsertChatSummary(c *gin.Context) {
 	}
 
 	summary := domain.ChatSummary{
-		ChatID:        chatID,
-		Topic:         req.Topic,
-		Agreements:    req.Agreements,
-		NextStep:      req.NextStep,
-		OpenQuestions: req.OpenQuestions,
-		Risk:          req.Risk,
-		LastMessageID: req.LastMessageID,
-		GeneratedAt:   time.Now().UTC(),
+		ChatID:          chatID,
+		Topic:           req.Topic,
+		Agreements:      req.Agreements,
+		NextStep:        req.NextStep,
+		OpenQuestions:   req.OpenQuestions,
+		Risk:            req.Risk,
+		LastMessageID:   req.LastMessageID,
+		BaseGeneratedAt: req.BaseGeneratedAt,
+		GeneratedAt:     time.Now().UTC(),
 	}
 
 	if err := h.summaryUsecase.Upsert(c.Request.Context(), companyID, summary); err != nil {

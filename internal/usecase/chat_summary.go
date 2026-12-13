@@ -207,6 +207,7 @@ func (u *ChatSummaryUsecase) Upsert(ctx context.Context, companyID int64, summar
 		}
 	}
 	summary.GeneratedAt = time.Now().UTC()
+	summary.ManualEdit = true
 
 	if isNilDependency(u.summaries) {
 		return errors.New("chat summary repository is not configured")
@@ -345,11 +346,15 @@ func (u *ChatSummaryUsecase) Generate(ctx context.Context, companyID, chatID int
 		}
 	}
 
-	// 10. Сохранённое саммари.
-	if err := recheckManagerChatAccess(ctx, u.chats, u.accounts, companyID, chatID); err != nil {
-		return nil, err
+	// 10. БД сохраняет ручные поля даже при параллельном обновлении.
+	saved, err := u.getStoredSummary(ctx, companyID, chatID)
+	if accessErr := recheckManagerChatAccess(ctx, u.chats, u.accounts, companyID, chatID); accessErr != nil {
+		return nil, accessErr
 	}
-	return &summary, nil
+	if err != nil {
+		return nil, fmt.Errorf("read saved chat summary: %w", err)
+	}
+	return saved, nil
 }
 
 // Enqueue ставит фоновую генерацию саммари в очередь. Сигнатура совпадает с OnChatUpdated.

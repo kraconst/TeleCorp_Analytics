@@ -6,7 +6,7 @@ import { useForm } from 'react-hook-form';
 import { Link } from 'react-router-dom';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { z } from 'zod';
-import { generateChatSummary, upsertChatSummary } from '@/api/chats';
+import { generateChatSummary, upsertChatSummary, type SummaryInput } from '@/api/chats';
 import { ApiError } from '@/api/client';
 import { useChat, useChatAnalytics } from '@/api/hooks';
 import { queryKeys } from '@/api/queryKeys';
@@ -35,9 +35,10 @@ type SummaryFormValues = z.infer<typeof summarySchema>;
 function SummaryForm({ summary, onCancel, onSave, isPending }: {
   summary?: ChatSummary;
   onCancel: () => void;
-  onSave: (values: SummaryFormValues) => void;
+  onSave: (values: SummaryInput) => void;
   isPending: boolean;
 }) {
+  const [baseGeneratedAt] = useState(summary?.generated_at);
   const { register, handleSubmit } = useForm<SummaryFormValues>({
     resolver: zodResolver(summarySchema),
     defaultValues: {
@@ -56,7 +57,10 @@ function SummaryForm({ summary, onCancel, onSave, isPending }: {
     { name: 'open_questions', label: 'Открытые вопросы' },
   ] as const;
   return (
-    <form className="space-y-4" onSubmit={handleSubmit(onSave)}>
+    <form className="space-y-4" onSubmit={handleSubmit((values) => onSave({
+      ...values,
+      base_generated_at: baseGeneratedAt,
+    }))}>
       {fields.map((field) => (
         <label key={field.name} className="block text-xs font-medium text-stone-600">
           {field.label}
@@ -88,13 +92,20 @@ function SummaryTab({ companyId, chat }: { companyId: number; chat: ChatDetails 
     queryClient.invalidateQueries({ queryKey: queryKeys.summary(companyId, chat.id) }),
   ]);
   const saveMutation = useMutation({
-    mutationFn: (values: SummaryFormValues) => upsertChatSummary(companyId, chat.id, values),
+    mutationFn: (values: SummaryInput) => upsertChatSummary(companyId, chat.id, values),
     onSuccess: async () => {
       await invalidate();
       setEditing(false);
       showToast('Резюме сохранено');
     },
-    onError: (error) => showToast(error.message, 'error'),
+    onError: async (error) => {
+      if (error instanceof ApiError && error.status === 409) {
+        await invalidate();
+        showToast('Саммари уже обновилось. Скопируйте текст правки и откройте редактирование заново.', 'error');
+        return;
+      }
+      showToast(error.message, 'error');
+    },
   });
   const generateMutation = useMutation({
     mutationFn: () => generateChatSummary(companyId, chat.id),
@@ -123,7 +134,7 @@ function SummaryTab({ companyId, chat }: { companyId: number; chat: ChatDetails 
       {generationError && <ErrorState className="mb-4" title="Генерация не выполнена" description={generationError} onRetry={() => generateMutation.mutate()} />}
       {generateMutation.isPending && <LoadingState label="Сервер формирует саммари…" className="mb-4" />}
       {editing ? (
-        <SummaryForm key={`${chat.id}-${summary?.generated_at ?? 'new'}`} summary={summary} onCancel={() => setEditing(false)} onSave={(values) => saveMutation.mutate(values)} isPending={saveMutation.isPending} />
+        <SummaryForm key={chat.id} summary={summary} onCancel={() => setEditing(false)} onSave={(values) => saveMutation.mutate(values)} isPending={saveMutation.isPending} />
       ) : summary ? (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -223,7 +234,12 @@ export function ChatRightPanel({ companyId, chatId, allChats }: { companyId: num
   const chatQuery = useChat(companyId, chatId);
   if (!chatId) return <div className="p-5 text-sm text-stone-500">Выберите чат, чтобы увидеть детали</div>;
   if (chatQuery.isLoading) return <LoadingState className="h-full" />;
-  if (chatQuery.isError || !chatQuery.data) return <ErrorState className="m-4" description={chatQuery.error?.message ?? 'Чат не найден'} onRetry={() => void chatQuery.refetch()} />;
+  const error = chatQuery.error;
+  const temporaryError = error instanceof ApiError &&
+    (error.status === 0 || error.status === 408 || error.status === 429 || error.status >= 500);
+  if (!chatQuery.data || (chatQuery.isError && !temporaryError)) {
+    return <ErrorState className="m-4" description={error?.message ?? 'Чат не найден'} onRetry={() => void chatQuery.refetch()} />;
+  }
   const selectedName = chatQuery.data.contact?.name || allChats.find((item) => item.id === chatId)?.contact?.name || contactDisplayName({ contact: null, contact_id: chatQuery.data.contact_id });
   return (
     <Tabs defaultValue="summary" className="flex h-full min-h-0 min-w-0 flex-col">
@@ -235,6 +251,9 @@ export function ChatRightPanel({ companyId, chatId, allChats }: { companyId: num
       </div>
       <div className="sr-only" aria-live="polite">Детали чата: {selectedName}</div>
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-3 sm:p-4">
+        {temporaryError && (
+          <ErrorState className="mb-4" title="Не удалось обновить данные чата" description={error.message} onRetry={() => void chatQuery.refetch()} />
+        )}
         <TabsContent value="summary"><SummaryTab companyId={companyId} chat={chatQuery.data} /></TabsContent>
         <TabsContent value="analytics"><ContactAnalyticsTab companyId={companyId} chat={chatQuery.data} allChats={allChats} /></TabsContent>
       </div>

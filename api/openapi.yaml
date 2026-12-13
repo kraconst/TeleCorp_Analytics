@@ -1271,6 +1271,7 @@ paths:
     post:
       tags: [Chat Summaries]
       summary: Create or update chat summary manually
+      description: Later AI generation preserves manually changed fields, including fields cleared by the user.
       parameters:
         - $ref: '#/components/parameters/PathID'
         - $ref: '#/components/parameters/CompanyIDQuery'
@@ -1300,6 +1301,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          description: The summary changed after the version or last message specified in this edit
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '500':
@@ -1311,6 +1314,7 @@ paths:
       summary: Generate AI summary for a chat
       description: >-
         Triggers AI summarization for the chat. Request body is ignored.
+        The returned summary keeps manually changed fields.
         Returns `503` if AI summarization is not configured or unavailable,
         `502` if the upstream AI provider returns an invalid response.
       parameters:
@@ -2454,6 +2458,10 @@ components:
     UpsertChatSummaryRequest:
       type: object
       properties:
+        base_generated_at:
+          type: string
+          format: date-time
+          description: The generated_at value of the summary opened for editing
         topic:
           type: string
         agreements:

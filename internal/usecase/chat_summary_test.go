@@ -121,6 +121,7 @@ type genSummaryRepo struct {
 	upserts         []domain.ChatSummary
 	getCalls        int
 	storageLocation *time.Location
+	mergeSaved      func(domain.ChatSummary) domain.ChatSummary
 }
 
 func (r *genSummaryRepo) Upsert(_ context.Context, _ int64, s domain.ChatSummary) error {
@@ -134,6 +135,10 @@ func (r *genSummaryRepo) Upsert(_ context.Context, _ int64, s domain.ChatSummary
 		// Имитируем точность timestamptz и часовой пояс при чтении через pgx.
 		s.GeneratedAt = s.GeneratedAt.Truncate(time.Microsecond).In(r.storageLocation)
 	}
+	if r.mergeSaved != nil {
+		s = r.mergeSaved(s)
+	}
+	s.ManualEdit = false
 	r.stored[s.ChatID] = s
 	return nil
 }
@@ -575,8 +580,8 @@ func TestChatSummaryGenerate_GeneratedAtMatchesStorage(t *testing.T) {
 		}
 
 		upserts, reads := env.summaries.snapshot()
-		if len(upserts) != 1 || env.summarizer.calls() != 1 || reads != 3 {
-			t.Fatalf("writes=%d, summarizer calls=%d, reads=%d, want 1, 1, 3",
+		if len(upserts) != 1 || env.summarizer.calls() != 1 || reads != 4 {
+			t.Fatalf("writes=%d, summarizer calls=%d, reads=%d, want 1, 1, 4",
 				len(upserts), env.summarizer.calls(), reads)
 		}
 		if got := env.summaries.stored[genChatID].GeneratedAt; got != want.In(storageLocation) {
@@ -596,6 +601,26 @@ func TestChatSummaryGenerate_GeneratedAtMatchesStorage(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestChatSummaryGenerate_ReturnsMergedManualFields(t *testing.T) {
+	env := newGenEnv()
+	env.summaries.mergeSaved = func(summary domain.ChatSummary) domain.ChatSummary {
+		// Имитируем ручную правку, сохранённую в БД перед записью результата AI.
+		summary.NextStep = "Согласовать отгрузку с клиентом"
+		return summary
+	}
+	got, err := env.uc(0).Generate(context.Background(), genCompanyID, genChatID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.NextStep != "Согласовать отгрузку с клиентом" || got.Topic != genResult().Topic {
+		t.Fatalf("Generate must return the merged summary, got %+v", got)
+	}
+	upserts, _ := env.summaries.snapshot()
+	if len(upserts) != 1 || upserts[0].ManualEdit || upserts[0].NextStep != genResult().NextStep {
+		t.Fatalf("generated write must preserve provenance and delegate merge to repository, got %+v", upserts)
+	}
 }
 
 func TestChatSummaryGenerate_NoPreviousSummary(t *testing.T) {
@@ -897,8 +922,8 @@ func TestChatSummaryUpsert_LegacyBehaviourUnchanged(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	upserts, _ := env.summaries.snapshot()
-	if len(upserts) != 1 || upserts[0].Risk != domain.RiskLow || upserts[0].Topic != "t" {
-		t.Fatalf("legacy Upsert must default risk to low and trim, got %+v", upserts)
+	if len(upserts) != 1 || !upserts[0].ManualEdit || upserts[0].Risk != domain.RiskLow || upserts[0].Topic != "t" {
+		t.Fatalf("Upsert must mark manual writes, default risk to low and trim, got %+v", upserts)
 	}
 	got, err := uc.GetByChatID(context.Background(), genCompanyID, genChatID)
 	if err != nil || got.Topic != "t" {

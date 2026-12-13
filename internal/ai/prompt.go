@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -15,6 +16,7 @@ const (
 	phoneMask         = "[телефон]"
 	minPhoneDigits    = 10
 	contextTimeLayout = "2006-01-02 15:04"
+	episodePause      = 72 * time.Hour
 )
 
 var (
@@ -239,6 +241,8 @@ func buildSystemPrompt() string {
 
 Правила:
 - topic — тема диалога; agreements — достигнутые договорённости; next_step — следующий шаг менеджера; open_questions — нерешённые вопросы. Пиши кратко, на русском. Если сведений нет, используй пустую строку "".
+- В полях topic, agreements, next_step и open_questions опиши текущее состояние диалога. Для каждого факта укажи только самое свежее состояние, подтверждённое перепиской: если клиент сначала выбирал товар, а потом выбрал его, оставь только результат выбора. Удаляй устаревшие формулировки и уже закрытые вопросы, не повторяй один факт соседними предложениями или в нескольких полях.
+- Отметка «пауза» отделяет эпизоды переписки. При составлении этих четырёх полей опирайся прежде всего на последний эпизод. Из более ранних эпизодов переноси только обязательства, которые по переписке всё ещё открыты. Предыдущая выжимка — вспомогательный контекст. Если сведения расходятся, доверяй более свежим сообщениям. Не придумывай факты и обязательства.
 - risk — риск потери клиента, строго одно из значений: %s.
 - suggested_status — рекомендуемый статус чата, строго одно из значений: %s; либо null, если уверенной рекомендации нет:
   • new_lead — первичное обращение клиента;
@@ -330,7 +334,7 @@ func roleLabel(d domain.MessageDirection) string {
 }
 
 // flattenLines убирает переводы строк, чтобы текст сообщения не мог имитировать новую строку контекста.
-var flattenLines = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ")
+var flattenLines = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ", "\v", " ", "\f", " ", "\u0085", " ", "\u2028", " ", "\u2029", " ")
 
 // buildUserContent формирует user-сообщение: предыдущая выжимка (если есть) и переписка
 // по одной строке на сообщение: "[время UTC] Роль: текст".
@@ -338,7 +342,7 @@ func buildUserContent(in usecase.AnalyzeChatInput, maxChars int) string {
 	var b strings.Builder
 
 	if p := in.Previous; p != nil {
-		b.WriteString("Предыдущая выжимка (контекст; обнови её с учётом переписки):\n")
+		b.WriteString("Предыдущая выжимка (вспомогательный контекст):\n")
 		writeField(&b, "topic", p.Topic)
 		writeField(&b, "agreements", p.Agreements)
 		writeField(&b, "next_step", p.NextStep)
@@ -355,7 +359,13 @@ func buildUserContent(in usecase.AnalyzeChatInput, maxChars int) string {
 	if truncated {
 		b.WriteString("(текст сообщения обрезан по лимиту длины)\n")
 	}
-	for _, cm := range kept {
+	for i, cm := range kept {
+		if i > 0 {
+			previous := kept[i-1].msg.SentAt
+			if gap := cm.msg.SentAt.Sub(previous); !previous.IsZero() && !cm.msg.SentAt.IsZero() && gap >= episodePause {
+				fmt.Fprintf(&b, "--- пауза %d дн. ---\n", gap/(24*time.Hour))
+			}
+		}
 		fmt.Fprintf(&b, "[%s] %s: %s", cm.msg.SentAt.UTC().Format(contextTimeLayout), roleLabel(cm.msg.Direction), cm.text)
 		if mediaType := cm.msg.MediaType; mediaType != nil {
 			switch *mediaType {
