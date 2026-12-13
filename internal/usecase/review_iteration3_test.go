@@ -82,7 +82,8 @@ func (m *mockSummaryRepoStub) GetByChatID(ctx context.Context, companyID, chatID
 }
 
 type mockEmployeeRepoStub struct {
-	getByID func(ctx context.Context, id int64) (*domain.Employee, error)
+	getByID    func(ctx context.Context, id int64) (*domain.Employee, error)
+	deactivate func(ctx context.Context, companyID, id int64, transfers []domain.AccountTransfer) error
 }
 
 func (m *mockEmployeeRepoStub) Create(ctx context.Context, emp domain.Employee) (int64, error) {
@@ -100,7 +101,10 @@ func (m *mockEmployeeRepoStub) ListByCompany(ctx context.Context, companyID int6
 func (m *mockEmployeeRepoStub) Update(ctx context.Context, emp domain.Employee) error {
 	return nil
 }
-func (m *mockEmployeeRepoStub) Deactivate(ctx context.Context, companyID, id int64) error {
+func (m *mockEmployeeRepoStub) Deactivate(ctx context.Context, companyID, id int64, transfers []domain.AccountTransfer) error {
+	if m.deactivate != nil {
+		return m.deactivate(ctx, companyID, id, transfers)
+	}
 	return nil
 }
 

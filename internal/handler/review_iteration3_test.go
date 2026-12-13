@@ -189,7 +189,7 @@ func TestDeactivateEmployee_MockNotFound(t *testing.T) {
 	r := h.InitRoutes()
 
 	// Non-existent employee in mock mode must return 404
-	req, _ := http.NewRequest(http.MethodDelete, "/employees/99999?company_id=1", nil)
+	req, _ := http.NewRequest(http.MethodPost, "/employees/99999/deactivate?company_id=1", nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 

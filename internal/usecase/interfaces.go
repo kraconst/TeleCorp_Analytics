@@ -132,7 +132,7 @@ type EmployeeRepository interface {
 	GetByID(ctx context.Context, id int64) (*domain.Employee, error)
 	ListByCompany(ctx context.Context, companyID int64) ([]domain.Employee, error)
 	Update(ctx context.Context, emp domain.Employee) error
-	Deactivate(ctx context.Context, companyID, id int64) error
+	Deactivate(ctx context.Context, companyID, id int64, transfers []domain.AccountTransfer) error
 }
 
 // CompanyRepository определяет контракт доступа к данным компании.

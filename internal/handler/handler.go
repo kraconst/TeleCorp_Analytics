@@ -748,6 +748,13 @@ func (h *Handler) UpdateEmployee(c *gin.Context) {
 	c.JSON(200, gin.H{"status": "updated"})
 }
 
+type deactivateEmployeeRequest struct {
+	Transfers []struct {
+		AccountID  int64 `json:"account_id"`
+		EmployeeID int64 `json:"employee_id"`
+	} `json:"transfers"`
+}
+
 func (h *Handler) DeactivateEmployee(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || id <= 0 {
@@ -760,34 +767,54 @@ func (h *Handler) DeactivateEmployee(c *gin.Context) {
 		return
 	}
 
+	req := &deactivateEmployeeRequest{}
+	if !decodeOptionalJSON(c, &req) {
+		return
+	}
+	if req == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+	transfers := make([]domain.AccountTransfer, len(req.Transfers))
+	for i, transfer := range req.Transfers {
+		transfers[i] = domain.AccountTransfer{AccountID: transfer.AccountID, EmployeeID: transfer.EmployeeID}
+	}
+
 	if h.employeeUsecase == nil {
 		if !h.allowDemo(c) {
 			return
 		}
-		mockMu.Lock()
-		found := false
-		for i := range mockEmployees {
-			if mockEmployees[i].ID == id {
-				mockEmployees[i].IsActive = false
-				found = true
-				break
-			}
-		}
-		mockMu.Unlock()
-		if !found {
-			c.JSON(404, gin.H{"error": "employee not found"})
-			return
-		}
-		c.JSON(200, gin.H{"status": "deactivated"})
-		return
+		err = deactivateDemoEmployee(companyID, id, len(transfers) > 0)
+	} else {
+		err = h.employeeUsecase.Deactivate(c.Request.Context(), companyID, id, transfers)
 	}
-
-	err = h.employeeUsecase.Deactivate(c.Request.Context(), companyID, id)
 	if err != nil {
 		handleUsecaseError(c, err, "employee not found")
 		return
 	}
 	c.JSON(200, gin.H{"status": "deactivated"})
+}
+
+func deactivateDemoEmployee(companyID, id int64, hasTransfers bool) error {
+	mockMu.Lock()
+	defer mockMu.Unlock()
+	for i := range mockEmployees {
+		employee := &mockEmployees[i]
+		if employee.CompanyID != companyID || employee.ID != id {
+			continue
+		}
+		if hasTransfers {
+			return domain.ErrUnavailable
+		}
+		for _, account := range mockAccounts {
+			if account.CompanyID == companyID && account.EmployeeID == id {
+				return domain.ErrUnavailable
+			}
+		}
+		employee.IsActive = false
+		return nil
+	}
+	return domain.ErrNotFound
 }
 
 // --- Chats ---

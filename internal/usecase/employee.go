@@ -105,17 +105,30 @@ func (u *EmployeeUsecase) Update(ctx context.Context, emp domain.Employee) error
 	return u.employees.Update(ctx, emp)
 }
 
-func (u *EmployeeUsecase) Deactivate(ctx context.Context, companyID, id int64) error {
+func (u *EmployeeUsecase) Deactivate(ctx context.Context, companyID, id int64, transfers []domain.AccountTransfer) error {
 	if companyID <= 0 {
 		return fmt.Errorf("%w: invalid company_id", domain.ErrValidation)
 	}
 	if id <= 0 {
 		return fmt.Errorf("%w: invalid id", domain.ErrValidation)
 	}
-	if _, err := u.GetByID(ctx, companyID, id); err != nil {
+	accounts := make(map[int64]struct{}, len(transfers))
+	for _, transfer := range transfers {
+		if transfer.AccountID <= 0 || transfer.EmployeeID <= 0 {
+			return fmt.Errorf("%w: transfer requires positive account_id and employee_id", domain.ErrValidation)
+		}
+		if transfer.EmployeeID == id {
+			return fmt.Errorf("%w: choose a different employee for account %d", domain.ErrValidation, transfer.AccountID)
+		}
+		if _, exists := accounts[transfer.AccountID]; exists {
+			return fmt.Errorf("%w: duplicate account_id %d in transfers", domain.ErrValidation, transfer.AccountID)
+		}
+		accounts[transfer.AccountID] = struct{}{}
+	}
+	if err := u.requireCompanyOwner(ctx, companyID); err != nil {
 		return err
 	}
-	return u.employees.Deactivate(ctx, companyID, id)
+	return u.employees.Deactivate(ctx, companyID, id, transfers)
 }
 
 func (u *EmployeeUsecase) requireCompanyOwner(ctx context.Context, companyID int64) error {

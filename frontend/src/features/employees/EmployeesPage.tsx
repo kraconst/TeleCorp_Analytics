@@ -1,11 +1,11 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Check, KeyRound, Pencil, Plus, UserRoundX, UsersRound } from 'lucide-react';
+import { KeyRound, Pencil, Plus, UserRoundX, UsersRound } from 'lucide-react';
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
-import { assignAccount } from '@/api/accounts';
 import { inviteManager } from '@/api/auth';
+import { ApiError } from '@/api/client';
 import { useAccounts, useEmployees } from '@/api/hooks';
 import { createEmployee, deactivateEmployee, updateEmployee } from '@/api/employees';
 import { queryKeys } from '@/api/queryKeys';
@@ -53,7 +53,6 @@ function InviteManagerDialog({
       onClose();
     },
   });
-
   return (
     <Dialog
       open
@@ -130,59 +129,97 @@ function EmployeeFormDialog({ companyId, employee, employees, open, onOpenChange
   );
 }
 
-function DeactivateDialog({ companyId, employee, accounts, employees, onClose }: { companyId: number; employee: Employee; accounts: Account[]; employees: Employee[]; onClose: () => void }) {
+function DeactivateDialog({ companyId, employee, accounts, employees, ownerEmployeeId, onClose }: {
+  companyId: number;
+  employee: Employee;
+  accounts: Account[];
+  employees: Employee[];
+  ownerEmployeeId: number | null;
+  onClose: () => void;
+}) {
   const queryClient = useQueryClient();
   const { showToast } = useToast();
   const linked = accounts.filter((account) => account.employee_id === employee.id);
   const candidates = employees.filter((item) => item.is_active && item.id !== employee.id);
-  const [selections, setSelections] = useState<Record<number, string>>(() => Object.fromEntries(linked.map((account) => [account.id, candidates[0] ? String(candidates[0].id) : ''])));
-  const [results, setResults] = useState<Record<number, 'success' | 'error'>>({});
-  const [currentAccount, setCurrentAccount] = useState<number | undefined>();
+  const [selections, setSelections] = useState<Record<number, string>>({});
+  const canSubmit = linked.every((account) =>
+    candidates.some((candidate) => String(candidate.id) === selections[account.id]),
+  );
   const mutation = useMutation({
-    mutationFn: async () => {
-      setResults({});
-      for (const account of linked) {
-        const target = Number(selections[account.id]);
-        if (!target) throw new Error(`Выберите нового ответственного для ${displayUsername(account.username)}`);
-        setCurrentAccount(account.id);
-        try {
-          await assignAccount(companyId, account.id, target);
-          setResults((current) => ({ ...current, [account.id]: 'success' }));
-        } catch (error) {
-          setResults((current) => ({ ...current, [account.id]: 'error' }));
-          throw new Error(`${displayUsername(account.username)} не передан: ${error instanceof Error ? error.message : 'ошибка сервера'}. Сотрудник не деактивирован.`);
-        }
-      }
-      setCurrentAccount(undefined);
-      await deactivateEmployee(companyId, employee.id);
-    },
+    mutationFn: () => deactivateEmployee(companyId, employee.id, linked.map((account) => ({
+      account_id: account.id,
+      employee_id: Number(selections[account.id]),
+    }))),
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.employees(companyId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.accounts(companyId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.chatLists(companyId) }),
       ]);
-      showToast('Сотрудник деактивирован; история сохранена');
+      showToast('Сотрудник деактивирован. История сохранена');
       onClose();
     },
   });
+  const hasConflict = mutation.error instanceof ApiError && mutation.error.status === 409;
+
   return (
-    <Dialog open onOpenChange={(open) => { if (!open && !mutation.isPending) onClose(); }} title={`Деактивировать: ${employee.name}`} description="История переписок и аналитика сохранится">
+    <Dialog
+      open
+      onOpenChange={(open) => { if (!open && !mutation.isPending) onClose(); }}
+      title={`Деактивировать: ${employee.name}`}
+      description="Подключение Telegram, история переписок и метрики сохранятся"
+    >
       <div className="space-y-4 p-5">
-        {linked.length > 0 ? <>
-          <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900">Сначала передайте все аккаунты активным сотрудникам. Если одна из операций не выполнится, деактивация не будет вызвана.</p>
-          <div className="space-y-3">{linked.map((account) => <div key={account.id} className="rounded-lg border border-stone-200 p-3"><div className="flex items-center justify-between gap-2"><p className="text-sm font-medium text-stone-800">{displayUsername(account.username)}</p>{results[account.id] === 'success' && <Badge className="border-emerald-200 bg-emerald-50 text-emerald-700"><Check className="size-4" /> Передан</Badge>}</div><Select className="mt-2 w-full" value={selections[account.id] ?? ''} disabled={mutation.isPending || results[account.id] === 'success'} onChange={(event) => setSelections((current) => ({ ...current, [account.id]: event.target.value }))}><option value="">Выберите сотрудника</option>{candidates.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}</Select>{currentAccount === account.id && mutation.isPending && <p className="mt-2 text-xs text-blue-600">Передаём аккаунт…</p>}{results[account.id] === 'error' && <p className="mt-2 text-xs text-red-600">Операция не выполнена. Проверьте данные и повторите.</p>}</div>)}</div>
-        </> : <p className="text-sm leading-6 text-stone-600">За сотрудником не закреплены аккаунты. Деактивацию можно выполнить сразу.</p>}
-        {mutation.isError && <ErrorState title="Операция остановлена" description={mutation.error.message} />}
-        {Object.values(results).includes('success') && mutation.isError && <p className="text-xs leading-5 text-amber-700">Некоторые аккаунты уже переданы. После повторного открытия список обновится; уже успешные операции не нужно откатывать.</p>}
-        <div className="flex justify-end gap-2 border-t border-stone-200 pt-4"><Button variant="ghost" onClick={onClose} disabled={mutation.isPending}>Отмена</Button><Button variant="danger" disabled={mutation.isPending || (linked.length > 0 && candidates.length === 0)} onClick={() => mutation.mutate()}><UserRoundX className="size-4" /> {mutation.isPending ? 'Выполняем…' : linked.length ? 'Передать и деактивировать' : 'Деактивировать'}</Button></div>
+        {linked.length > 0 ? (
+          <div className="space-y-3">
+            <p className="text-sm text-stone-600">Выберите ответственного за каждый аккаунт. Передача и деактивация выполняются вместе.</p>
+            {candidates.length === 0 && <p className="text-sm text-amber-800">Сначала добавьте активного сотрудника.</p>}
+            {linked.map((account) => (
+              <div key={account.id} className="rounded-lg border border-stone-200 p-3">
+                <label htmlFor={`handover-employee-${account.id}`} className="text-sm font-medium text-stone-800">
+                  Ответственный за {account.username ? displayUsername(account.username) : account.phone}
+                </label>
+                <Select
+                  id={`handover-employee-${account.id}`}
+                  className="mt-2 w-full"
+                  value={selections[account.id] ?? ''}
+                  disabled={mutation.isPending || candidates.length === 0}
+                  onChange={(event) => setSelections((current) => ({ ...current, [account.id]: event.target.value }))}
+                >
+                  <option value="">Выберите сотрудника</option>
+                  {candidates.map((candidate) => (
+                    <option key={candidate.id} value={candidate.id}>
+                      {candidate.id === ownerEmployeeId ? `Временно на себя — ${candidate.name}` : candidate.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            ))}
+          </div>
+        ) : <p className="text-sm leading-6 text-stone-600">За сотрудником не закреплены аккаунты. Деактивацию можно выполнить сразу.</p>}
+        {mutation.error && (
+          <ErrorState
+            title="Не удалось завершить операцию"
+            description={hasConflict
+              ? 'Откройте форму заново, чтобы обновить список аккаунтов и ответственных.'
+              : mutation.error.message}
+          />
+        )}
+        <div className="flex justify-end gap-2 border-t border-stone-200 pt-4">
+          <Button variant="ghost" onClick={onClose} disabled={mutation.isPending}>Отмена</Button>
+          <Button variant="danger" disabled={mutation.isPending || !canSubmit} onClick={() => mutation.mutate()}>
+            <UserRoundX className="size-4" />
+            {mutation.isPending ? 'Выполняем…' : linked.length ? 'Передать и деактивировать' : 'Деактивировать'}
+          </Button>
+        </div>
       </div>
     </Dialog>
   );
 }
 
 export function EmployeesPage() {
-  const { session, isAuthenticated, setAuthDialogOpen } = useDevSession();
+  const { session, authUser, isAuthenticated, setAuthDialogOpen } = useDevSession();
+  const ownerEmployeeId = authUser?.role === 'owner' ? authUser.employee_id : null;
   const { showToast } = useToast();
   const employeesQuery = useEmployees(session.companyId);
   const accountsQuery = useAccounts(session.companyId);
@@ -197,12 +234,13 @@ export function EmployeesPage() {
   const prepareDeactivation = async (employee: Employee) => {
     setDeactivationBusyId(employee.id);
     try {
-      const freshAccounts = await accountsQuery.refetch();
+      const [freshAccounts, freshEmployees] = await Promise.all([accountsQuery.refetch(), employeesQuery.refetch()]);
       if (freshAccounts.error) throw freshAccounts.error;
+      if (freshEmployees.error) throw freshEmployees.error;
       setDeactivationAccounts(freshAccounts.data ?? []);
       setDeactivating(employee);
     } catch (error) {
-      showToast(`Не удалось проверить актуальные аккаунты: ${error instanceof Error ? error.message : 'ошибка сервера'}`, 'error');
+      showToast(`Не удалось обновить аккаунты и сотрудников: ${error instanceof Error ? error.message : 'ошибка сервера'}`, 'error');
     } finally {
       setDeactivationBusyId(undefined);
     }
@@ -214,7 +252,8 @@ export function EmployeesPage() {
       {employeesQuery.isError ? <ErrorState description={employeesQuery.error.message} onRetry={() => void employeesQuery.refetch()} /> : employeesQuery.isLoading ? <Skeleton className="h-64" /> : employees.length === 0 ? <EmptyState icon={UsersRound} title="Сотрудники не найдены" description={showArchived ? 'Добавьте первого сотрудника' : 'Активных сотрудников нет. Включите отображение архива или добавьте нового.'} /> : (
         <div className="overflow-hidden rounded-xl border border-stone-200 bg-white"><ul className="divide-y divide-stone-100">{employees.map((employee) => {
           const linked = (accountsQuery.data ?? []).filter((account) => account.employee_id === employee.id);
-          return <li key={employee.id} className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:px-5"><div className="flex min-w-0 flex-1 items-center gap-3"><span className="grid size-10 shrink-0 place-items-center rounded-lg bg-stone-100 font-display text-sm font-medium text-stone-600">{employee.name.slice(0, 1).toUpperCase()}</span><div className="min-w-0"><p className="truncate text-sm font-medium text-stone-900">{employee.name}</p><p className="mt-0.5 truncate text-xs text-stone-500">{employee.position || 'Должность не указана'}</p></div></div><div className="flex items-center gap-2"><Badge className={employee.is_active ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-stone-200 bg-stone-100 text-stone-500'}>{employee.is_active ? 'Активен' : 'Деактивирован'}</Badge><span className="text-xs tabular-nums text-stone-500">{linked.length} аккаунтов</span></div><div className="flex flex-wrap gap-2">{employee.is_active && <Button variant="secondary" size="sm" onClick={() => setInviting(employee)}><KeyRound className="size-4" /> Выдать доступ</Button>}<Button variant="ghost" size="sm" onClick={() => { setEditing(employee); setFormOpen(true); }}><Pencil className="size-4" /> Изменить</Button>{employee.is_active && <Button variant="ghost" size="sm" className="text-red-600 hover:bg-red-50 hover:text-red-700" onClick={() => void prepareDeactivation(employee)} disabled={deactivationBusyId === employee.id}><UserRoundX className="size-4" /> Деактивировать</Button>}</div></li>;
+          const canDeactivate = employee.is_active && employee.id !== ownerEmployeeId;
+          return <li key={employee.id} className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:px-5"><div className="flex min-w-0 flex-1 items-center gap-3"><span className="grid size-10 shrink-0 place-items-center rounded-lg bg-stone-100 font-display text-sm font-medium text-stone-600">{employee.name.slice(0, 1).toUpperCase()}</span><div className="min-w-0"><p className="truncate text-sm font-medium text-stone-900">{employee.name}</p><p className="mt-0.5 truncate text-xs text-stone-500">{employee.position || 'Должность не указана'}</p></div></div><div className="flex items-center gap-2"><Badge className={employee.is_active ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-stone-200 bg-stone-100 text-stone-500'}>{employee.is_active ? 'Активен' : 'Деактивирован'}</Badge><span className="text-xs tabular-nums text-stone-500">{linked.length} аккаунтов</span></div><div className="flex flex-wrap gap-2">{employee.is_active && <Button variant="secondary" size="sm" onClick={() => setInviting(employee)}><KeyRound className="size-4" /> Выдать доступ</Button>}<Button variant="ghost" size="sm" onClick={() => { setEditing(employee); setFormOpen(true); }}><Pencil className="size-4" /> Изменить</Button>{canDeactivate && <Button variant="ghost" size="sm" className="text-red-600 hover:bg-red-50 hover:text-red-700" onClick={() => void prepareDeactivation(employee)} disabled={deactivationBusyId === employee.id}><UserRoundX className="size-4" /> Деактивировать</Button>}</div></li>;
         })}</ul></div>
       )}
       <p className="text-xs text-stone-500">Переписки и аналитика остаются в истории после деактивации</p>
@@ -228,7 +267,17 @@ export function EmployeesPage() {
           onClose={() => setInviting(undefined)}
         />
       )}
-      {deactivating && <DeactivateDialog key={deactivating.id} companyId={session.companyId} employee={deactivating} accounts={deactivationAccounts} employees={employeesQuery.data ?? []} onClose={() => { setDeactivating(undefined); setDeactivationAccounts([]); void accountsQuery.refetch(); }} />}
+      {deactivating && (
+        <DeactivateDialog
+          key={deactivating.id}
+          companyId={session.companyId}
+          employee={deactivating}
+          accounts={deactivationAccounts}
+          employees={employeesQuery.data ?? []}
+          ownerEmployeeId={ownerEmployeeId}
+          onClose={() => { setDeactivating(undefined); setDeactivationAccounts([]); void accountsQuery.refetch(); }}
+        />
+      )}
     </div>
   );
 }

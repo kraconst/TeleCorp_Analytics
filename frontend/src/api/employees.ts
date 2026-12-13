@@ -28,8 +28,14 @@ export const updateEmployee = (
     signal,
   });
 
-export const deactivateEmployee = (companyId: number, employeeId: number, signal?: AbortSignal) =>
+export interface AccountTransfer {
+  account_id: number;
+  employee_id: number;
+}
+
+export const deactivateEmployee = (companyId: number, employeeId: number, transfers: AccountTransfer[], signal?: AbortSignal) =>
   apiRequest<{ status: string }>(withCompany(`/employees/${employeeId}/deactivate`, companyId), {
     method: 'POST',
+    body: { transfers },
     signal,
   });

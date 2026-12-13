@@ -85,8 +85,12 @@ func TestAuthStorageRegistrationAndInvitationPostgres(t *testing.T) {
 	if _, err := repo.InviteManager(ctx, manager); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("cross-company invitation: %v", err)
 	}
-	manager.EmployeeID = registeredOwner.EmployeeID
-	if err := employees.Deactivate(ctx, registeredCompany.ID, *manager.EmployeeID); err != nil {
+	inactiveEmployeeID, err := employees.Create(ctx, domain.Employee{CompanyID: registeredCompany.ID, Name: "Inactive employee", IsActive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.EmployeeID = &inactiveEmployeeID
+	if err := employees.Deactivate(ctx, registeredCompany.ID, inactiveEmployeeID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repo.InviteManager(ctx, manager); !errors.Is(err, domain.ErrValidation) {
@@ -111,7 +115,7 @@ func TestAuthStorageRegistrationAndInvitationPostgres(t *testing.T) {
 	if active, err := repo.HasActiveManager(ctx, registeredCompany.ID, invited.ID, *otherOwner.EmployeeID); err != nil || active {
 		t.Fatalf("wrong employee manager lookup: %v, %v", active, err)
 	}
-	if err := employees.Deactivate(ctx, registeredCompany.ID, managerEmployeeID); err != nil {
+	if err := employees.Deactivate(ctx, registeredCompany.ID, managerEmployeeID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if active, err := repo.HasActiveManager(ctx, registeredCompany.ID, invited.ID, managerEmployeeID); err != nil || active {

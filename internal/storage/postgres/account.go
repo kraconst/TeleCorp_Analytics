@@ -266,16 +266,25 @@ func (s *AccountStorage) AssignEmployee(ctx context.Context, companyID, accountI
 	}
 	defer tx.Rollback()
 
-	// Проверяем существование аккаунта и блокируем его для предотвращения параллельных назначений
+	// Employee locks precede account locks in every assignment transaction.
+	if err := lockActiveAccountEmployee(ctx, tx, companyID, employeeID); err != nil {
+		return err
+	}
 	var accID int64
 	if err := tx.GetContext(ctx, &accID, `SELECT id FROM accounts WHERE id = $1 AND company_id = $2 FOR UPDATE`, accountID, companyID); err != nil {
 		return mapPgError(fmt.Errorf("lock account for update: %w", err))
 	}
-	if err := lockActiveAccountEmployee(ctx, tx, companyID, employeeID); err != nil {
+	if err := writeAccountAssignment(ctx, tx, companyID, accountID, employeeID, time.Now().UTC()); err != nil {
 		return err
 	}
-	now := time.Now().UTC()
+	if err := tx.Commit(); err != nil {
+		return mapPgError(fmt.Errorf("commit tx: %w", err))
+	}
+	return nil
+}
 
+// writeAccountAssignment requires a locked account and a locked active destination.
+func writeAccountAssignment(ctx context.Context, tx *sqlx.Tx, companyID, accountID, employeeID int64, now time.Time) error {
 	// Закрываем предыдущее активное назначение
 	closeQuery := `
 		UPDATE account_assignments
@@ -301,9 +310,6 @@ func (s *AccountStorage) AssignEmployee(ctx context.Context, companyID, accountI
 		return mapPgError(fmt.Errorf("update account employee_id: %w", err))
 	}
 
-	if err := tx.Commit(); err != nil {
-		return mapPgError(fmt.Errorf("commit tx: %w", err))
-	}
 	return nil
 }
 

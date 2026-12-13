@@ -782,11 +782,44 @@ paths:
   /employees/{id}/deactivate:
     post:
       tags: [Employees]
-      summary: Deactivate an employee preserving history (owner only)
-      description: Deactivation preserves assignments and history. Subsequent login and authenticated requests by a linked manager return 401.
+      summary: Transfer Telegram accounts and deactivate an employee (owner only)
+      description: >-
+        Transfers and deactivation are committed together. Provide one destination for every
+        account currently assigned to the employee. The destination must be a different active
+        employee of the same company and can be the owner's employee record. Omit the body when
+        there are no accounts to transfer. An empty request still succeeds if the employee is
+        already inactive and has no linked accounts. A transfer plan for an already inactive
+        employee with no linked accounts returns 409. Account sessions, chat history, metrics
+        and previous assignment history are preserved. Subsequent login and authenticated
+        requests by a linked manager return 401.
       parameters:
         - $ref: '#/components/parameters/PathID'
         - $ref: '#/components/parameters/CompanyIDQuery'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                transfers:
+                  type: array
+                  items:
+                    type: object
+                    required: [account_id, employee_id]
+                    properties:
+                      account_id:
+                        type: integer
+                        format: int64
+                        minimum: 1
+                      employee_id:
+                        type: integer
+                        format: int64
+                        minimum: 1
+            example:
+              transfers:
+                - account_id: 12
+                  employee_id: 4
       responses:
         '200':
           description: Employee deactivated
@@ -807,8 +840,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /companies:
     post:

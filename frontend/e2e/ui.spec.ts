@@ -4,9 +4,12 @@ function fulfill(route: Route, data: unknown, status = 200) {
   return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) });
 }
 
-async function mockBackend(page: Page, options: { secondAlert?: boolean; unknownChatStatus?: boolean; connectingAccount?: boolean; longSummary?: boolean } = {}) {
+async function mockBackend(page: Page, options: { secondAlert?: boolean; unknownChatStatus?: boolean; connectingAccount?: boolean; longSummary?: boolean; handoverConflict?: boolean } = {}) {
   const requestedMessageOffsets: number[] = [];
   const accountRequests: number[] = [];
+  const employeeRequests: number[] = [];
+  const accountAssignments: number[] = [];
+  const deactivationRequests: { transfers: { account_id: number; employee_id: number }[] }[] = [];
   const accounts = [
     { id: 1, company_id: 1, employee_id: 1, phone: '+79991112233', username: '@sales_anna', employee_name: 'Анна Ковалёва', telegram_user_id: 11, status: 'active', last_activity_at: '2026-11-25T10:00:00Z', created_at: '2026-09-01T10:00:00Z' },
     { id: 2, company_id: 1, employee_id: 2, phone: '+79994445566', username: '@support_oleg', employee_name: 'Олег Соколов', telegram_user_id: 12, status: 'active', last_activity_at: null, created_at: '2026-09-02T10:00:00Z' },
@@ -15,6 +18,7 @@ async function mockBackend(page: Page, options: { secondAlert?: boolean; unknown
   const employees = [
     { id: 1, company_id: 1, name: 'Анна Ковалёва', position: 'Старший менеджер', is_active: true },
     { id: 2, company_id: 1, name: 'Олег Соколов', position: 'Менеджер поддержки', is_active: true },
+    { id: 3, company_id: 1, name: 'Наталья Волкова', position: 'Владелец', is_active: true },
   ];
   const contacts = [
     { id: 1, company_id: 1, telegram_user_id: 101, name: 'Алексей Смирнов', username: 'asmirnov' },
@@ -68,16 +72,28 @@ async function mockBackend(page: Page, options: { secondAlert?: boolean; unknown
     const assignMatch = path.match(/^\/accounts\/(\d+)\/assign$/);
     if (assignMatch && request.method() === 'POST') {
       const account = accounts.find((item) => item.id === Number(assignMatch[1]))!;
+      accountAssignments.push(account.id);
       const body = request.postDataJSON() as { employee_id: number };
       account.employee_id = body.employee_id;
       account.employee_name = employees.find((item) => item.id === body.employee_id)!.name;
       return fulfill(route, { status: 'assigned' });
     }
     if (path === '/employees/1/deactivate' && request.method() === 'POST') {
+      const body = request.postDataJSON() as (typeof deactivationRequests)[number];
+      deactivationRequests.push(body);
+      if (options.handoverConflict) return fulfill(route, { error: 'Список аккаунтов изменился' }, 409);
+      for (const transfer of body.transfers) {
+        const account = accounts.find((item) => item.id === transfer.account_id)!;
+        account.employee_id = transfer.employee_id;
+        account.employee_name = employees.find((item) => item.id === transfer.employee_id)!.name;
+      }
       employees[0].is_active = false;
       return fulfill(route, { status: 'deactivated' });
     }
-    if (path === '/employees') return fulfill(route, employees);
+    if (path === '/employees') {
+      employeeRequests.push(Date.now());
+      return fulfill(route, employees);
+    }
     if (path === '/contacts') return fulfill(route, contacts);
     if (path === '/companies/1') return fulfill(route, { id: 1, name: 'ООО «Север»', timezone: 'Europe/Moscow', no_reply_threshold: 7_200_000_000_000, created_at: '2026-09-01T00:00:00Z' });
     if (path === '/analytics/dashboard') return fulfill(route, { messages_in: 1420, messages_out: 1180, active_chats: 85, new_contacts: 34, avg_response_time: 240_000_000_000, unanswered_chats: 1 });
@@ -116,7 +132,7 @@ async function mockBackend(page: Page, options: { secondAlert?: boolean; unknown
     }
     return fulfill(route, { error: `Not mocked: ${request.method()} ${path}` }, 404);
   });
-  return { requestedMessageOffsets, chats, accountRequests };
+  return { requestedMessageOffsets, chats, accountRequests, employeeRequests, accounts, accountAssignments, deactivationRequests };
 }
 
 test('deep link loads latest history and persists manual status after reload', async ({ page }, testInfo) => {
@@ -338,19 +354,51 @@ test('Telegram 2FA password can be shown and hidden without submitting', async (
   await expect(password).toHaveAttribute('type', 'password');
 });
 
-test('employee deactivation reassigns linked accounts first', async ({ page }) => {
+test('employee deactivation transfers linked accounts in one request', async ({ page }) => {
   const backend = await mockBackend(page);
   await page.goto('/employees');
   const row = page.locator('li').filter({ hasText: 'Анна Ковалёва' });
+  await expect(row).toBeVisible();
   const initialAccountRequests = backend.accountRequests.length;
+  const initialEmployeeRequests = backend.employeeRequests.length;
   await row.getByRole('button', { name: 'Деактивировать' }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
   expect(backend.accountRequests.length).toBeGreaterThan(initialAccountRequests);
-  await expect(page.getByText('@sales_anna', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Передать и деактивировать' }).click();
-  await expect(page.getByText('Сотрудник деактивирован; история сохранена', { exact: true })).toBeVisible();
+  expect(backend.employeeRequests.length).toBeGreaterThan(initialEmployeeRequests);
+  const submit = page.getByRole('button', { name: 'Передать и деактивировать' });
+  await expect(submit).toBeDisabled();
+  await page.getByLabel('Ответственный за @sales_anna', { exact: true }).selectOption('2');
+  await submit.click();
+  await expect(page.getByText('Сотрудник деактивирован. История сохранена', { exact: true })).toBeVisible();
   await expect(page.getByRole('dialog')).not.toBeVisible();
   await expect(page.locator('li').filter({ hasText: 'Анна Ковалёва' })).toHaveCount(0);
+  expect(backend.deactivationRequests).toEqual([{ transfers: [{ account_id: 1, employee_id: 2 }] }]);
+  expect(backend.accountAssignments).toEqual([]);
+  expect(backend.accounts[0]).toMatchObject({ employee_id: 2, status: 'active' });
+});
+
+test('owner can choose temporary assignment and a conflict leaves the dialog open', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('telecorp.auth-token.v1', 'owner-token'));
+  const backend = await mockBackend(page, { handoverConflict: true });
+  await page.route('**/api/me', (route) => fulfill(route, {
+    user: { id: 3, company_id: 1, role: 'owner', employee_id: 3, email: 'owner@example.invalid' },
+    company: { id: 1, name: 'ООО «Север»', timezone: 'Europe/Moscow', no_reply_threshold: 7_200_000_000_000 },
+  }));
+  await page.goto('/employees');
+  const row = page.locator('li').filter({ hasText: 'Анна Ковалёва' });
+  const ownerRow = page.locator('li').filter({ hasText: 'Наталья Волкова' });
+  await expect(ownerRow).toBeVisible();
+  await expect(ownerRow.getByRole('button', { name: 'Деактивировать' })).toHaveCount(0);
+  await row.getByRole('button', { name: 'Деактивировать' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Ответственный за @sales_anna', { exact: true })
+    .selectOption({ label: 'Временно на себя — Наталья Волкова' });
+  await dialog.getByRole('button', { name: 'Передать и деактивировать' }).click();
+  await expect(dialog.getByText('Откройте форму заново, чтобы обновить список аккаунтов и ответственных.', { exact: true })).toBeVisible();
+  await expect(row.getByText('Активен', { exact: true })).toBeVisible();
+  expect(backend.deactivationRequests).toEqual([{ transfers: [{ account_id: 1, employee_id: 3 }] }]);
+  expect(backend.accountAssignments).toEqual([]);
+  expect(backend.accounts[0]).toMatchObject({ employee_id: 1, status: 'active' });
 });
 
 test('manager deep link to dashboard returns to own chats', async ({ page }) => {
