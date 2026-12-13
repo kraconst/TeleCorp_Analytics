@@ -12,8 +12,10 @@ import (
 
 type alertRepoStub struct {
 	create        func(context.Context, domain.Alert) (int64, error)
+	createExpired func(context.Context, int64, int64, time.Time) (int64, error)
 	existsActive  func(context.Context, int64, int64, domain.AlertType) (bool, error)
 	findExpired   func(context.Context) ([]domain.NoReplyChat, error)
+	closeWait     func(context.Context, int64, int64, int64) error
 	list          func(context.Context, int64) ([]domain.Alert, error)
 	listByCompany func(context.Context, int64, domain.AlertFilter) ([]domain.Alert, error)
 	resolve       func(context.Context, int64, int64) error
@@ -21,6 +23,14 @@ type alertRepoStub struct {
 
 func (s alertRepoStub) Create(ctx context.Context, a domain.Alert) (int64, error) {
 	return s.create(ctx, a)
+}
+
+func (s alertRepoStub) CreateExpiredNoReply(ctx context.Context, companyID, chatID int64, createdAt time.Time) (int64, error) {
+	return s.createExpired(ctx, companyID, chatID, createdAt)
+}
+
+func (s alertRepoStub) CloseClientReplyWait(ctx context.Context, companyID, chatID, analyzedMessageID int64) error {
+	return s.closeWait(ctx, companyID, chatID, analyzedMessageID)
 }
 
 func (s alertRepoStub) ExistsActive(ctx context.Context, companyID, chatID int64, alertType domain.AlertType) (bool, error) {
@@ -175,6 +185,14 @@ func (r *inMemoryAlertRepo) Create(_ context.Context, a domain.Alert) (int64, er
 	a.ID = r.nextID
 	r.alerts = append(r.alerts, a)
 	return a.ID, nil
+}
+
+func (r *inMemoryAlertRepo) CreateExpiredNoReply(ctx context.Context, companyID, chatID int64, createdAt time.Time) (int64, error) {
+	return r.Create(ctx, domain.Alert{CompanyID: companyID, ChatID: chatID, Type: domain.AlertTypeNoReply, CreatedAt: createdAt})
+}
+
+func (r *inMemoryAlertRepo) CloseClientReplyWait(context.Context, int64, int64, int64) error {
+	return errors.New("unexpected reply wait update in this fixture")
 }
 
 func (r *inMemoryAlertRepo) ExistsActive(_ context.Context, companyID, chatID int64, alertType domain.AlertType) (bool, error) {
@@ -454,6 +472,48 @@ func testAlertChats() *mockChatRepo {
 	}
 }
 
+func TestAlertApplyAIAnalysis_ClosesOnlyConfirmedWaitWithMessage(t *testing.T) {
+	const companyID, chatID, messageID = 7, 11, 15
+	accountRepo := &mockAccountRepoStub{
+		getByID: func(_ context.Context, id int64) (*domain.Account, error) {
+			return &domain.Account{ID: id, CompanyID: companyID}, nil
+		},
+	}
+	for _, tc := range []struct {
+		name      string
+		state     usecase.ClientReplyState
+		messageID int64
+		wantClose bool
+	}{
+		{"confirmed closed", usecase.ClientReplyClosed, messageID, true},
+		{"open obligation", usecase.ClientReplyNeeded, messageID, false},
+		{"uncertain", usecase.ClientReplyUncertain, messageID, false},
+		{"legacy result", "", messageID, false},
+		{"unrecognized state", "unknown", messageID, false},
+		{"missing snapshot", usecase.ClientReplyClosed, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			closed := false
+			repo := alertRepoStub{
+				closeWait: func(_ context.Context, gotCompany, gotChat, gotMessage int64) error {
+					closed = true
+					if gotCompany != companyID || gotChat != chatID || gotMessage != messageID {
+						t.Fatalf("close wrong wait: company=%d chat=%d message=%d", gotCompany, gotChat, gotMessage)
+					}
+					return nil
+				},
+			}
+			u := usecase.NewAlertUsecase(repo, testAlertChats(), accountRepo)
+			err := u.ApplyAIAnalysis(context.Background(), companyID, chatID, &usecase.AIAnalysisResult{
+				ClientReplyState: tc.state, AnalyzedMessageID: tc.messageID,
+			})
+			if err != nil || closed != tc.wantClose {
+				t.Fatalf("closed=%v err=%v, want closed=%v", closed, err, tc.wantClose)
+			}
+		})
+	}
+}
+
 func TestAlertCheckNoReplyAlerts(t *testing.T) {
 	ctx := context.Background()
 
@@ -515,8 +575,11 @@ func TestAlertCheckNoReplyAlerts(t *testing.T) {
 			findExpired: func(context.Context) ([]domain.NoReplyChat, error) {
 				return []domain.NoReplyChat{{CompanyID: 1, ChatID: 1}, {CompanyID: 1, ChatID: 2}}, nil
 			},
-			create: func(_ context.Context, a domain.Alert) (int64, error) {
-				if a.ChatID == 2 {
+			createExpired: func(_ context.Context, companyID, chatID int64, createdAt time.Time) (int64, error) {
+				if companyID != 1 || createdAt.IsZero() {
+					t.Fatalf("wrong worker scope or timestamp: company=%d at=%v", companyID, createdAt)
+				}
+				if chatID == 2 {
 					return 0, partialErr
 				}
 				return 10, nil

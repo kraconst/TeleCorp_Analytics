@@ -69,6 +69,33 @@ func assertInOrder(t *testing.T, content string, parts ...string) {
 	}
 }
 
+func TestAnalyzeChat_PromptSeparatesClientWaitFromManagerWait(t *testing.T) {
+	s := newStubServer(t, respondWith(http.StatusOK, envelope(t, analysisJSON(t, nil)), nil))
+	c := newTestClient(t, s.srv.URL, testTimeout, testMaxChars)
+	in := usecase.AnalyzeChatInput{Messages: []domain.Message{
+		msg(1, domain.MessageDirectionOut, "После подтверждения пришлю договор", baseTime),
+		msg(2, domain.MessageDirectionIn, "Согласен", baseTime.Add(time.Minute)),
+	}}
+	if _, err := c.AnalyzeChat(context.Background(), in); err != nil {
+		t.Fatalf("AnalyzeChat: %v", err)
+	}
+	request := decodeSentRequest(t, s.lastRequest(t))
+	if len(request.Messages) != 2 || request.Messages[0].Role != "system" || request.Messages[1].Role != "user" {
+		t.Fatalf("unexpected request messages: %+v", request.Messages)
+	}
+	assertInOrder(t, request.Messages[0].Content,
+		`"client_reply_state": string`,
+		"последней серии сообщений вместе с предшествующим контекстом",
+		"Ожидание ответа от клиента самим менеджером",
+		"обещанный следующий шаг остаётся открытым до выполнения",
+		"Если сомневаешься, выбирай uncertain",
+	)
+	assertInOrder(t, request.Messages[1].Content,
+		"Менеджер: После подтверждения пришлю договор",
+		"Клиент: Согласен",
+	)
+}
+
 // 2A-10: хронологический порядок, роли «Клиент»/«Менеджер», время в UTC.
 func TestAnalyzeChat_ContextChronologyRolesAndTime(t *testing.T) {
 	msk := time.FixedZone("MSK", 3*60*60)

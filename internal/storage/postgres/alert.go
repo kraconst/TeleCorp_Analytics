@@ -94,6 +94,89 @@ func (s *AlertStorage) FindExpiredNoReplyChats(ctx context.Context) ([]domain.No
 	return chats, nil
 }
 
+// CreateExpiredNoReply rechecks candidates while serializing with imports and AI closure.
+func (s *AlertStorage) CreateExpiredNoReply(ctx context.Context, companyID, chatID int64, createdAt time.Time) (int64, error) {
+	if createdAt.IsZero() {
+		createdAt = time.Now().UTC()
+	}
+	var id int64
+	err := withChatAccess(ctx, s.db, companyID, chatID, func(tx *sqlx.Tx) error {
+		if err := lockReplyWaitChat(ctx, tx, chatID); err != nil {
+			return err
+		}
+		const query = `
+			INSERT INTO alerts (company_id, chat_id, type, created_at)
+			SELECT a.company_id, c.id, $3, $4
+			FROM chats c
+			JOIN accounts a ON a.id = c.account_id
+			JOIN companies comp ON comp.id = a.company_id
+			WHERE a.company_id = $1 AND c.id = $2
+			  AND c.awaiting_reply_since IS NOT NULL
+			  AND comp.no_reply_threshold >= 0
+			  AND statement_timestamp() - c.awaiting_reply_since > (comp.no_reply_threshold / 1000000000.0) * INTERVAL '1 second'
+			ON CONFLICT (chat_id, type) WHERE resolved_at IS NULL DO NOTHING
+			RETURNING id
+		`
+		err := tx.GetContext(ctx, &id, query, companyID, chatID, domain.AlertTypeNoReply, createdAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return mapPgError(fmt.Errorf("create expired reply alert: %w", err))
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+// CloseClientReplyWait only applies a decision for the newest message visible
+// after acquiring the chat lock shared with imports and no_reply creation.
+func (s *AlertStorage) CloseClientReplyWait(ctx context.Context, companyID, chatID, analyzedMessageID int64) error {
+	return withChatAccess(ctx, s.db, companyID, chatID, func(tx *sqlx.Tx) error {
+		if err := lockReplyWaitChat(ctx, tx, chatID); err != nil {
+			return err
+		}
+		const query = `
+			WITH newest AS (
+				SELECT m.id, m.telegram_message_id
+				FROM messages m
+				WHERE m.chat_id = $2
+				ORDER BY m.sent_at DESC, m.telegram_message_id DESC
+				LIMIT 1
+			), closed AS (
+				UPDATE chats c
+				SET awaiting_reply_since = NULL,
+				    reply_wait_closed_through_telegram_id = newest.telegram_message_id
+				FROM accounts a, newest
+				WHERE c.id = $2 AND c.account_id = a.id AND a.company_id = $1 AND newest.id = $3
+				RETURNING c.id
+			)
+			UPDATE alerts al
+			SET resolved_at = statement_timestamp()
+			FROM closed
+			WHERE al.company_id = $1 AND al.chat_id = closed.id
+			  AND al.type = $4 AND al.resolved_at IS NULL
+		`
+		if _, err := tx.ExecContext(ctx, query, companyID, chatID, analyzedMessageID, domain.AlertTypeNoReply); err != nil {
+			return mapPgError(fmt.Errorf("close client reply wait: %w", err))
+		}
+		return nil
+	})
+}
+
+// Run dependent reads in a separate statement so that a lock wait cannot leave
+// them using a READ COMMITTED snapshot from before the concurrent import.
+func lockReplyWaitChat(ctx context.Context, tx *sqlx.Tx, chatID int64) error {
+	var lockedID int64
+	if err := tx.GetContext(ctx, &lockedID, `SELECT id FROM chats WHERE id = $1 FOR UPDATE`, chatID); err != nil {
+		return mapPgError(fmt.Errorf("lock client reply wait: %w", err))
+	}
+	return nil
+}
+
 func (s *AlertStorage) ListActiveByCompany(ctx context.Context, companyID int64) ([]domain.Alert, error) {
 	managerID, err := domain.ManagerEmployee(ctx, companyID)
 	if err != nil {

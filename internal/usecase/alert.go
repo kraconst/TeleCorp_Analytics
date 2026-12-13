@@ -98,8 +98,8 @@ func (u *AlertUsecase) createAlert(ctx context.Context, alert domain.Alert, veri
 	return id, nil
 }
 
-// ApplyAIAnalysis обновляет автостатус диалога (если он не задан вручную) и
-// создаёт алерты по флагам AI без дублирования уже активных сигналов.
+// ApplyAIAnalysis updates automatic status, creates deduplicated alerts,
+// and closes an obsolete client wait only for a verified message snapshot.
 func (u *AlertUsecase) ApplyAIAnalysis(ctx context.Context, companyID, chatID int64, result *AIAnalysisResult) error {
 	if companyID <= 0 {
 		return fmt.Errorf("%w: invalid company_id", domain.ErrValidation)
@@ -121,11 +121,17 @@ func (u *AlertUsecase) ApplyAIAnalysis(ctx context.Context, companyID, chatID in
 	if _, err := chatForCompany(ctx, u.chats, u.accounts, companyID, chatID); err != nil {
 		return err
 	}
-	if len(result.AlertTypes) > 0 && isNilDependency(u.alerts) {
+	closeReplyWait := result.ClientReplyState == ClientReplyClosed && result.AnalyzedMessageID > 0
+	if (len(result.AlertTypes) > 0 || closeReplyWait) && isNilDependency(u.alerts) {
 		return errors.New("alert repository is not configured")
 	}
 
 	var errs []error
+	if closeReplyWait {
+		if err := u.alerts.CloseClientReplyWait(ctx, companyID, chatID, result.AnalyzedMessageID); err != nil {
+			errs = append(errs, fmt.Errorf("usecase close client reply wait: %w", err))
+		}
+	}
 	if result.SuggestedStatus != nil {
 		if err := u.chats.UpdateAutoStatus(ctx, companyID, chatID, *result.SuggestedStatus); err != nil {
 			errs = append(errs, fmt.Errorf("usecase apply auto status: %w", err))
@@ -179,12 +185,14 @@ func (u *AlertUsecase) CheckNoReplyAlerts(ctx context.Context) (int, error) {
 		if err := ctx.Err(); err != nil {
 			return created, err
 		}
-		id, err := u.createAlert(ctx, domain.Alert{
-			CompanyID: c.CompanyID,
-			ChatID:    c.ChatID,
-			Type:      domain.AlertTypeNoReply,
-			CreatedAt: now,
-		}, false)
+		if c.CompanyID <= 0 || c.ChatID <= 0 {
+			errs = append(errs, fmt.Errorf("chat %d (company %d): %w: invalid no_reply candidate", c.ChatID, c.CompanyID, domain.ErrValidation))
+			continue
+		}
+		id, err := u.alerts.CreateExpiredNoReply(ctx, c.CompanyID, c.ChatID, now)
+		if errors.Is(err, domain.ErrConflict) {
+			continue
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("chat %d (company %d): %w", c.ChatID, c.CompanyID, err))
 			continue

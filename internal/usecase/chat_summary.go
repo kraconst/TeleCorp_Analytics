@@ -1,11 +1,13 @@
 package usecase
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -305,7 +307,17 @@ func (u *ChatSummaryUsecase) Generate(ctx context.Context, companyID, chatID int
 	}
 
 	// 6. AI-анализ. Ошибка возвращается без сохранения.
-	res, err := u.summarizer.AnalyzeChat(ctx, AnalyzeChatInput{Messages: msgs, Previous: previous})
+	// Keep the summary watermark in storage order. Telegram order breaks time
+	// ties for the analysis so a backfilled message cannot look like the newest.
+	aiMessages := slices.Clone(msgs)
+	slices.SortStableFunc(aiMessages, func(a, b domain.Message) int {
+		if order := a.SentAt.Compare(b.SentAt); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.TelegramMessageID, b.TelegramMessageID)
+	})
+	analyzedMessageID := aiMessages[len(aiMessages)-1].ID
+	res, err := u.summarizer.AnalyzeChat(ctx, AnalyzeChatInput{Messages: aiMessages, Previous: previous})
 	if accessErr := recheckManagerChatAccess(ctx, u.chats, u.accounts, companyID, chatID); accessErr != nil {
 		return nil, accessErr
 	}
@@ -341,7 +353,9 @@ func (u *ChatSummaryUsecase) Generate(ctx context.Context, companyID, chatID int
 
 	// 9. Применение анализа: частичный успех маркируется только в логе (Q11).
 	if handler := u.getAnalysisHandler(); handler != nil {
-		if err := handler.HandleAnalysis(ctx, companyID, chatID, *res); err != nil {
+		analysis := *res
+		analysis.AnalyzedMessageID = analyzedMessageID
+		if err := handler.HandleAnalysis(ctx, companyID, chatID, analysis); err != nil {
 			log.Printf("chat summary: analysis handler failed (summary saved): company_id=%d chat_id=%d err=%v", companyID, chatID, err)
 		}
 	}

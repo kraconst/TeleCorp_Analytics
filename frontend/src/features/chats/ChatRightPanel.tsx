@@ -110,9 +110,15 @@ function SummaryTab({ companyId, chat }: { companyId: number; chat: ChatDetails 
   const generateMutation = useMutation({
     mutationFn: () => generateChatSummary(companyId, chat.id),
     onMutate: () => setGenerationError(null),
-    onSuccess: (generated) => {
+    onSuccess: async (generated) => {
       queryClient.setQueryData<ChatDetails>(queryKeys.chat(companyId, chat.id), (old) => old ? { ...old, summary: generated } : old);
       queryClient.setQueryData(queryKeys.summary(companyId, chat.id), generated);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.chat(companyId, chat.id) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.chatLists(companyId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.alertsAll(companyId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.dashboardRanges(companyId) }),
+      ]);
       showToast('Саммари обновлено');
     },
     onError: (error) => {

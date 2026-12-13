@@ -4,7 +4,14 @@ function fulfill(route: Route, data: unknown, status = 200) {
   return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) });
 }
 
-async function mockBackend(page: Page, options: { secondAlert?: boolean; unknownChatStatus?: boolean; connectingAccount?: boolean; longSummary?: boolean; handoverConflict?: boolean } = {}) {
+async function mockBackend(page: Page, options: {
+  secondAlert?: boolean;
+  unknownChatStatus?: boolean;
+  connectingAccount?: boolean;
+  longSummary?: boolean;
+  handoverConflict?: boolean;
+  closeReplyWaitOnGenerate?: boolean;
+} = {}) {
   const requestedMessageOffsets: number[] = [];
   const accountRequests: number[] = [];
   const employeeRequests: number[] = [];
@@ -96,7 +103,11 @@ async function mockBackend(page: Page, options: { secondAlert?: boolean; unknown
     }
     if (path === '/contacts') return fulfill(route, contacts);
     if (path === '/companies/1') return fulfill(route, { id: 1, name: 'ООО «Север»', timezone: 'Europe/Moscow', no_reply_threshold: 7_200_000_000_000, created_at: '2026-09-01T00:00:00Z' });
-    if (path === '/analytics/dashboard') return fulfill(route, { messages_in: 1420, messages_out: 1180, active_chats: 85, new_contacts: 34, avg_response_time: 240_000_000_000, unanswered_chats: 1 });
+    if (path === '/analytics/dashboard') return fulfill(route, {
+      messages_in: 1420, messages_out: 1180, active_chats: 85, new_contacts: 34,
+      avg_response_time: 240_000_000_000,
+      unanswered_chats: chats.filter((chat) => chat.awaiting_reply_since !== null).length,
+    });
     if (path === '/analytics/accounts') return fulfill(route, [{ account_id: 1, username: '@sales_anna', employee_name: 'Анна Ковалёва', messages_in: 850, messages_out: 720, total_messages: 1570, active_chats: 52, new_contacts: 21, avg_response_time: 180_000_000_000 }]);
     if (path === '/alerts') {
       const alerts = [{ id: 1, company_id: 1, chat_id: 1, type: 'no_reply', created_at: '2026-11-25T14:10:00Z', resolved_at: alertResolvedAt }];
@@ -113,6 +124,11 @@ async function mockBackend(page: Page, options: { secondAlert?: boolean; unknown
       chats[0].status = body.status;
       chats[0].status_source = 'manual';
       return fulfill(route, { status: 'updated' });
+    }
+    if (options.closeReplyWaitOnGenerate && path === '/chats/1/summary/generate' && request.method() === 'POST') {
+      chats[0].awaiting_reply_since = null;
+      alertResolvedAt = new Date().toISOString();
+      return fulfill(route, summary);
     }
     if (path === '/chats/1/messages') {
       const offset = Number(url.searchParams.get('offset') ?? 0);
@@ -167,6 +183,33 @@ test('manager waiting badge disappears from the chat list after a status change'
   await expect(chatRow.getByText('Переговоры', { exact: true })).toBeVisible();
   await expect(waitingBadge).toHaveCount(0);
   await expect(clientTimer).toBeVisible();
+});
+
+test('closing client waiting refreshes the chat list, dashboard and alerts', async ({ page }) => {
+  await mockBackend(page, { closeReplyWaitOnGenerate: true });
+  await page.goto('/dashboard');
+  const dashboard = page.getByRole('link', { name: /Чаты без ответа/ });
+  await expect(dashboard).toContainText('1');
+  const navigation = page.getByRole('navigation');
+  await navigation.getByRole('link', { name: 'Чаты', exact: true }).click();
+
+  const chatList = page.getByRole('region', { name: 'Список чатов' });
+  const timer = chatList.getByText('Клиент ждёт ответа');
+  await expect(timer).toBeVisible();
+  await page.getByRole('button', { name: 'Обновить саммари', exact: true }).click();
+  await expect(page.getByText('Саммари обновлено', { exact: true })).toBeVisible();
+  await expect(timer).toHaveCount(0);
+
+  await navigation.getByRole('link', { name: 'Дашборд', exact: true }).click();
+  await expect(dashboard).toContainText('0');
+  await dashboard.click();
+  await expect(page).toHaveURL(/unanswered=true/);
+  await expect(chatList.getByText('Чаты не найдены', { exact: true })).toBeVisible();
+
+  await navigation.getByRole('link', { name: /Алерты/ }).click();
+  await expect(page.getByRole('heading', { name: 'Активных алертов нет' })).toBeVisible();
+  await page.getByRole('button', { name: /Архив\s+1/ }).click();
+  await expect(page.getByText('Обработан', { exact: true })).toBeVisible();
 });
 
 test('a stale summary edit keeps the draft and reloads the latest version', async ({ page }) => {
@@ -462,7 +505,7 @@ test('manager deep link to dashboard returns to own chats', async ({ page }) => 
     }),
   );
   await page.goto('/dashboard');
-  await expect(page).toHaveURL(/\/chats$/);
+  await expect(page).toHaveURL(/\/chats(?:\?|$)/);
   await expect(page.getByRole('banner').getByText('Менеджер', { exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Дашборд' })).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Марина Белова', exact: true })).toBeVisible();

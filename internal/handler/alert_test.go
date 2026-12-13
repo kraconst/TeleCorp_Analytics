@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/kraconst/GO_server/internal/domain"
@@ -89,6 +90,14 @@ func (s alertHandlerRepoStub) ExistsActive(context.Context, int64, int64, domain
 
 func (s alertHandlerRepoStub) FindExpiredNoReplyChats(context.Context) ([]domain.NoReplyChat, error) {
 	return nil, nil
+}
+
+func (s alertHandlerRepoStub) CreateExpiredNoReply(context.Context, int64, int64, time.Time) (int64, error) {
+	return 0, errors.New("not used by HTTP API")
+}
+
+func (s alertHandlerRepoStub) CloseClientReplyWait(context.Context, int64, int64, int64) error {
+	return errors.New("not used by HTTP API")
 }
 
 func (s alertHandlerRepoStub) ListActiveByCompany(ctx context.Context, companyID int64) ([]domain.Alert, error) {

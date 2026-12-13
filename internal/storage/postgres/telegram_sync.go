@@ -334,10 +334,15 @@ func updateTelegramChat(ctx context.Context, tx *sqlx.Tx, chatID int64, unreadCo
 				LIMIT 1
 			), history AS (
 				SELECT MAX(m.sent_at) AS latest,
-					MIN(m.sent_at) FILTER (WHERE m.direction = 'in' AND
-						(o.telegram_message_id IS NULL OR (m.sent_at, m.telegram_message_id) > (o.sent_at, o.telegram_message_id))) AS awaiting
+					MIN(m.sent_at) FILTER (WHERE m.direction = 'in'
+						AND (o.telegram_message_id IS NULL OR (m.sent_at, m.telegram_message_id) > (o.sent_at, o.telegram_message_id))
+						AND (boundary.telegram_message_id IS NULL OR
+						     (m.sent_at, m.telegram_message_id) > (boundary.sent_at, boundary.telegram_message_id))) AS awaiting
 				FROM messages AS m
+				JOIN chats c ON c.id = m.chat_id
 				LEFT JOIN last_outgoing AS o ON true
+				LEFT JOIN messages boundary ON boundary.chat_id = m.chat_id
+				                           AND boundary.telegram_message_id = c.reply_wait_closed_through_telegram_id
 				WHERE m.chat_id = $1
 			)
 			UPDATE chats SET unread_count = $2, last_message_at = history.latest, awaiting_reply_since = history.awaiting

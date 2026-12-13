@@ -201,8 +201,10 @@ type AccountDailyStatsRepository interface {
 // AlertRepository хранит уведомления и ограничивает операции компанией.
 type AlertRepository interface {
 	Create(ctx context.Context, alert domain.Alert) (int64, error)
+	CreateExpiredNoReply(ctx context.Context, companyID, chatID int64, createdAt time.Time) (int64, error)
 	ExistsActive(ctx context.Context, companyID, chatID int64, alertType domain.AlertType) (bool, error)
 	FindExpiredNoReplyChats(ctx context.Context) ([]domain.NoReplyChat, error)
+	CloseClientReplyWait(ctx context.Context, companyID, chatID, analyzedMessageID int64) error
 	ListActiveByCompany(ctx context.Context, companyID int64) ([]domain.Alert, error)
 	ListByCompany(ctx context.Context, companyID int64, filter domain.AlertFilter) ([]domain.Alert, error)
 	Resolve(ctx context.Context, companyID, id int64) error
@@ -220,15 +222,26 @@ type AnalyzeChatInput struct {
 	Previous *domain.ChatSummary // nil, если саммари ещё нет
 }
 
+// ClientReplyState describes whether the client is still expecting an answer or action.
+type ClientReplyState string
+
+const (
+	ClientReplyClosed    ClientReplyState = "closed"
+	ClientReplyNeeded    ClientReplyState = "needed"
+	ClientReplyUncertain ClientReplyState = "uncertain"
+)
+
 // AIAnalysisResult — провалидированный результат AI-анализа диалога.
 type AIAnalysisResult struct {
-	Topic           string             `json:"topic"`
-	Agreements      string             `json:"agreements"`
-	NextStep        string             `json:"next_step"`
-	OpenQuestions   string             `json:"open_questions"`
-	Risk            domain.RiskLevel   `json:"risk"`
-	SuggestedStatus *domain.ChatStatus `json:"suggested_status,omitempty"` // nil — не менять статус
-	AlertTypes      []domain.AlertType `json:"alert_types,omitempty"`      // после фильтрации в internal/ai: только complaint|refusal|negative|urgent, без дублей
+	Topic             string             `json:"topic"`
+	Agreements        string             `json:"agreements"`
+	NextStep          string             `json:"next_step"`
+	OpenQuestions     string             `json:"open_questions"`
+	Risk              domain.RiskLevel   `json:"risk"`
+	SuggestedStatus   *domain.ChatStatus `json:"suggested_status,omitempty"` // nil — не менять статус
+	AlertTypes        []domain.AlertType `json:"alert_types,omitempty"`      // после фильтрации в internal/ai: только complaint|refusal|negative|urgent, без дублей
+	ClientReplyState  ClientReplyState   `json:"client_reply_state,omitempty"`
+	AnalyzedMessageID int64              `json:"-"` // Set by the usecase from the stored messages, never by the model.
 }
 
 // ChatSummarizer строит AI-выжимку диалога. Реализуется internal/ai.

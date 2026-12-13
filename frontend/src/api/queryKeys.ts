@@ -36,6 +36,7 @@ export const queryKeys = {
   alerts: (companyId: number, filters: AlertQueryFilters = {}) =>
     ['alerts', companyId, { resolved: filters.resolved ?? 'false', type: filters.type }] as const,
   company: (companyId: number) => ['company', companyId] as const,
+  dashboardRanges: (companyId: number) => ['analytics', 'dashboard', companyId] as const,
   dashboard: (companyId: number, from: string, to: string) =>
     ['analytics', 'dashboard', companyId, from, to] as const,
   accountRatings: (companyId: number, from: string, to: string) =>

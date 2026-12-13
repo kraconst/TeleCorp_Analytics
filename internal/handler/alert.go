@@ -132,6 +132,14 @@ func (s *demoAlertStore) FindExpiredNoReplyChats(context.Context) ([]domain.NoRe
 	return []domain.NoReplyChat{}, nil
 }
 
+func (s *demoAlertStore) CreateExpiredNoReply(context.Context, int64, int64, time.Time) (int64, error) {
+	return 0, domain.ErrUnavailable
+}
+
+func (s *demoAlertStore) CloseClientReplyWait(context.Context, int64, int64, int64) error {
+	return domain.ErrUnavailable
+}
+
 func (s *demoAlertStore) ListActiveByCompany(ctx context.Context, companyID int64) ([]domain.Alert, error) {
 	return s.ListByCompany(ctx, companyID, domain.AlertFilter{Resolved: domain.AlertResolvedFalse})
 }

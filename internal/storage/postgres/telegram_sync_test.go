@@ -193,7 +193,15 @@ func newTelegramSyncTestDB(t *testing.T) (context.Context, *sqlx.DB) {
 	config.RuntimeParams["search_path"] = schema
 	db := sqlx.NewDb(stdlib.OpenDB(*config), "pgx")
 	t.Cleanup(func() { db.Close() })
-	for _, migration := range []string{"000001_init_schema.up.sql", "000002_create_messages.up.sql", "000003_create_contacts_and_chats.up.sql", "000004_create_account_daily_stats.up.sql"} {
+	for _, migration := range []string{
+		"000001_init_schema.up.sql",
+		"000002_create_messages.up.sql",
+		"000003_create_contacts_and_chats.up.sql",
+		"000004_create_account_daily_stats.up.sql",
+		"000005_create_alerts.up.sql",
+		"000009_unique_active_alerts.up.sql",
+		"000015_client_reply_wait_boundary.up.sql",
+	} {
 		content, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", migration))
 		if err != nil {
 			t.Fatal(err)

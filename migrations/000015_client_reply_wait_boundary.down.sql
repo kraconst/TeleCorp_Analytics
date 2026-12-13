@@ -1,0 +1,1 @@
+ALTER TABLE chats DROP COLUMN reply_wait_closed_through_telegram_id;

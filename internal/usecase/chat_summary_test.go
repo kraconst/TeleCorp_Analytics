@@ -871,6 +871,12 @@ func TestChatSummaryGenerate_InvalidRiskBadGateway(t *testing.T) {
 func TestChatSummaryGenerate_AnalysisHandlerCalled(t *testing.T) {
 	env := newGenEnv()
 	env.analysis = &genAnalysisHandler{}
+	result := genResult()
+	result.ClientReplyState = usecase.ClientReplyClosed
+	result.AnalyzedMessageID = 999
+	env.summarizer.fn = func(_ int, _ usecase.AnalyzeChatInput) (*usecase.AIAnalysisResult, error) {
+		return &result, nil
+	}
 
 	if _, err := env.uc(0).Generate(context.Background(), genCompanyID, genChatID, false); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -880,8 +886,40 @@ func TestChatSummaryGenerate_AnalysisHandlerCalled(t *testing.T) {
 		t.Fatalf("expected 1 HandleAnalysis call, got %d", len(calls))
 	}
 	c := calls[0]
-	if c.companyID != genCompanyID || c.chatID != genChatID || !reflect.DeepEqual(c.res, genResult()) {
+	want := result
+	want.AnalyzedMessageID = 12
+	if c.companyID != genCompanyID || c.chatID != genChatID || !reflect.DeepEqual(c.res, want) {
 		t.Fatalf("unexpected HandleAnalysis call: %+v", c)
+	}
+	if result.AnalyzedMessageID != 999 {
+		t.Fatal("generation mutated the provider's result")
+	}
+}
+
+func TestChatSummaryGenerate_BackfilledSameSecondMessageKeepsSummaryWatermark(t *testing.T) {
+	env := newGenEnv()
+	env.analysis = &genAnalysisHandler{}
+	messages := genMessages(genChatID, 10, 11, 12)
+	messages[2].SentAt = messages[1].SentAt
+	messages[1].TelegramMessageID, messages[2].TelegramMessageID =
+		messages[2].TelegramMessageID, messages[1].TelegramMessageID
+	env.messages.byChat[genChatID] = messages
+
+	summary, err := env.uc(0).Generate(context.Background(), genCompanyID, genChatID, false)
+	if err != nil || summary.LastMessageID != 12 {
+		t.Fatalf("summary watermark changed: got %+v, error %v, want last message ID 12", summary, err)
+	}
+	upserts, _ := env.summaries.snapshot()
+	if len(upserts) != 1 || upserts[0].LastMessageID != 12 {
+		t.Fatalf("summary must be saved with storage watermark 12: %+v", upserts)
+	}
+	input := env.summarizer.input(0)
+	if want := []domain.Message{messages[0], messages[2], messages[1]}; !reflect.DeepEqual(input.Messages, want) {
+		t.Fatalf("AI messages out of Telegram order: got %+v, want %+v", input.Messages, want)
+	}
+	calls := env.analysis.snapshot()
+	if len(calls) != 1 || calls[0].res.AnalyzedMessageID != 11 {
+		t.Fatalf("reply wait must use the real latest Telegram message, got %+v", calls)
 	}
 }
 

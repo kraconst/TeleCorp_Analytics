@@ -57,16 +57,54 @@ func TestAnalyzeChat_ValidResponse(t *testing.T) {
 		t.Fatalf("AnalyzeChat: %v", err)
 	}
 	want := &usecase.AIAnalysisResult{
-		Topic:           "Поставка труб",
-		Agreements:      "Скидка 5% при оплате до пятницы",
-		NextStep:        "Выслать КП",
-		OpenQuestions:   "Сроки доставки",
-		Risk:            domain.RiskMedium,
-		SuggestedStatus: statusPtr(domain.ChatStatusNegotiation),
-		AlertTypes:      []domain.AlertType{domain.AlertTypeUrgent},
+		Topic:            "Поставка труб",
+		Agreements:       "Скидка 5% при оплате до пятницы",
+		NextStep:         "Выслать КП",
+		OpenQuestions:    "Сроки доставки",
+		Risk:             domain.RiskMedium,
+		SuggestedStatus:  statusPtr(domain.ChatStatusNegotiation),
+		AlertTypes:       []domain.AlertType{domain.AlertTypeUrgent},
+		ClientReplyState: usecase.ClientReplyUncertain,
 	}
 	if !reflect.DeepEqual(res, want) {
 		t.Errorf("result = %+v, want %+v", res, want)
+	}
+}
+
+func TestAnalyzeChat_ClientReplyStateIsConservative(t *testing.T) {
+	tests := []struct {
+		name    string
+		value   any
+		missing bool
+		want    usecase.ClientReplyState
+	}{
+		{name: "closed", value: "closed", want: usecase.ClientReplyClosed},
+		{name: "needed", value: "needed", want: usecase.ClientReplyNeeded},
+		{name: "uncertain", value: "uncertain", want: usecase.ClientReplyUncertain},
+		{name: "missing", missing: true, want: usecase.ClientReplyUncertain},
+		{name: "null", value: nil, want: usecase.ClientReplyUncertain},
+		{name: "wrong type", value: []string{"closed"}, want: usecase.ClientReplyUncertain},
+		{name: "unknown", value: "done", want: usecase.ClientReplyUncertain},
+		{name: "wrong case", value: "CLOSED", want: usecase.ClientReplyUncertain},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			content := analysisJSON(t, func(m map[string]any) {
+				if !tt.missing {
+					m["client_reply_state"] = tt.value
+				}
+			})
+			res, err := analyzeContent(t, content)
+			if err != nil {
+				t.Fatalf("AnalyzeChat: %v", err)
+			}
+			if res.ClientReplyState != tt.want {
+				t.Errorf("client_reply_state = %q, want %q", res.ClientReplyState, tt.want)
+			}
+			if res.Topic != "Поставка труб" || !reflect.DeepEqual(res.AlertTypes, []domain.AlertType{domain.AlertTypeUrgent}) {
+				t.Errorf("unrelated analysis fields were changed: %+v", res)
+			}
+		})
 	}
 }
 
@@ -401,17 +439,19 @@ func TestAnalyzeChat_DroppedValuesDoNotLeakConversation(t *testing.T) {
 		m["alert_types"] = map[string]any{
 			"payload": map[string]string{msgs[1].Text: msgs[0].Text},
 		}
+		m["client_reply_state"] = msgs[1].Text
 	}))
 	if err != nil {
 		t.Fatalf("AnalyzeChat: %v", err)
 	}
 	want := &usecase.AIAnalysisResult{
-		Topic:         "Поставка труб",
-		Agreements:    "Скидка 5% при оплате до пятницы",
-		NextStep:      "Выслать КП",
-		OpenQuestions: "Сроки доставки",
-		Risk:          domain.RiskMedium,
-		AlertTypes:    []domain.AlertType{},
+		Topic:            "Поставка труб",
+		Agreements:       "Скидка 5% при оплате до пятницы",
+		NextStep:         "Выслать КП",
+		OpenQuestions:    "Сроки доставки",
+		Risk:             domain.RiskMedium,
+		AlertTypes:       []domain.AlertType{},
+		ClientReplyState: usecase.ClientReplyUncertain,
 	}
 	if !reflect.DeepEqual(res, want) {
 		t.Errorf("AnalyzeChat = %+v, want %+v", res, want)

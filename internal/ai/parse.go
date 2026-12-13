@@ -38,7 +38,7 @@ func parseCompletion(body []byte) (*usecase.AIAnalysisResult, error) {
 // parseAnalysis разбирает JSON-анализ модели (Q10, 2A-8, 2A-8a, 2A-9).
 // Строго (ErrBadGateway): не JSON-объект, отсутствующие/null/нестроковые topic, agreements,
 // next_step, open_questions, risk и недопустимый risk. Значение risk по умолчанию не подставляется.
-// Терпимо: suggested_status и alert_types; отброшенные значения пишутся в лог.
+// Терпимо: suggested_status, alert_types и client_reply_state.
 func parseAnalysis(content string) (*usecase.AIAnalysisResult, error) {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(stripCodeFence(content)), &obj); err != nil || obj == nil {
@@ -78,7 +78,21 @@ func parseAnalysis(content string) (*usecase.AIAnalysisResult, error) {
 	res.SuggestedStatus = parseSuggestedStatus(sRaw, sPresent)
 	aRaw, aPresent := obj["alert_types"]
 	res.AlertTypes = parseAlertTypes(aRaw, aPresent)
+	res.ClientReplyState = parseClientReplyState(obj["client_reply_state"])
 	return &res, nil
+}
+
+// Only an explicit valid decision may close the current wait. Older model
+// responses and unknown values preserve the conservative fallback.
+func parseClientReplyState(raw json.RawMessage) usecase.ClientReplyState {
+	var state usecase.ClientReplyState
+	if err := json.Unmarshal(raw, &state); err == nil {
+		switch state {
+		case usecase.ClientReplyClosed, usecase.ClientReplyNeeded:
+			return state
+		}
+	}
+	return usecase.ClientReplyUncertain
 }
 
 // stripCodeFence снимает обёртку ```json … ``` или ``` … ```.
