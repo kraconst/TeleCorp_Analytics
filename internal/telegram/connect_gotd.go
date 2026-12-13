@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gotd/td/session"
@@ -15,43 +17,53 @@ import (
 	"github.com/gotd/td/telegram/dcs"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
+	"github.com/gotd/td/transport"
 	"github.com/kraconst/GO_server/internal/config"
 	"github.com/kraconst/GO_server/internal/domain"
 )
 
 // gotdLoginDriver implements loginDriver with gotd/td.
 type gotdLoginDriver struct {
-	apiID    int
-	apiHash  string
-	resolver dcs.Resolver
+	apiID     int
+	apiHash   string
+	dial      dcs.DialFunc
+	transport string
 }
 
 func newGotdLoginDriver(cfg config.TelegramConfig) (*gotdLoginDriver, error) {
-	driver := &gotdLoginDriver{apiID: cfg.APIID, apiHash: strings.TrimSpace(cfg.APIHash)}
+	driver := &gotdLoginDriver{
+		apiID: cfg.APIID, apiHash: strings.TrimSpace(cfg.APIHash),
+		dial: (&net.Dialer{}).DialContext, transport: "tcp",
+	}
 	if address := strings.TrimSpace(cfg.Proxy); address != "" {
 		dialer, err := createProxyDialer(address)
 		if err != nil {
 			return nil, fmt.Errorf("%w: invalid Telegram proxy configuration", domain.ErrValidation)
 		}
-		driver.resolver = dcs.Plain(dcs.PlainOptions{Dial: dialer})
+		driver.dial = dialer
+		driver.transport = "proxy"
 	}
 	return driver, nil
 }
 
 // Login runs fn on a fresh in-memory session with an update dispatcher, which
 // QR login needs to observe updateLoginToken.
-func (d *gotdLoginDriver) Login(ctx context.Context, fn func(context.Context, loginSession) error) error {
+func (d *gotdLoginDriver) Login(ctx context.Context, logger *slog.Logger, fn func(context.Context, loginSession) error) error {
 	storage := &session.StorageMemory{}
 	dispatcher := tg.NewUpdateDispatcher()
 	loggedIn := qrlogin.OnLoginToken(dispatcher)
 	client := gotd.NewClient(d.apiID, d.apiHash, gotd.Options{
 		SessionStorage: storage,
 		UpdateHandler:  dispatcher,
-		Resolver:       d.resolver,
-		DialTimeout:    syncRPCTimeout,
+		Resolver: &loginResolver{
+			Resolver: dcs.Plain(dcs.PlainOptions{Dial: d.logDial(logger)}),
+			logger:   logger,
+		},
+		DialTimeout: syncRPCTimeout,
 	})
 	var completed bool
 	err := runClient(ctx, client, func(ctx context.Context) error {
+		logConnectPhase(ctx, logger, "mtproto_start", "ready")
 		err := fn(ctx, &gotdLoginSession{client: client, storage: storage, loggedIn: loggedIn})
 		completed = err == nil
 		return err
@@ -63,6 +75,34 @@ func (d *gotdLoginDriver) Login(ctx context.Context, fn func(context.Context, lo
 		return errors.New("Telegram connection closed before login completed")
 	}
 	return nil
+}
+
+func (d *gotdLoginDriver) logDial(logger *slog.Logger) dcs.DialFunc {
+	logger = logger.With("transport", d.transport)
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		logConnectPhase(ctx, logger, "dial", "started")
+		start := time.Now()
+		conn, err := d.dial(ctx, network, addr)
+		logger.InfoContext(ctx, "telegram connect phase",
+			"phase", "dial", "result", connectPhaseResult(err), "duration_ms", time.Since(start).Milliseconds())
+		return conn, err
+	}
+}
+
+// loginResolver marks initial MTProto startup once gotd has selected a
+// transport connection. Individual candidate dials can run concurrently.
+type loginResolver struct {
+	dcs.Resolver
+	logger  *slog.Logger
+	started sync.Once
+}
+
+func (r *loginResolver) Primary(ctx context.Context, dc int, list dcs.List) (transport.Conn, error) {
+	conn, err := r.Resolver.Primary(ctx, dc, list)
+	if err == nil {
+		r.started.Do(func() { logConnectPhase(ctx, r.logger, "mtproto_start", "started") })
+	}
+	return conn, err
 }
 
 // LogOutSaved restores the decrypted session in a memory buffer and calls
@@ -77,7 +117,7 @@ func (d *gotdLoginDriver) LogOutSaved(ctx context.Context, raw []byte) error {
 	}
 	client := gotd.NewClient(d.apiID, d.apiHash, gotd.Options{
 		SessionStorage: buffer,
-		Resolver:       d.resolver,
+		Resolver:       dcs.Plain(dcs.PlainOptions{Dial: d.dial}),
 		NoUpdates:      true,
 		DialTimeout:    syncRPCTimeout,
 	})
@@ -178,7 +218,7 @@ func (s *gotdLoginSession) LogOut(ctx context.Context) error {
 }
 
 // classifyLoginError maps gotd/Telegram errors to the normalized login errors,
-// keeping the original error in the chain for server logs.
+// keeping the original error in the chain for classification.
 func classifyLoginError(err error) error {
 	if err == nil {
 		return nil

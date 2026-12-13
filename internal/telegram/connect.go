@@ -14,6 +14,7 @@ import (
 	"github.com/gotd/td/session"
 	"github.com/kraconst/GO_server/internal/config"
 	"github.com/kraconst/GO_server/internal/domain"
+	"github.com/kraconst/GO_server/internal/requestid"
 	"github.com/kraconst/GO_server/internal/usecase"
 )
 
@@ -93,7 +94,7 @@ type loginSession interface {
 // connect_gotd.go, tests use a fake.
 type loginDriver interface {
 	// Login opens a new unauthorized connection and runs fn while it is alive.
-	Login(ctx context.Context, fn func(context.Context, loginSession) error) error
+	Login(ctx context.Context, logger *slog.Logger, fn func(context.Context, loginSession) error) error
 	// LogOutSaved restores a decrypted saved session and calls auth.logOut;
 	// it never writes the session back.
 	LogOutSaved(ctx context.Context, raw []byte) error
@@ -180,14 +181,16 @@ var _ usecase.TelegramConnector = (*ConnectManager)(nil)
 // connectAttempt is one login attempt. Fields below mu are guarded by
 // ConnectManager.mu; state is written only by the attempt goroutine.
 type connectAttempt struct {
-	ref     usecase.SyncAccountRef
-	mode    domain.ConnectMode
-	account domain.Account
-	storage *AccountSessionStorage
-	ctx     context.Context
-	cancel  context.CancelCauseFunc
-	done    chan struct{}
-	inputs  chan connectInput
+	ref       usecase.SyncAccountRef
+	mode      domain.ConnectMode
+	account   domain.Account
+	storage   *AccountSessionStorage
+	ctx       context.Context
+	cancel    context.CancelCauseFunc
+	done      chan struct{}
+	inputs    chan connectInput
+	logger    *slog.Logger
+	requestID string
 
 	// guarded by ConnectManager.mu
 	state    domain.ConnectState
@@ -200,9 +203,23 @@ type connectAttempt struct {
 }
 
 type connectInput struct {
-	code     string
-	password string
-	reply    chan connectStepResult
+	code      string
+	password  string
+	requestID string
+	reply     chan connectStepResult
+}
+
+func (a *connectAttempt) requestLogger(id string) *slog.Logger {
+	if id != "" && a.requestID != "" && id != a.requestID {
+		return a.logger.With("request_id", id, "connect_request_id", a.requestID)
+	}
+	if id == "" {
+		id = a.requestID
+	}
+	if id != "" {
+		return a.logger.With("request_id", id)
+	}
+	return a.logger
 }
 
 type connectStepResult struct {
@@ -304,7 +321,7 @@ func (m *ConnectManager) Start(ctx context.Context, account domain.Account, mode
 			m.mu.Unlock()
 			return domain.ConnectState{}, usecase.ErrConnectAttemptsLimit
 		}
-		attempt, err := m.newAttemptLocked(ref, account, mode)
+		attempt, err := m.newAttemptLocked(ref, account, mode, requestid.FromContext(ctx))
 		if err != nil {
 			m.mu.Unlock()
 			return domain.ConnectState{}, err
@@ -314,7 +331,7 @@ func (m *ConnectManager) Start(ctx context.Context, account domain.Account, mode
 	}
 }
 
-func (m *ConnectManager) newAttemptLocked(ref usecase.SyncAccountRef, account domain.Account, mode domain.ConnectMode) (*connectAttempt, error) {
+func (m *ConnectManager) newAttemptLocked(ref usecase.SyncAccountRef, account domain.Account, mode domain.ConnectMode, requestID string) (*connectAttempt, error) {
 	storage, err := NewAccountSessionStorage(m.accounts, ref.CompanyID, ref.AccountID, m.key)
 	if err != nil {
 		return nil, err
@@ -323,8 +340,10 @@ func (m *ConnectManager) newAttemptLocked(ref usecase.SyncAccountRef, account do
 	attempt := &connectAttempt{
 		ref: ref, mode: mode, account: account, storage: storage,
 		ctx: ctx, cancel: cancel, done: make(chan struct{}), inputs: make(chan connectInput, 1),
-		state:   domain.ConnectState{State: domain.ConnectStateIdle},
-		changed: make(chan struct{}),
+		logger:    slog.Default().With("company_id", ref.CompanyID, "account_id", ref.AccountID, "mode", string(mode)),
+		requestID: requestID,
+		state:     domain.ConnectState{State: domain.ConnectStateIdle},
+		changed:   make(chan struct{}),
 	}
 	m.attempts[ref] = attempt
 	deadline := m.clock.AfterFunc(m.settings.attemptTimeout, func() { cancel(errAttemptTimeout) })
@@ -353,6 +372,9 @@ func (m *ConnectManager) awaitFirstState(ctx context.Context, a *connectAttempt,
 			failure = context.DeadlineExceeded
 		case <-ctx.Done():
 			failure = ctx.Err()
+		}
+		if errors.Is(failure, context.DeadlineExceeded) {
+			a.requestLogger(requestid.FromContext(ctx)).WarnContext(ctx, "telegram connect wait timed out", "phase", "initial_state")
 		}
 		if owner {
 			a.cancel(errAttemptNoStart)
@@ -412,7 +434,8 @@ func (m *ConnectManager) Confirm(ctx context.Context, companyID, accountID int64
 	reply := make(chan connectStepResult, 1)
 	attempt.stepBusy = true
 	// stepBusy guarantees the one-slot buffer is empty, so this never blocks.
-	attempt.inputs <- connectInput{code: code, password: password, reply: reply}
+	requestID := requestid.FromContext(ctx)
+	attempt.inputs <- connectInput{code: code, password: password, requestID: requestID, reply: reply}
 	m.mu.Unlock()
 
 	timer := m.clock.NewTimer(m.settings.stepWait)
@@ -430,8 +453,12 @@ func (m *ConnectManager) Confirm(ctx context.Context, companyID, accountID int64
 		defer m.mu.Unlock()
 		return cloneConnectState(attempt.state), nil
 	case <-timer.C():
+		attempt.requestLogger(requestID).WarnContext(ctx, "telegram connect wait timed out", "phase", "confirm")
 		return domain.ConnectState{}, context.DeadlineExceeded
 	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			attempt.requestLogger(requestID).WarnContext(ctx, "telegram connect wait timed out", "phase", "confirm")
+		}
 		return domain.ConnectState{}, ctx.Err()
 	}
 }
@@ -536,7 +563,7 @@ func (m *ConnectManager) run(a *connectAttempt, deadline connectTimer) {
 	defer a.cancel(nil)
 
 	var outcome connectOutcome
-	err := m.driver.Login(a.ctx, func(ctx context.Context, s loginSession) error {
+	err := m.driver.Login(a.ctx, a.requestLogger(""), func(ctx context.Context, s loginSession) error {
 		var err error
 		outcome, err = m.login(ctx, a, s)
 		return err
@@ -545,8 +572,11 @@ func (m *ConnectManager) run(a *connectAttempt, deadline connectTimer) {
 }
 
 func (m *ConnectManager) login(ctx context.Context, a *connectAttempt, s loginSession) (connectOutcome, error) {
+	logger := a.requestLogger("")
 	if a.mode == domain.ConnectModeQR {
+		logConnectPhase(ctx, logger, "qr_token", "started")
 		err := s.QR(ctx, func(url string, expires time.Time) {
+			logConnectPhase(ctx, logger, "qr_token", "ready")
 			expires = expires.UTC()
 			m.publish(a, domain.ConnectState{State: domain.ConnectStateWaitingQR, QRURL: url, ExpiresAt: &expires})
 		})
@@ -562,9 +592,9 @@ func (m *ConnectManager) login(ctx context.Context, a *connectAttempt, s loginSe
 	}
 
 	phone := phoneDigits(a.account.Phone)
-	slog.Info("telegram connect: sending login code",
-		"company_id", a.ref.CompanyID, "account_id", a.ref.AccountID, "phone", maskPhone(phone))
+	logConnectPhase(ctx, logger, "send_code", "started")
 	hash, err := s.SendCode(ctx, phone)
+	logConnectPhase(ctx, logger, "send_code", connectPhaseResult(err))
 	if err != nil {
 		return connectOutcome{}, err
 	}
@@ -574,7 +604,10 @@ func (m *ConnectManager) login(ctx context.Context, a *connectAttempt, s loginSe
 		if err != nil {
 			return connectOutcome{}, err
 		}
+		stepLogger := a.requestLogger(input.requestID)
+		logConnectPhase(ctx, stepLogger, "sign_in", "started")
 		err = s.SignIn(ctx, phone, input.code, hash)
+		logConnectPhase(ctx, stepLogger, "sign_in", connectPhaseResult(err))
 		switch {
 		case err == nil:
 			return m.activate(ctx, a, s)
@@ -587,7 +620,7 @@ func (m *ConnectManager) login(ctx context.Context, a *connectAttempt, s loginSe
 			return connectOutcome{}, err
 		}
 		if input.password != "" {
-			err := passwordStep(ctx, s, input.password)
+			err := passwordStep(ctx, a, s, input)
 			switch {
 			case err == nil:
 				return m.activate(ctx, a, s)
@@ -617,7 +650,7 @@ func (m *ConnectManager) awaitPassword(ctx context.Context, a *connectAttempt, s
 		if err != nil {
 			return connectOutcome{}, err
 		}
-		err = passwordStep(ctx, s, input.password)
+		err = passwordStep(ctx, a, s, input)
 		switch {
 		case err == nil:
 			return connectOutcome{}, nil
@@ -631,10 +664,14 @@ func (m *ConnectManager) awaitPassword(ctx context.Context, a *connectAttempt, s
 	}
 }
 
-func passwordStep(ctx context.Context, s loginSession, password string) error {
-	secret := []byte(password)
+func passwordStep(ctx context.Context, a *connectAttempt, s loginSession, input connectInput) error {
+	secret := []byte(input.password)
 	defer clear(secret)
-	return s.Password(ctx, secret)
+	logger := a.requestLogger(input.requestID)
+	logConnectPhase(ctx, logger, "verify_2fa", "started")
+	err := s.Password(ctx, secret)
+	logConnectPhase(ctx, logger, "verify_2fa", connectPhaseResult(err))
+	return err
 }
 
 func (m *ConnectManager) awaitInput(ctx context.Context, a *connectAttempt) (connectInput, error) {
@@ -672,8 +709,8 @@ func (m *ConnectManager) activate(ctx context.Context, a *connectAttempt, s logi
 	if !matchesEnrollmentIdentity(a.account, userID, phone) {
 		logoutCtx, cancel := context.WithTimeout(ctx, connectMismatchLogoutTimeout)
 		if err := s.LogOut(logoutCtx); err != nil {
-			slog.Warn("telegram connect: logout of a foreign profile failed",
-				"company_id", a.ref.CompanyID, "account_id", a.ref.AccountID, "error", err.Error())
+			a.requestLogger("").WarnContext(ctx, "telegram connect: logout of a foreign profile failed",
+				"result", connectPhaseResult(err))
 		}
 		cancel()
 		return connectOutcome{state: domain.ConnectStateError, code: domain.ConnectErrorProfileMismatch}, nil
@@ -765,11 +802,7 @@ func (m *ConnectManager) finish(a *connectAttempt, outcome connectOutcome, err e
 		state = m.failureState(a, err)
 	}
 	if state.State == domain.ConnectStateError {
-		attrs := []any{"company_id", a.ref.CompanyID, "account_id", a.ref.AccountID, "mode", string(a.mode), "error_code", state.Error}
-		if err != nil {
-			attrs = append(attrs, "error", err.Error())
-		}
-		slog.Warn("telegram connect attempt failed", attrs...)
+		a.requestLogger("").WarnContext(a.ctx, "telegram connect attempt failed", "error_code", state.Error)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -835,11 +868,22 @@ func cloneConnectState(state domain.ConnectState) domain.ConnectState {
 	return out
 }
 
-// maskPhone keeps only the last four digits of a phone number for logs.
-func maskPhone(phone string) string {
-	digits := phoneDigits(phone)
-	if len(digits) <= 4 {
-		return "***"
+func logConnectPhase(ctx context.Context, logger *slog.Logger, phase, result string) {
+	logger.InfoContext(ctx, "telegram connect phase", "phase", phase, "result", result)
+}
+
+func connectPhaseResult(err error) string {
+	var timeout interface{ Timeout() bool }
+	switch {
+	case err == nil:
+		return "ready"
+	case errors.Is(err, errLoginPasswordNeeded):
+		return "2fa_required"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &timeout) && timeout.Timeout():
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	default:
+		return "failed"
 	}
-	return "***" + digits[len(digits)-4:]
 }

@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+	"github.com/kraconst/GO_server/internal/requestid"
 )
 
 // Наблюдаемость HTTP-слоя: request_id, access-log на log/slog, Recovery с JSON-ответом,
@@ -48,12 +49,9 @@ const (
 
 // --- request_id ---
 
-type requestIDKey struct{}
-
 // RequestIDFrom возвращает request_id запроса из контекста или пустую строку, если его нет.
 func RequestIDFrom(ctx context.Context) string {
-	id, _ := ctx.Value(requestIDKey{}).(string)
-	return id
+	return requestid.FromContext(ctx)
 }
 
 // RequestID читает входной X-Request-ID или генерирует новый идентификатор
@@ -65,7 +63,7 @@ func (h *Handler) RequestID() gin.HandlerFunc {
 			id = newRequestID()
 		}
 		c.Header(RequestIDHeader, id)
-		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), requestIDKey{}, id))
+		c.Request = c.Request.WithContext(requestid.WithContext(c.Request.Context(), id))
 		c.Next()
 	}
 }
