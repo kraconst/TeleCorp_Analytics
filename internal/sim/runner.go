@@ -40,11 +40,14 @@ type RunResult struct {
 	Owner      Login
 	Managers   []Login
 	AccountIDs []int64
-	ChatIDs    []int64
-	Dashboard  *domain.DashboardStats
-	Ratings    []domain.AccountRating
-	Alerts     []domain.Alert
-	Summaries  []domain.ChatSummary
+	// ChatsImported counts committed imports, including those preceding an error.
+	ChatsImported int
+	// ChatIDs is populated by the lookup after all account imports.
+	ChatIDs   []int64
+	Dashboard *domain.DashboardStats
+	Ratings   []domain.AccountRating
+	Alerts    []domain.Alert
+	Summaries []domain.ChatSummary
 }
 
 // RunScript imports scenario dialogs into a new company in an already migrated database.
@@ -64,6 +67,10 @@ func RunScript(ctx context.Context, db *sqlx.DB, opts RunOptions) (RunResult, er
 	if opts.CompanyName == "" {
 		opts.CompanyName = "Demo Sandbox Corp"
 	}
+	company, err := newSandboxCompany(opts.CompanyName)
+	if err != nil {
+		return result, err
+	}
 	suffix := strings.ToLower(strings.TrimSpace(opts.EmailSuffix))
 	if suffix == "" {
 		suffix = strconv.FormatInt(now.UnixMilli(), 36) + "-" + strings.ToLower(rand.Text()[:6])
@@ -75,12 +82,18 @@ func RunScript(ctx context.Context, db *sqlx.DB, opts RunOptions) (RunResult, er
 	if err != nil {
 		return result, err
 	}
-	var nextContactID int64 = 1
 	for i, p := range profiles {
 		logins[i], err = newLogin(p.Key, suffix)
 		if err != nil {
 			return result, err
 		}
+	}
+	seed := newSeeder(db, opts.Tokens)
+	if err := seed.checkLoginsAvailable(ctx, append(logins, owner)); err != nil {
+		return result, err
+	}
+	var nextContactID int64 = 1
+	for i, p := range profiles {
 		for j, scenario := range p.Scenarios {
 			messages, err := p.ScriptHistory(j, opts.Days, now, domain.DefaultNoReplyThreshold)
 			if err != nil {
@@ -103,8 +116,6 @@ func RunScript(ctx context.Context, db *sqlx.DB, opts RunOptions) (RunResult, er
 			nextContactID++
 		}
 	}
-	seed := newSeeder(db, opts.Tokens)
-	company := domain.Company{Name: opts.CompanyName, Timezone: "UTC", NoReplyThreshold: domain.DefaultNoReplyThreshold}
 	if err := seed.owner(ctx, &result, company, owner); err != nil {
 		return result, fmt.Errorf("create sandbox owner: %w", err)
 	}
@@ -119,6 +130,7 @@ func RunScript(ctx context.Context, db *sqlx.DB, opts RunOptions) (RunResult, er
 			return result, fmt.Errorf("load dialogs for %s: %w", p.Key, err)
 		}
 		progress, err := syncer.SyncAccount(ctx, result.CompanyID, accountID)
+		result.ChatsImported += progress.ChatsProcessed
 		if err != nil {
 			return result, fmt.Errorf("sync account %d (%d chats, %d messages committed): %w", accountID, progress.ChatsProcessed, progress.NewMessages, err)
 		}

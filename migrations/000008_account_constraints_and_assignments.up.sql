@@ -7,7 +7,8 @@ WHERE to_time IS NULL;
 DO $$
 BEGIN
     IF NOT EXISTS (
-        SELECT 1 FROM pg_constraint WHERE conname = 'uq_accounts_company_phone'
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'accounts'::regclass AND conname = 'uq_accounts_company_phone'
     ) THEN
         ALTER TABLE accounts
         ADD CONSTRAINT uq_accounts_company_phone
@@ -19,7 +20,8 @@ END $$;
 DO $$
 BEGIN
     IF NOT EXISTS (
-        SELECT 1 FROM pg_constraint WHERE conname = 'chk_accounts_status'
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'accounts'::regclass AND conname = 'chk_accounts_status'
     ) THEN
         ALTER TABLE accounts
         ADD CONSTRAINT chk_accounts_status

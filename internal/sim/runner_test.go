@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -128,8 +131,8 @@ func checkRunnerCount(t *testing.T, db *sqlx.DB, companyID int64, want int, quer
 
 func checkRunnerImport(t *testing.T, db *sqlx.DB, r RunResult) {
 	t.Helper()
-	if len(r.AccountIDs) != 5 || len(r.ChatIDs) != 10 || len(r.Managers) != 5 || len(r.Ratings) != 5 {
-		t.Fatalf("accounts=%d, chats=%d, managers=%d, ratings=%d", len(r.AccountIDs), len(r.ChatIDs), len(r.Managers), len(r.Ratings))
+	if len(r.AccountIDs) != 5 || r.ChatsImported != 10 || len(r.ChatIDs) != 10 || len(r.Managers) != 5 || len(r.Ratings) != 5 {
+		t.Fatalf("accounts=%d, imported=%d, chat IDs=%d, managers=%d, ratings=%d", len(r.AccountIDs), r.ChatsImported, len(r.ChatIDs), len(r.Managers), len(r.Ratings))
 	}
 	if r.Dashboard == nil || r.Dashboard.MessagesIn != 20 || r.Dashboard.MessagesOut != 18 || r.Dashboard.UnansweredChats != 2 {
 		t.Fatalf("unexpected dashboard: %+v", r.Dashboard)
@@ -138,6 +141,65 @@ func checkRunnerImport(t *testing.T, db *sqlx.DB, r RunResult) {
 	checkRunnerCount(t, db, r.CompanyID, 10, "SELECT count(*) FROM contacts WHERE company_id=$1")
 	checkRunnerCount(t, db, r.CompanyID, 38, "SELECT count(*) FROM messages m JOIN chats c ON c.id=m.chat_id JOIN accounts a ON a.id=c.account_id WHERE a.company_id=$1")
 	checkRunnerCount(t, db, r.CompanyID, 2, "SELECT count(*) FROM alerts al JOIN chats c ON c.id=al.chat_id WHERE al.company_id=$1 AND al.type='no_reply' AND al.resolved_at IS NULL AND c.awaiting_reply_since IS NOT NULL")
+}
+
+func TestRunScriptReportsCommittedChatsOnImportFailure(t *testing.T) {
+	db := newRunnerTestDB(t)
+	ctx := t.Context()
+	// Reject one dialog of the second account. The first account and the
+	// other dialog of the second account should still commit their imports.
+	if _, err := db.ExecContext(ctx, "ALTER TABLE contacts ADD CHECK (telegram_user_id <> 4)"); err != nil {
+		t.Fatal(err)
+	}
+	result, err := RunScript(ctx, db, RunOptions{CompanyName: "Partial sandbox"})
+	if err == nil || result.CompanyID == 0 {
+		t.Fatalf("company=%d, error=%v; want a partially created company", result.CompanyID, err)
+	}
+	if result.ChatsImported != 3 {
+		t.Fatalf("reported %d imported chats, want 3", result.ChatsImported)
+	}
+	checkRunnerCount(t, db, result.CompanyID, result.ChatsImported, "SELECT count(*) FROM chats c JOIN accounts a ON a.id=c.account_id WHERE a.company_id=$1")
+}
+
+func TestRunScriptPreflightAvoidsProviderCalls(t *testing.T) {
+	db := newRunnerTestDB(t)
+	ctx := t.Context()
+	var calls atomic.Int64
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(provider.Close)
+	generator, err := NewLLMGenerator(provider.URL, "test-key", "test-model", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO users (company_id, email, password_hash)
+		VALUES (1, 'OWNER-reserved@sandbox.invalid', ''), (1, 'FAST_PRO-manager-only@sandbox.invalid', '')`); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, companyName, suffix string
+		want                      error
+	}{
+		{name: "invalid name", companyName: " \t ", suffix: "invalid", want: domain.ErrValidation},
+		{name: "owner conflict", companyName: "Sandbox", suffix: "reserved", want: domain.ErrConflict},
+		{name: "manager conflict", companyName: "Sandbox", suffix: "manager-only", want: domain.ErrConflict},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := RunScript(ctx, db, RunOptions{
+				CompanyName: tc.companyName, EmailSuffix: tc.suffix, ReplyGenerator: generator,
+			})
+			if !errors.Is(err, tc.want) || result.CompanyID != 0 {
+				t.Fatalf("company=%d, error=%v; want no company and %v", result.CompanyID, err, tc.want)
+			}
+		})
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("provider got %d calls for invalid inputs, want none", got)
+	}
+	checkRunnerCount(t, db, 1, 0, "SELECT count(*) FROM companies WHERE id <> $1")
 }
 
 // Exercise production login, claim verification and chat authorization using

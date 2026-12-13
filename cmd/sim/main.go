@@ -121,7 +121,7 @@ func writeReport(out io.Writer, result sim.RunResult, partial bool) error {
 	if partial {
 		fmt.Fprintln(&report, "Песочница создана частично.")
 	}
-	fmt.Fprintf(&report, "company_id=%d, аккаунтов=%d, чатов=%d\n", result.CompanyID, len(result.AccountIDs), len(result.ChatIDs))
+	fmt.Fprintf(&report, "company_id=%d, аккаунтов=%d, чатов=%d\n", result.CompanyID, len(result.AccountIDs), result.ChatsImported)
 	if result.Owner.Email != "" {
 		fmt.Fprintf(&report, "owner %s  пароль %s\n", result.Owner.Email, result.Owner.Password)
 	}

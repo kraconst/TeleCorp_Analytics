@@ -5,6 +5,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -31,6 +32,8 @@ interface DevSessionContextValue {
   authUser: AuthUser | null;
   isAuthenticated: boolean;
   authLoading: boolean;
+  authCheckError: string | null;
+  retryAuthCheck: () => void;
   authRequired: boolean;
   authDialogOpen: boolean;
   setAuthDialogOpen: (open: boolean) => void;
@@ -62,40 +65,61 @@ export function DevSessionProvider({ children }: { children: ReactNode }) {
   const [devSession, setDevSession] = useState<DevSession>(loadSession);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(() => Boolean(getAuthToken()));
+  const [authCheckError, setAuthCheckError] = useState<string | null>(null);
   const [authRequired, setAuthRequired] = useState(false);
   const [authDialogOpen, setAuthDialogOpen] = useState(false);
+  const authCheck = useRef<AbortController | null>(null);
 
-  useEffect(() => {
-    setUnauthorizedHandler(() => {
-      clearAuthToken();
-      setAuthUser(null);
-      setAuthRequired(true);
-      void queryClient.cancelQueries();
-    });
-    return () => setUnauthorizedHandler(null);
+  const endSession = useCallback((requireLogin: boolean) => {
+    authCheck.current?.abort();
+    clearAuthToken();
+    setAuthUser(null);
+    setAuthLoading(false);
+    setAuthCheckError(null);
+    setAuthRequired(requireLogin);
+    void queryClient.cancelQueries();
+    queryClient.clear();
   }, [queryClient]);
 
   useEffect(() => {
-    const token = getAuthToken();
-    if (!token) return;
+    setUnauthorizedHandler(() => endSession(true));
+    return () => setUnauthorizedHandler(null);
+  }, [endSession]);
+
+  const verifyAuth = useCallback(() => {
+    authCheck.current?.abort();
     const controller = new AbortController();
-    getMe(controller.signal)
+    authCheck.current = controller;
+    void getMe(controller.signal)
       .then((me) => {
         if (controller.signal.aborted) return;
         setAuthUser(me.user);
         setAuthRequired(false);
         queryClient.setQueryData(queryKeys.company(me.user.company_id), me.company);
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (controller.signal.aborted) return;
-        clearAuthToken();
-        setAuthUser(null);
+        setAuthCheckError(error instanceof Error ? error.message : 'Сервер не подтвердил сессию.');
       })
       .finally(() => {
         if (!controller.signal.aborted) setAuthLoading(false);
       });
-    return () => controller.abort();
   }, [queryClient]);
+
+  useEffect(() => {
+    if (getAuthToken()) verifyAuth();
+    return () => authCheck.current?.abort();
+  }, [verifyAuth]);
+
+  const retryAuthCheck = useCallback(() => {
+    if (!getAuthToken()) {
+      endSession(true);
+      return;
+    }
+    setAuthLoading(true);
+    setAuthCheckError(null);
+    verifyAuth();
+  }, [endSession, verifyAuth]);
 
   const updateSession = useCallback(
     (patch: Partial<DevSession>) => {
@@ -117,10 +141,13 @@ export function DevSessionProvider({ children }: { children: ReactNode }) {
 
   const loginWithToken = useCallback(
     (token: string, user: AuthUser, company?: Company) => {
+      authCheck.current?.abort();
       void queryClient.cancelQueries();
       queryClient.clear();
       setAuthToken(token);
       setAuthUser(user);
+      setAuthLoading(false);
+      setAuthCheckError(null);
       setAuthRequired(false);
       setAuthDialogOpen(false);
       if (company) {
@@ -131,11 +158,8 @@ export function DevSessionProvider({ children }: { children: ReactNode }) {
   );
 
   const logout = useCallback(() => {
-    void queryClient.cancelQueries();
-    queryClient.clear();
-    clearAuthToken();
-    setAuthUser(null);
-  }, [queryClient]);
+    endSession(authCheckError !== null);
+  }, [authCheckError, endSession]);
 
   const dismissAuthRequired = useCallback(() => {
     void queryClient.cancelQueries();
@@ -162,6 +186,8 @@ export function DevSessionProvider({ children }: { children: ReactNode }) {
       authUser,
       isAuthenticated: Boolean(authUser),
       authLoading,
+      authCheckError,
+      retryAuthCheck,
       authRequired,
       authDialogOpen,
       setAuthDialogOpen,
@@ -174,6 +200,8 @@ export function DevSessionProvider({ children }: { children: ReactNode }) {
       updateSession,
       authUser,
       authLoading,
+      authCheckError,
+      retryAuthCheck,
       authRequired,
       authDialogOpen,
       loginWithToken,

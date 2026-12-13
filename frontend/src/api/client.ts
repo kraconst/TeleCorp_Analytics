@@ -5,6 +5,7 @@ const API_PREFIX = '/api';
 const DEFAULT_TIMEOUT = 15_000;
 
 let unauthorizedHandler: (() => void) | null = null;
+let authGeneration = 0;
 
 export function setUnauthorizedHandler(handler: (() => void) | null): void {
   unauthorizedHandler = handler;
@@ -19,6 +20,7 @@ export function getAuthToken(): string | null {
 }
 
 export function setAuthToken(token: string): void {
+  authGeneration += 1;
   try {
     localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
   } catch {
@@ -27,6 +29,7 @@ export function setAuthToken(token: string): void {
 }
 
 export function clearAuthToken(): void {
+  authGeneration += 1;
   try {
     localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
   } catch {
@@ -97,11 +100,13 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
   externalSignal?.addEventListener('abort', abortFromParent, { once: true });
 
   const token = !skipAuth ? getAuthToken() : null;
+  const requestAuthGeneration = authGeneration;
+  const explicitAuth = hasAuthorizationHeader(headers);
   const requestHeaders: Record<string, string> = {
     Accept: 'application/json',
     ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
   };
-  if (token && !hasAuthorizationHeader(headers)) {
+  if (token && !explicitAuth) {
     requestHeaders.Authorization = `Bearer ${token}`;
   }
   if (headers) {
@@ -127,7 +132,14 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
       }
     }
     if (!response.ok) {
-      if (response.status === 401 && !skipAuth) {
+      if (
+        response.status === 401 &&
+        !skipAuth &&
+        !explicitAuth &&
+        !controller.signal.aborted &&
+        requestAuthGeneration === authGeneration &&
+        token === getAuthToken()
+      ) {
         unauthorizedHandler?.();
       }
       throw new ApiError(response.status, errorMessage(payload, response.status), false, payload);

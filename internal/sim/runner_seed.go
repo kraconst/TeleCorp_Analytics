@@ -2,6 +2,7 @@ package sim
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -12,6 +13,14 @@ import (
 	"github.com/kraconst/GO_server/internal/usecase"
 	"golang.org/x/crypto/bcrypt"
 )
+
+func newSandboxCompany(name string) (domain.Company, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || !utf8.ValidString(name) || strings.IndexByte(name, 0) >= 0 || utf8.RuneCountInString(name) > 255 {
+		return domain.Company{}, fmt.Errorf("%w: invalid sandbox company name", domain.ErrValidation)
+	}
+	return domain.Company{Name: name, Timezone: "UTC", NoReplyThreshold: domain.DefaultNoReplyThreshold}, nil
+}
 
 type seeder struct {
 	registration   *postgres.UserStorage
@@ -34,6 +43,21 @@ func newSeeder(db *sqlx.DB, tokens *usecase.JWT) seeder {
 	return seed
 }
 
+// This check saves provider calls on known conflicts. The unique index still
+// arbitrates races with registrations made after the check.
+func (s seeder) checkLoginsAvailable(ctx context.Context, logins []Login) error {
+	for _, login := range logins {
+		_, err := s.users.GetByEmail(ctx, login.Email)
+		if err == nil {
+			return fmt.Errorf("%w: a sandbox login is already in use", domain.ErrConflict)
+		}
+		if !errors.Is(err, domain.ErrNotFound) {
+			return fmt.Errorf("check sandbox login availability: %w", err)
+		}
+	}
+	return nil
+}
+
 func (s seeder) owner(ctx context.Context, r *RunResult, company domain.Company, login Login) error {
 	const name = "Владелец песочницы"
 	if s.auth != nil {
@@ -46,10 +70,6 @@ func (s seeder) owner(ctx context.Context, r *RunResult, company domain.Company,
 	} else {
 		// Register atomically persists the company, employee, and hashed login
 		// even when token issuance is disabled.
-		company.Name = strings.TrimSpace(company.Name)
-		if company.Name == "" || utf8.RuneCountInString(company.Name) > 255 {
-			return fmt.Errorf("%w: invalid sandbox company name", domain.ErrValidation)
-		}
 		hash, err := bcrypt.GenerateFromPassword([]byte(login.Password), bcrypt.DefaultCost)
 		if err != nil {
 			return fmt.Errorf("hash sandbox owner password: %w", err)

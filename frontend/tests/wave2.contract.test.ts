@@ -1,5 +1,5 @@
 import { http, HttpResponse } from 'msw';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   cancelAccountConnect,
   confirmAccountConnect,
@@ -140,13 +140,30 @@ describe('Wave 2 frontend-to-backend contracts', () => {
     await expect(cancelAccountConnect(1, 7)).resolves.toEqual({ status: 'canceled' });
     await expect(disconnectAccount(1, 7)).resolves.toEqual({ status: 'disconnected', telegram_logout: 'done' });
 
-    await syncAccount(1, 7).catch((error: unknown) => {
-      expect(error).toBeInstanceOf(ApiError);
-      expect((error as ApiError).payload).toEqual({
+    await expect(syncAccount(1, 7)).rejects.toMatchObject({
+      payload: {
         error: 'Telegram sync ended after partial progress',
         result: { chats_processed: 4, new_messages: 19 },
-      });
+      },
     });
+  });
+
+  it('waits beyond the server sync processing deadline for the partial 504 result', async () => {
+    const result = { chats_processed: 4, new_messages: 19 };
+    server.use(
+      http.post('*/api/accounts/7/sync', () =>
+        HttpResponse.json({ error: 'Telegram sync timed out', result }, { status: 504 }),
+      ),
+    );
+    const timers = vi.spyOn(window, 'setTimeout');
+    try {
+      const request = syncAccount(1, 7);
+      expect(timers.mock.calls.some(([, ms]) => typeof ms === 'number' && ms > 605_000)).toBe(true);
+      await expect(request).rejects.toBeInstanceOf(ApiError);
+      await expect(request).rejects.toMatchObject({ status: 504, isTimeout: false, payload: { result } });
+    } finally {
+      timers.mockRestore();
+    }
   });
 
   it('wires company PATCH, alerts resolved archive, and server-side chats filters', async () => {
