@@ -21,7 +21,6 @@ import { Button } from '@/components/ui/Button';
 import { ErrorState, LoadingState } from '@/components/ui/States';
 import { AuthDialog, AuthRequiredScreen } from '@/features/auth/AuthDialog';
 import { CompanySettingsDialog } from '@/features/company/CompanySettingsDialog';
-import { DevSwitcher } from './DevSwitcher';
 import { DisconnectedAccountsBanner } from './DisconnectedAccountsBanner';
 
 const navigation = [
@@ -179,13 +178,10 @@ export function AppShell() {
               </Button>
             </div>
           ) : (
-            <div className="flex items-center gap-2">
-              <DevSwitcher />
-              <Button variant="secondary" size="sm" onClick={() => setAuthDialogOpen(true)}>
-                <LogIn className="size-4" />
-                <span className="hidden sm:inline">Войти</span>
-              </Button>
-            </div>
+            <Button variant="secondary" size="sm" onClick={() => setAuthDialogOpen(true)} aria-label="Войти">
+              <LogIn className="size-4" />
+              <span className="hidden sm:inline">Войти</span>
+            </Button>
           )}
         </header>
         <DisconnectedAccountsBanner

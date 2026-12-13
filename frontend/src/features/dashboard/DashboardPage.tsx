@@ -76,17 +76,19 @@ export function DashboardPage() {
   return (
     <div className="mx-auto max-w-[1600px] space-y-6 p-4 sm:p-6">
       <section className="flex flex-col justify-between gap-4 xl:flex-row xl:items-end">
-        <div>
+        <div className="min-w-0 flex-1">
           <p className="text-xs font-medium text-blue-600">Рабочая сводка</p>
           <h2 className="mt-1 font-display text-3xl font-medium text-stone-950">Состояние отдела</h2>
           <p className="mt-1 text-sm text-stone-500">Метрики за период и текущие риски — с переходом к конкретным диалогам</p>
         </div>
-        <div className="flex flex-wrap items-end gap-2 rounded-xl border border-stone-200 bg-white p-1">
-          <div className="flex gap-1">
+        <div className="flex min-w-0 flex-wrap items-end gap-2 rounded-xl border border-stone-200 bg-white p-2 xl:justify-end" role="group" aria-label="Период дашборда">
+          <div className="grid w-full grid-cols-3 gap-1 sm:w-auto">
             {[7, 30, 90].map((days) => <Button key={days} variant={from === getDateRange(days).from && to === getDateRange(days).to ? 'secondary' : 'ghost'} size="sm" onClick={() => { const next = getDateRange(days); updateRange(next.from, next.to); }}>{days} дней</Button>)}
           </div>
-          <label className="text-xs text-stone-500">С<Input type="date" className="mt-0.5 h-8 w-[136px] text-xs" value={range.from} onChange={(event) => updateRange(event.target.value, range.to)} /></label>
-          <label className="text-xs text-stone-500">По<Input type="date" className="mt-0.5 h-8 w-[136px] text-xs" value={range.to} onChange={(event) => updateRange(range.from, event.target.value)} /></label>
+          <div className="grid w-full min-w-0 grid-cols-2 gap-2 sm:w-auto">
+            <label className="flex min-w-0 flex-col gap-1 text-xs text-stone-500">С<Input type="date" className="h-8 px-2 text-xs sm:w-36" value={range.from} onChange={(event) => updateRange(event.target.value, range.to)} /></label>
+            <label className="flex min-w-0 flex-col gap-1 text-xs text-stone-500">По<Input type="date" className="h-8 px-2 text-xs sm:w-36" value={range.to} onChange={(event) => updateRange(range.from, event.target.value)} /></label>
+          </div>
         </div>
       </section>
       {!validRange && <ErrorState title="Некорректный период" description="Проверьте даты: начало периода должно быть не позже его окончания" />}
@@ -105,8 +107,8 @@ export function DashboardPage() {
           <p className={`mt-1 text-xs ${stats?.unanswered_chats ? 'text-red-600' : 'text-stone-500'}`}>сейчас · открыть очередь</p>
         </Link>
       </section>
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1.55fr)_minmax(320px,0.8fr)]">
-        <section className="rounded-xl border border-stone-200 bg-white">
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.55fr)_minmax(320px,0.8fr)]">
+        <section className="min-w-0 rounded-xl border border-stone-200 bg-white">
           <header className="flex items-center justify-between border-b border-stone-200 px-5 py-4">
             <div><h3 className="font-display text-sm font-medium text-stone-900">Рейтинг аккаунтов</h3><p className="mt-0.5 text-xs text-stone-500">Активность за выбранный период</p></div>
             <Button variant="ghost" size="sm" onClick={exportRatings} disabled={!sortedRatings.length}><Download className="size-4" /> CSV</Button>

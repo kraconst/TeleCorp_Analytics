@@ -1,9 +1,8 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation } from '@tanstack/react-query';
-import { KeyRound, ShieldCheck } from 'lucide-react';
+import { KeyRound } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
-import { minutesToDuration } from '@/api/adapters';
 import { loginUser, registerCompany } from '@/api/auth';
 import { ApiError } from '@/api/client';
 import { useToast } from '@/components/feedback/ToastProvider';
@@ -26,13 +25,12 @@ const registerSchema = z.object({
   email: z.string().trim().email('Введите корректный email').max(255),
   password: z.string().min(8, 'Минимум 8 символов').max(72, 'Максимум 72 символа'),
   timezone: z.string().trim().max(64),
-  noReplyThresholdMinutes: z.number().int().min(1, 'Минимум 1 минута').max(10080, 'Максимум 7 дней'),
 });
 type RegisterFormValues = z.infer<typeof registerSchema>;
 
 function authErrorText(error: Error): string {
   if (error instanceof ApiError && error.status === 503) {
-    return 'Авторизация отключена на сервере (не задан JWT_SECRET в .env). Задайте JWT_SECRET для входа или используйте Dev Session при AUTH_REQUIRED=false.';
+    return 'Авторизация сейчас недоступна на сервере. Обратитесь к администратору.';
   }
   return error.message;
 }
@@ -54,7 +52,6 @@ export function AuthForms({ onCancel }: { onCancel?: () => void }) {
       email: '',
       password: '',
       timezone: 'Europe/Moscow',
-      noReplyThresholdMinutes: 120,
     },
   });
 
@@ -74,7 +71,6 @@ export function AuthForms({ onCancel }: { onCancel?: () => void }) {
         email: values.email,
         password: values.password,
         timezone: values.timezone || undefined,
-        no_reply_threshold: minutesToDuration(values.noReplyThresholdMinutes),
       }),
     onSuccess: (result) => {
       loginWithToken(result.token, result.user, result.company);
@@ -201,31 +197,19 @@ export function AuthForms({ onCancel }: { onCancel?: () => void }) {
               </span>
             )}
           </label>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="block text-xs font-medium text-stone-600">
-              Часовой пояс
-              <Input
-                className="mt-2"
-                placeholder="Europe/Moscow"
-                {...registerForm.register('timezone')}
-              />
-            </label>
-            <label className="block text-xs font-medium text-stone-600">
-              Порог без ответа (мин)
-              <Input
-                className="mt-2 tabular-nums"
-                type="number"
-                min={1}
-                max={10080}
-                {...registerForm.register('noReplyThresholdMinutes', { valueAsNumber: true })}
-              />
-              {registerForm.formState.errors.noReplyThresholdMinutes && (
-                <span className="mt-1 block text-red-600">
-                  {registerForm.formState.errors.noReplyThresholdMinutes.message}
-                </span>
-              )}
-            </label>
-          </div>
+          <label className="block text-xs font-medium text-stone-600">
+            Часовой пояс
+            <Input
+              className="mt-2"
+              placeholder="Europe/Moscow"
+              {...registerForm.register('timezone')}
+            />
+            {registerForm.formState.errors.timezone && (
+              <span className="mt-1 block text-red-600">
+                {registerForm.formState.errors.timezone.message}
+              </span>
+            )}
+          </label>
           {registerMutation.isError && (
             <ErrorState description={authErrorText(registerMutation.error)} />
           )}
@@ -265,8 +249,6 @@ export function AuthDialog({
 }
 
 export function AuthRequiredScreen() {
-  const { dismissAuthRequired } = useDevSession();
-
   return (
     <div className="flex min-h-dvh items-center justify-center bg-[#f7f7f5] p-4">
       <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm">
@@ -282,14 +264,6 @@ export function AuthRequiredScreen() {
           </div>
         </div>
         <AuthForms />
-        <div className="flex items-center justify-between gap-2 border-t border-stone-200 bg-stone-50 px-5 py-3 text-xs text-stone-500">
-          <span className="flex items-center gap-1.5">
-            <ShieldCheck className="size-4 text-stone-500" /> Если на сервере AUTH_REQUIRED=false:
-          </span>
-          <Button variant="ghost" size="sm" onClick={dismissAuthRequired}>
-            Попробовать Dev Session
-          </Button>
-        </div>
       </div>
     </div>
   );

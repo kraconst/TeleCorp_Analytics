@@ -249,7 +249,7 @@ export function AlertsPage() {
       )}
       {session.role === 'manager' && !employeeId && (
         <p className="flex items-center gap-2 text-xs text-amber-700">
-          <BellRing className="size-4" /> Выберите сотрудника в Dev Session, чтобы увидеть только его алерты
+          <BellRing className="size-4" /> Обратитесь к владельцу компании для настройки доступа к алертам
         </p>
       )}
     </div>

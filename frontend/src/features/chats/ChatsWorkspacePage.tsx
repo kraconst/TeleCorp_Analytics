@@ -73,13 +73,17 @@ export function ChatsWorkspacePage() {
 
   useEffect(() => {
     if (filters.view !== 'split' || filters.chatId || filtered.length === 0) return;
-    if (window.matchMedia('(min-width: 768px)').matches) {
-      updateParams({ chat_id: filtered[0].id }, true);
-    }
+    const desktop = window.matchMedia('(min-width: 1024px)');
+    const selectFirstOnDesktop = () => {
+      if (desktop.matches) updateParams({ chat_id: filtered[0].id }, true);
+    };
+    selectFirstOnDesktop();
+    desktop.addEventListener('change', selectFirstOnDesktop);
+    return () => desktop.removeEventListener('change', selectFirstOnDesktop);
   }, [filters.view, filters.chatId, filtered, updateParams]);
 
   if (!enabled) {
-    return <EmptyState icon={UserRoundCheck} title="Выберите сотрудника" description="Для просмотра чатов в роли manager выберите сотрудника в Dev Session сверху" className="h-full" />;
+    return <EmptyState icon={UserRoundCheck} title="Сотрудник не назначен" description="Попросите владельца компании проверить настройки вашей учётной записи" className="h-full" />;
   }
 
   const resetFilters = () => setSearchParams(filters.view === 'kanban' ? { view: 'kanban' } : {});
@@ -103,12 +107,12 @@ export function ChatsWorkspacePage() {
         <div className="shrink-0 border-b border-red-200 bg-red-50 px-4 py-2 text-xs text-red-700">Не удалось загрузить порог компании: {companyQuery.error.message}. Просроченные чаты не показаны, чтобы не искажать выборку.</div>
       )}
       {filters.view === 'kanban' ? (
-        <div className="min-h-0 flex-1">
+        <div className="min-h-0 min-w-0 flex-1">
           <KanbanBoard companyId={session.companyId} chats={filtered} onOpen={(chatId) => updateParams({ view: undefined, chat_id: chatId })} />
         </div>
       ) : (
         <div className="flex min-h-0 min-w-0 flex-1">
-          <div className={`${filters.chatId ? 'hidden lg:flex' : 'flex'} h-full w-full min-w-0 shrink-0 overflow-hidden border-r border-stone-200 lg:w-[320px] xl:w-[360px]`}>
+          <div className={`${filters.chatId ? 'hidden lg:flex' : 'flex'} h-full w-full min-w-0 shrink-0 overflow-hidden border-r border-stone-200 lg:w-[clamp(16rem,28%,20rem)] min-[1440px]:w-[clamp(16rem,24%,22rem)]`}>
             <ChatListColumn
               chats={filtered}
               filters={{ ...filters, employeeId }}
@@ -131,7 +135,7 @@ export function ChatsWorkspacePage() {
             onOpenDetails={() => setDetailsOpen(true)}
             onBack={() => updateParams({ chat_id: undefined })}
           />
-          <aside className="hidden h-full w-[360px] shrink-0 border-l border-stone-200 bg-white min-[1440px]:block">
+          <aside className="hidden h-full w-[clamp(16rem,26%,24rem)] shrink-0 border-l border-stone-200 bg-white min-[1440px]:block" aria-label="Детали выбранного чата">
             <ChatRightPanel companyId={session.companyId} chatId={filters.chatId} allChats={allEnriched} />
           </aside>
           <Dialog open={detailsOpen} onOpenChange={setDetailsOpen} title="Детали чата" description="Саммари, контакт и аналитика" side="right">

@@ -4,6 +4,8 @@ import {
   CheckCircle2,
   Copy,
   ExternalLink,
+  Eye,
+  EyeOff,
   KeyRound,
   LoaderCircle,
   QrCode,
@@ -11,7 +13,7 @@ import {
   Smartphone,
   XCircle,
 } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
 import QRCode from 'qrcode';
 import {
   cancelAccountConnect,
@@ -26,7 +28,7 @@ import { Dialog } from '@/components/ui/Dialog';
 import { Input } from '@/components/ui/Input';
 import { ErrorState, LoadingState } from '@/components/ui/States';
 import { CONNECT_POLL_INTERVAL } from '@/config/env';
-import { useSharedNow } from '@/context/NowContext';
+import { useNow } from '@/hooks/useNow';
 import { displayUsername } from '@/lib/formatters';
 import type { Account, ConnectMode, ConnectState } from '@/types/api';
 
@@ -55,6 +57,13 @@ function connectErrorDescription(state: ConnectState): string {
   }
 }
 
+function QrExpiry({ expiresAt }: { expiresAt: string }) {
+  const now = useNow(1000);
+  const remaining = (Date.parse(expiresAt) - now.getTime()) / 1000;
+  if (!Number.isFinite(remaining)) return null;
+  return <span className="text-xs tabular-nums text-stone-500">{Math.max(0, Math.ceil(remaining))} сек</span>;
+}
+
 export function AccountConnectDialog({
   companyId,
   account,
@@ -68,9 +77,10 @@ export function AccountConnectDialog({
 }) {
   const queryClient = useQueryClient();
   const { showToast } = useToast();
-  const now = useSharedNow();
   const [code, setCode] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const passwordId = useId();
   const [qrImage, setQrImage] = useState<{ url: string; dataUrl: string } | null>(null);
   const [qrError, setQrError] = useState(false);
 
@@ -121,6 +131,7 @@ export function AccountConnectDialog({
     onSuccess: (next) => {
       setCode('');
       setPassword('');
+      setShowPassword(false);
       queryClient.setQueryData<ConnectState>(statusKey, next);
       if (next.state === 'active') {
         void queryClient.invalidateQueries({ queryKey: queryKeys.accounts(companyId) });
@@ -147,6 +158,7 @@ export function AccountConnectDialog({
     onSuccess: () => {
       setCode('');
       setPassword('');
+      setShowPassword(false);
       queryClient.setQueryData<ConnectState>(statusKey, { state: 'canceled' });
       void queryClient.invalidateQueries({ queryKey: queryKeys.accounts(companyId) });
       showToast('Подключение отменено');
@@ -157,10 +169,6 @@ export function AccountConnectDialog({
     currentState?.state === 'waiting_qr' ||
     currentState?.state === 'code_required' ||
     currentState?.state === '2fa_required';
-
-  const expiresInSeconds = currentState?.expires_at
-    ? Math.max(0, Math.round((new Date(currentState.expires_at).getTime() - now.getTime()) / 1000))
-    : null;
 
   const copyQrLink = async () => {
     if (!currentState?.qr_url) return;
@@ -181,6 +189,7 @@ export function AccountConnectDialog({
   const handleSubmitPassword = (event: FormEvent) => {
     event.preventDefault();
     if (!password) return;
+    setShowPassword(false);
     confirmMutation.mutate({ password });
   };
 
@@ -252,9 +261,7 @@ export function AccountConnectDialog({
               <span className="flex items-center gap-2 text-sm font-medium text-stone-900">
                 <LoaderCircle className="size-4 animate-spin text-blue-600" /> Отсканируйте QR-код в Telegram
               </span>
-              {expiresInSeconds !== null && (
-                <span className="text-xs tabular-nums text-stone-500">{expiresInSeconds} сек</span>
-              )}
+              {currentState.expires_at && <QrExpiry expiresAt={currentState.expires_at} />}
             </div>
             {currentState.qr_url && (
               <div className="space-y-3">
@@ -321,17 +328,32 @@ export function AccountConnectDialog({
               <KeyRound className="mt-0.5 size-4 shrink-0" />
               На аккаунте включена двухфакторная аутентификация (облачный пароль Telegram). Пароль не сохраняется на сервере.
             </div>
-            <label className="block text-xs font-medium text-stone-600">
-              Облачный пароль (2FA)
-              <Input
-                className="mt-2"
-                type="password"
-                autoComplete="off"
-                placeholder="Введите облачный пароль"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-              />
-            </label>
+            <div>
+              <label htmlFor={passwordId} className="block text-xs font-medium text-stone-600">
+                Облачный пароль (2FA)
+              </label>
+              <div className="relative mt-2">
+                <Input
+                  id={passwordId}
+                  className="pr-10"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="off"
+                  placeholder="Введите облачный пароль"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="absolute inset-y-0 right-0 h-full"
+                  aria-label={showPassword ? 'Скрыть пароль' : 'Показать пароль'}
+                  onClick={() => setShowPassword((visible) => !visible)}
+                >
+                  {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                </Button>
+              </div>
+            </div>
             <div className="flex justify-end gap-2">
               <Button type="submit" disabled={!password || busy}>
                 {confirmMutation.isPending ? 'Проверяем…' : 'Подтвердить 2FA'}

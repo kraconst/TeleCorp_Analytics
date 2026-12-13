@@ -24,8 +24,8 @@ function MediaLabel({ type }: { type: MediaType }) {
   }[type] ?? { label: 'Вложение', icon: File };
   const Icon = config.icon;
   return (
-    <span className="mb-2 flex items-center gap-2 text-xs font-medium opacity-75">
-      <Icon className="size-4" /> {config.label}
+    <span className="mb-2 flex items-center gap-2 text-xs font-medium opacity-75 [overflow-wrap:anywhere]">
+      <Icon className="size-4 shrink-0" /> {config.label}
     </span>
   );
 }
@@ -110,8 +110,8 @@ export function MessageStreamColumn({
         <div className="flex items-center gap-3">
           <Button variant="ghost" size="icon" className="size-8 lg:hidden" onClick={onBack} aria-label="Вернуться к списку"><ArrowLeft className="size-4" /></Button>
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <h2 className="truncate font-display text-sm font-medium text-stone-950 sm:text-base">{name}</h2>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <h2 className="min-w-0 font-display text-sm font-medium text-stone-950 [overflow-wrap:anywhere] sm:text-base">{name}</h2>
               {outsideFilter && <Badge className="border-amber-200 bg-amber-50 text-amber-800">Вне фильтра</Badge>}
             </div>
             <p className="mt-0.5 truncate text-xs text-stone-500">
@@ -177,7 +177,7 @@ export function MessageStreamColumn({
                     {newDay && <div className="my-4 text-center text-xs font-medium text-stone-500">{formatDay(message.sent_at)}</div>}
                     <div className={cn('flex', outgoing ? 'justify-end' : 'justify-start')}>
                       <article className={cn(
-                        'max-w-[88%] rounded-lg border px-3 py-2 text-sm shadow-[0_1px_1px_rgba(0,0,0,0.025)] sm:max-w-[78%]',
+                        'min-w-0 max-w-[88%] rounded-lg border px-3 py-2 text-sm shadow-[0_1px_1px_rgba(0,0,0,0.025)] sm:max-w-[78%]',
                         outgoing ? 'rounded-br-sm border-blue-200 bg-blue-50 text-blue-950' : 'rounded-bl-sm border-stone-200 bg-white text-stone-800',
                       )}>
                         {message.media_type && <MediaLabel type={message.media_type} />}

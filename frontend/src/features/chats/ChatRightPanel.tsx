@@ -69,7 +69,7 @@ function SummaryForm({ summary, onCancel, onSave, isPending }: {
         </Select>
       </label>
       <Input type="hidden" {...register('last_message_id', { valueAsNumber: true })} />
-      <div className="flex justify-end gap-2 border-t border-stone-200 pt-4">
+      <div className="flex flex-wrap justify-end gap-2 border-t border-stone-200 pt-4">
         <Button variant="ghost" onClick={onCancel}>Отмена</Button>
         <Button type="submit" disabled={isPending}>{isPending ? 'Сохраняем…' : 'Сохранить'}</Button>
       </div>
@@ -112,15 +112,13 @@ function SummaryTab({ companyId, chat }: { companyId: number; chat: ChatDetails 
   });
 
   return (
-    <div>
-      <div className="mb-4 flex justify-end">
-        <div className="flex flex-wrap justify-end gap-2">
-          {summary && !editing && <Button variant="ghost" size="sm" onClick={() => setEditing(true)}><Pencil className="size-4" /> Изменить</Button>}
-          <Button variant="ghost" size="sm" onClick={() => generateMutation.mutate()} disabled={generateMutation.isPending}>
-            <RefreshCw className={`size-4 ${generateMutation.isPending ? 'animate-spin' : ''}`} />
-            {generateMutation.isPending ? 'Генерируем…' : summary ? 'Обновить саммари' : 'Сгенерировать'}
-          </Button>
-        </div>
+    <div className="min-w-0">
+      <div className="mb-4 flex flex-wrap justify-end gap-1">
+        {summary && !editing && <Button variant="ghost" size="sm" className="px-2" onClick={() => setEditing(true)}><Pencil className="size-4" /> Изменить</Button>}
+        <Button variant="ghost" size="sm" className="px-2" onClick={() => generateMutation.mutate()} disabled={generateMutation.isPending}>
+          <RefreshCw className={`size-4 ${generateMutation.isPending ? 'animate-spin' : ''}`} />
+          {generateMutation.isPending ? 'Генерируем…' : summary ? 'Обновить саммари' : 'Сгенерировать'}
+        </Button>
       </div>
       {generationError && <ErrorState className="mb-4" title="Генерация не выполнена" description={generationError} onRetry={() => generateMutation.mutate()} />}
       {generateMutation.isPending && <LoadingState label="Сервер формирует саммари…" className="mb-4" />}
@@ -140,7 +138,7 @@ function SummaryTab({ companyId, chat }: { companyId: number; chat: ChatDetails 
           ].map(([label, value], index) => (
             <section key={label} className={index === 2 ? 'rounded-lg border border-blue-200 bg-blue-50/60 p-3' : 'border-l-2 border-stone-200 pl-3'}>
               <h4 className="text-xs font-medium text-stone-500">{label}</h4>
-              <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-5 text-stone-700">{value || 'Не заполнено'}</p>
+              <p className="mt-2 whitespace-pre-wrap text-sm leading-5 text-stone-700 [overflow-wrap:anywhere]">{value || 'Не заполнено'}</p>
             </section>
           ))}
         </div>
@@ -165,9 +163,9 @@ function ContactAnalyticsTab({ companyId, chat, allChats }: { companyId: number;
       <section>
         <h3 className="mb-3 text-xs font-medium text-stone-500">Контакт</h3>
         <div className="rounded-lg border border-stone-200 p-3">
-          <p className="text-sm font-medium text-stone-900">{contact?.name || `Контакт #${chat.contact_id}`}</p>
+          <p className="text-sm font-medium text-stone-900 [overflow-wrap:anywhere]">{contact?.name || `Контакт #${chat.contact_id}`}</p>
           <dl className="mt-3 space-y-2 text-xs">
-            <div className="flex justify-between gap-3"><dt className="text-stone-500">Username</dt><dd className="font-medium text-stone-700">{displayUsername(contact?.username)}</dd></div>
+            <div className="flex justify-between gap-3"><dt className="shrink-0 text-stone-500">Username</dt><dd className="min-w-0 text-right font-medium text-stone-700 [overflow-wrap:anywhere]">{displayUsername(contact?.username)}</dd></div>
             <div className="flex justify-between gap-3"><dt className="text-stone-500">Telegram ID</dt><dd className="font-medium tabular-nums text-stone-700">{contact?.telegram_user_id ?? '—'}</dd></div>
           </dl>
         </div>
@@ -189,7 +187,7 @@ function ContactAnalyticsTab({ companyId, chat, allChats }: { companyId: number;
                 ['Входящие', analytics.data.messages_in],
                 ['Исходящие', analytics.data.messages_out],
                 ['Медиа', analytics.data.media_messages],
-              ].map(([label, value]) => <div key={label} className="rounded-lg bg-stone-100 p-3 text-center"><p className="text-lg font-medium tabular-nums text-stone-900">{formatNumber(Number(value))}</p><p className="mt-0.5 text-xs text-stone-500">{label}</p></div>)}
+              ].map(([label, value]) => <div key={label} className="min-w-0 rounded-lg bg-stone-100 p-2 text-center [overflow-wrap:anywhere]"><p className="text-lg font-medium tabular-nums text-stone-900">{formatNumber(Number(value))}</p><p className="mt-0.5 text-xs text-stone-500">{label}</p></div>)}
             </div>
             <dl className="mt-3 divide-y divide-stone-100 rounded-lg border border-stone-200 px-3 text-xs">
               <div className="flex justify-between py-3"><dt className="text-stone-500">Среднее время ответа</dt><dd className="font-medium tabular-nums text-stone-800">{formatDuration(analytics.data.avg_response_seconds)}</dd></div>
@@ -228,10 +226,15 @@ export function ChatRightPanel({ companyId, chatId, allChats }: { companyId: num
   if (chatQuery.isError || !chatQuery.data) return <ErrorState className="m-4" description={chatQuery.error?.message ?? 'Чат не найден'} onRetry={() => void chatQuery.refetch()} />;
   const selectedName = chatQuery.data.contact?.name || allChats.find((item) => item.id === chatId)?.contact?.name || contactDisplayName({ contact: null, contact_id: chatQuery.data.contact_id });
   return (
-    <Tabs defaultValue="summary" className="flex h-full min-h-0 flex-col">
-      <div className="shrink-0 p-3 pb-0"><TabsList><TabsTrigger value="summary">Саммари</TabsTrigger><TabsTrigger value="analytics">Контакт и аналитика</TabsTrigger></TabsList></div>
+    <Tabs defaultValue="summary" className="flex h-full min-h-0 min-w-0 flex-col">
+      <div className="shrink-0 p-3 pb-0">
+        <TabsList>
+          <TabsTrigger className="min-w-0 px-2" value="summary">Саммари</TabsTrigger>
+          <TabsTrigger className="min-w-0 px-2" value="analytics">Контакт и аналитика</TabsTrigger>
+        </TabsList>
+      </div>
       <div className="sr-only" aria-live="polite">Детали чата: {selectedName}</div>
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-3 sm:p-4">
         <TabsContent value="summary"><SummaryTab companyId={companyId} chat={chatQuery.data} /></TabsContent>
         <TabsContent value="analytics"><ContactAnalyticsTab companyId={companyId} chat={chatQuery.data} allChats={allChats} /></TabsContent>
       </div>

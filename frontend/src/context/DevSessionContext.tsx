@@ -17,7 +17,7 @@ import {
   setUnauthorizedHandler,
 } from '@/api/client';
 import { queryKeys } from '@/api/queryKeys';
-import { DEFAULT_COMPANY_ID, DEV_SESSION_STORAGE_KEY } from '@/config/env';
+import { DEFAULT_COMPANY_ID } from '@/config/env';
 import type { ActiveUserRole, AuthUser, Company } from '@/types/api';
 
 export interface DevSession {
@@ -28,7 +28,6 @@ export interface DevSession {
 
 interface DevSessionContextValue {
   session: DevSession;
-  updateSession: (patch: Partial<DevSession>) => void;
   authUser: AuthUser | null;
   isAuthenticated: boolean;
   authLoading: boolean;
@@ -39,30 +38,13 @@ interface DevSessionContextValue {
   setAuthDialogOpen: (open: boolean) => void;
   loginWithToken: (token: string, user: AuthUser, company?: Company) => void;
   logout: () => void;
-  dismissAuthRequired: () => void;
 }
 
 const defaultSession: DevSession = { companyId: DEFAULT_COMPANY_ID, role: 'owner', employeeId: null };
 const DevSessionContext = createContext<DevSessionContextValue | null>(null);
 
-function loadSession(): DevSession {
-  try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(DEV_SESSION_STORAGE_KEY) ?? 'null');
-    if (!parsed || typeof parsed !== 'object') return defaultSession;
-    const value = parsed as Partial<DevSession>;
-    return {
-      companyId: Number.isSafeInteger(value.companyId) && (value.companyId ?? 0) > 0 ? value.companyId! : 1,
-      role: value.role === 'manager' ? 'manager' : 'owner',
-      employeeId: Number.isSafeInteger(value.employeeId) && (value.employeeId ?? 0) > 0 ? value.employeeId! : null,
-    };
-  } catch {
-    return defaultSession;
-  }
-}
-
 export function DevSessionProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
-  const [devSession, setDevSession] = useState<DevSession>(loadSession);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(() => Boolean(getAuthToken()));
   const [authCheckError, setAuthCheckError] = useState<string | null>(null);
@@ -121,24 +103,6 @@ export function DevSessionProvider({ children }: { children: ReactNode }) {
     verifyAuth();
   }, [endSession, verifyAuth]);
 
-  const updateSession = useCallback(
-    (patch: Partial<DevSession>) => {
-      void queryClient.cancelQueries();
-      queryClient.clear();
-      setDevSession((current) => {
-        const next = { ...current, ...patch };
-        if (next.role === 'owner') next.employeeId = null;
-        try {
-          localStorage.setItem(DEV_SESSION_STORAGE_KEY, JSON.stringify(next));
-        } catch {
-          // The session remains usable when storage is blocked.
-        }
-        return next;
-      });
-    },
-    [queryClient],
-  );
-
   const loginWithToken = useCallback(
     (token: string, user: AuthUser, company?: Company) => {
       authCheck.current?.abort();
@@ -161,12 +125,6 @@ export function DevSessionProvider({ children }: { children: ReactNode }) {
     endSession(authCheckError !== null);
   }, [authCheckError, endSession]);
 
-  const dismissAuthRequired = useCallback(() => {
-    void queryClient.cancelQueries();
-    queryClient.clear();
-    setAuthRequired(false);
-  }, [queryClient]);
-
   const session: DevSession = useMemo(
     () =>
       authUser
@@ -175,14 +133,13 @@ export function DevSessionProvider({ children }: { children: ReactNode }) {
             role: authUser.role,
             employeeId: authUser.role === 'owner' ? null : authUser.employee_id,
           }
-        : devSession,
-    [authUser, devSession],
+        : defaultSession,
+    [authUser],
   );
 
   const value = useMemo(
     () => ({
       session,
-      updateSession,
       authUser,
       isAuthenticated: Boolean(authUser),
       authLoading,
@@ -193,11 +150,9 @@ export function DevSessionProvider({ children }: { children: ReactNode }) {
       setAuthDialogOpen,
       loginWithToken,
       logout,
-      dismissAuthRequired,
     }),
     [
       session,
-      updateSession,
       authUser,
       authLoading,
       authCheckError,
@@ -206,7 +161,6 @@ export function DevSessionProvider({ children }: { children: ReactNode }) {
       authDialogOpen,
       loginWithToken,
       logout,
-      dismissAuthRequired,
     ],
   );
 
