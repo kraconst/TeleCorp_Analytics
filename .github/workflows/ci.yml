@@ -13,6 +13,21 @@ jobs:
   build-and-test:
     runs-on: ubuntu-latest
 
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: telecorp_ci
+          POSTGRES_PASSWORD: telecorp_ci
+          POSTGRES_DB: telecorp_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U telecorp_ci -d telecorp_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -24,7 +39,7 @@ jobs:
 
       - name: Check formatting (gofmt)
         run: |
-          unformatted="$(gofmt -l .)"
+          unformatted="$(git ls-files -z -- '*.go' | xargs -0 gofmt -l)"
           if [ -n "$unformatted" ]; then
             echo "The following Go files are not formatted with gofmt:"
             echo "$unformatted"
@@ -34,8 +49,42 @@ jobs:
       - name: Run go vet
         run: go vet ./...
 
-      - name: Run tests with race detector
-        run: go test -race ./...
+      - name: Run Go tests with race detector and PostgreSQL
+        shell: bash
+        env:
+          TEST_POSTGRES_DSN: postgres://telecorp_ci:telecorp_ci@127.0.0.1:5432/telecorp_ci?sslmode=disable
+        run: |
+          go test -race -count=1 -json ./... | tee go-test.json
+          python3 - <<'PY'
+          import json
+          import sys
+
+          package = "github.com/kraconst/GO_server/internal/storage/postgres"
+          required = {
+              "TestSeedMigrationRollbackPreservesCompanyData",
+              "TestAccountConstraintMigrationsScopeAndRepair",
+          }
+          passed, skipped = set(), set()
+          with open("go-test.json", encoding="utf-8") as results:
+              for line in results:
+                  event = json.loads(line)
+                  if event.get("Package") != package:
+                      continue
+                  action, test = event["Action"], event.get("Test")
+                  if action == "skip":
+                      skipped.add(test or package)
+                  elif action == "pass" and test:
+                      passed.add(test)
+
+          missing = required - passed
+          if skipped or missing:
+              for test in sorted(skipped):
+                  print(f"PostgreSQL test skipped: {test}", file=sys.stderr)
+              for test in sorted(missing):
+                  print(f"Required PostgreSQL test did not pass: {test}", file=sys.stderr)
+              sys.exit(1)
+          print("PostgreSQL regression tests passed with no skips in the storage package.")
+          PY
 
       - name: Build Go packages
         run: go build ./...
@@ -45,3 +94,39 @@ jobs:
 
       - name: Build Docker image
         run: docker build .
+
+  frontend:
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '^24.15.0'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Run Vitest
+        run: npm test -- --run
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright
+        run: npm run e2e
