@@ -29,8 +29,9 @@ async function mockBackend(page: Page, options: { secondAlert?: boolean; unknown
     const id = index + 1;
     return { id, chat_id: 1, telegram_message_id: id, direction: id % 2 ? 'in' : 'out', text: id === 120 ? 'Когда пришлёте счёт с НДС?' : `Сообщение ${id}`, media_type: null, sent_at: new Date(Date.UTC(2026, 10, 20, 9) + id * 60_000).toISOString() };
   });
-  let alertResolved = false;
-  let createdAccountPolls = 0;
+  let alertResolvedAt: string | null = null;
+  let accountConnectStarted = false;
+  let accountConnectPolls = 0;
 
   await page.route('**/api/**', async (route) => {
     const request = route.request();
@@ -47,11 +48,20 @@ async function mockBackend(page: Page, options: { secondAlert?: boolean; unknown
       accounts.push(account);
       return fulfill(route, account, 201);
     }
-    if (path === '/accounts/3' && request.method() === 'GET') {
-      createdAccountPolls += 1;
+    if (path === '/accounts/3/connect' && request.method() === 'POST') {
+      expect(request.postDataJSON()).toEqual({ mode: 'qr' });
+      accountConnectStarted = true;
+      return fulfill(route, { state: 'waiting_qr', qr_url: 'tg://login?token=test' });
+    }
+    if (path === '/accounts/3/connect/status' && request.method() === 'GET') {
+      if (!accountConnectStarted) return fulfill(route, { state: 'idle' });
+      accountConnectPolls += 1;
+      if (accountConnectPolls === 1) {
+        return fulfill(route, { state: 'waiting_qr', qr_url: 'tg://login?token=test' });
+      }
       const account = accounts.find((item) => item.id === 3)!;
-      if (createdAccountPolls > 1) account.status = 'active';
-      return fulfill(route, account);
+      account.status = 'active';
+      return fulfill(route, { state: 'active' });
     }
     const assignMatch = path.match(/^\/accounts\/(\d+)\/assign$/);
     if (assignMatch && request.method() === 'POST') {
@@ -71,12 +81,13 @@ async function mockBackend(page: Page, options: { secondAlert?: boolean; unknown
     if (path === '/analytics/dashboard') return fulfill(route, { messages_in: 1420, messages_out: 1180, active_chats: 85, new_contacts: 34, avg_response_time: 240_000_000_000, unanswered_chats: 1 });
     if (path === '/analytics/accounts') return fulfill(route, [{ account_id: 1, username: '@sales_anna', employee_name: 'Анна Ковалёва', messages_in: 850, messages_out: 720, total_messages: 1570, active_chats: 52, new_contacts: 21, avg_response_time: 180_000_000_000 }]);
     if (path === '/alerts') {
-      const activeAlerts = [{ id: 1, company_id: 1, chat_id: 1, type: 'no_reply', created_at: '2026-11-25T14:10:00Z', resolved_at: null }];
-      if (options.secondAlert) activeAlerts.push({ id: 2, company_id: 1, chat_id: 2, type: 'complaint', created_at: '2026-11-25T14:12:00Z', resolved_at: null });
-      return fulfill(route, alertResolved ? activeAlerts.filter((alert) => alert.id !== 1) : activeAlerts);
+      const alerts = [{ id: 1, company_id: 1, chat_id: 1, type: 'no_reply', created_at: '2026-11-25T14:10:00Z', resolved_at: alertResolvedAt }];
+      if (options.secondAlert) alerts.push({ id: 2, company_id: 1, chat_id: 2, type: 'complaint', created_at: '2026-11-25T14:12:00Z', resolved_at: null });
+      const resolved = url.searchParams.get('resolved') ?? 'false';
+      return fulfill(route, alerts.filter((alert) => resolved === 'all' || (resolved === 'true') === Boolean(alert.resolved_at)));
     }
     if (path === '/alerts/1/resolve' && request.method() === 'POST') {
-      alertResolved = true;
+      alertResolvedAt = new Date().toISOString();
       return fulfill(route, { status: 'resolved' });
     }
     if (path === '/chats/1/status' && request.method() === 'POST') {
@@ -131,13 +142,14 @@ test('older history decreases offset and keeps existing messages', async ({ page
   expect(backend.requestedMessageOffsets.slice(0, 2)).toEqual([70, 20]);
 });
 
-test('alert resolution updates active queue and session archive', async ({ page }) => {
+test('alert resolution updates the active queue and persists in the server archive', async ({ page }) => {
   await mockBackend(page);
   await page.goto('/alerts');
   await expect(page.getByRole('heading', { name: 'Алексей Смирнов', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Обработано' }).click();
   await expect(page.getByRole('heading', { name: 'Активных алертов нет' })).toBeVisible();
-  await page.getByRole('button', { name: /Обработанные в сессии/ }).click();
+  await page.getByRole('button', { name: /Архив\s+1/ }).click();
+  await page.reload();
   await expect(page.getByRole('heading', { name: 'Алексей Смирнов', exact: true })).toBeVisible();
   await expect(page.getByText('Обработан', { exact: true })).toBeVisible();
 });
@@ -171,9 +183,10 @@ test('kanban drag and drop moves a card to the exact target status', async ({ pa
   const backend = await mockBackend(page);
   await page.goto('/chats?view=kanban');
   const handle = page.getByRole('button', { name: 'Перетащить чат с Алексей Смирнов' });
+  const targetColumn = page.getByRole('region', { name: 'Ждём клиента', exact: true });
   await expect(handle).toBeVisible();
   const source = await handle.boundingBox();
-  const target = await page.getByRole('region', { name: 'Ждёт ответа', exact: true }).getByText('Перетащите карточку сюда').boundingBox();
+  const target = await targetColumn.getByText('Перетащите карточку сюда').boundingBox();
   expect(source).not.toBeNull();
   expect(target).not.toBeNull();
   await page.mouse.move(source!.x + source!.width / 2, source!.y + source!.height / 2);
@@ -182,19 +195,21 @@ test('kanban drag and drop moves a card to the exact target status', async ({ pa
   await page.mouse.up();
   await expect(page.getByText('Статус чата обновлён', { exact: true })).toBeVisible();
   expect(backend.chats[0].status).toBe('waiting_reply');
-  await expect(page.getByRole('region', { name: 'Ждёт ответа', exact: true }).getByText('Алексей Смирнов', { exact: true })).toBeVisible();
+  await expect(targetColumn.getByText('Алексей Смирнов', { exact: true })).toBeVisible();
 });
 
-test('account creation polls until the server reports active', async ({ page }) => {
+test('account creation opens QR enrollment and polls until the server reports active', async ({ page }) => {
   await mockBackend(page);
   await page.goto('/accounts');
   await page.getByRole('button', { name: 'Добавить аккаунт' }).click();
   await page.getByLabel('Номер телефона').fill('+79990001122');
   await page.getByLabel(/Username/).fill('@sales_new');
   await page.getByLabel('Ответственный').selectOption('2');
-  await page.getByRole('button', { name: 'Создать аккаунт' }).click();
-  await expect(page.getByRole('heading', { name: 'Ожидает серверного подключения' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Аккаунт активен' })).toBeVisible({ timeout: 10_000 });
+  await page.getByRole('button', { name: 'Создать и подключить' }).click();
+  const connect = page.getByRole('dialog', { name: 'Подключение Telegram-аккаунта' });
+  await connect.getByRole('button', { name: /QR/ }).click();
+  await expect(connect.getByText('Отсканируйте QR-код в Telegram', { exact: true })).toBeVisible();
+  await expect(connect.getByRole('heading', { name: 'Аккаунт успешно подключён' })).toBeVisible({ timeout: 10_000 });
 });
 
 test('employee deactivation reassigns linked accounts first', async ({ page }) => {
@@ -229,6 +244,51 @@ test('manager deep link to dashboard returns to own chats', async ({ page }) => 
   await expect(page.getByRole('heading', { name: 'Алексей Смирнов', exact: true })).toHaveCount(0);
 });
 
+test('session check preserves the token on 503 and network failure, then restores manager access', async ({ page }) => {
+  const tokenKey = 'telecorp.auth-token.v1';
+  await page.addInitScript(({ key }) => localStorage.setItem(key, 'manager-token'), { key: tokenKey });
+  const backend = await mockBackend(page);
+  let checks = 0;
+  await page.route('**/api/me', async (route) => {
+    checks += 1;
+    expect(route.request().headers().authorization).toBe('Bearer manager-token');
+    if (checks === 1) return fulfill(route, { error: 'Сервер временно недоступен' }, 503);
+    if (checks === 2) return route.abort('failed');
+    return fulfill(route, {
+      user: { id: 2, company_id: 1, role: 'manager', employee_id: 2, email: 'manager@example.invalid' },
+      company: { id: 1, name: 'ООО «Север»', timezone: 'Europe/Moscow', no_reply_threshold: 7_200_000_000_000 },
+    });
+  });
+
+  await page.goto('/dashboard');
+  await expect(page.getByRole('alert')).toContainText('Сервер временно недоступен');
+  expect(await page.evaluate((key) => localStorage.getItem(key), tokenKey)).toBe('manager-token');
+  expect(backend.accountRequests).toHaveLength(0);
+  await expect(page.getByRole('navigation')).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Повторить' }).click();
+  await expect(page.getByRole('alert')).toContainText('Не удалось связаться с сервером');
+  expect(await page.evaluate((key) => localStorage.getItem(key), tokenKey)).toBe('manager-token');
+  expect(backend.accountRequests).toHaveLength(0);
+
+  await page.getByRole('button', { name: 'Повторить' }).click();
+  await expect(page).toHaveURL(/\/chats$/);
+  await expect(page.getByText('manager@example.invalid', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Марина Белова', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Алексей Смирнов/ })).toHaveCount(0);
+});
+
+test('session check with 401 removes the token and requires sign-in', async ({ page }) => {
+  const tokenKey = 'telecorp.auth-token.v1';
+  await page.addInitScript(({ key }) => localStorage.setItem(key, 'expired-token'), { key: tokenKey });
+  const backend = await mockBackend(page);
+  await page.route('**/api/me', (route) => fulfill(route, { error: 'Требуется авторизация' }, 401));
+
+  await page.goto('/chats');
+  await expect(page.getByText('Сервер требует авторизацию по JWT')).toBeVisible();
+  expect(await page.evaluate((key) => localStorage.getItem(key), tokenKey)).toBeNull();
+  expect(backend.accountRequests).toHaveLength(0);
+});
 
 test('debounced search keeps keyboard focus and updates the URL', async ({ page }) => {
   await mockBackend(page);

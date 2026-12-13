@@ -62,4 +62,20 @@ describe('API client', () => {
     await expect(apiRequest('/auth/login', { method: 'POST', body: {}, skipAuth: true })).rejects.toMatchObject({ status: 401 });
     expect(onUnauthorized).toHaveBeenCalledTimes(1);
   });
+
+  it('ignores a delayed 401 from a previous auth session', async () => {
+    const onUnauthorized = vi.fn();
+    setUnauthorizedHandler(onUnauthorized);
+    setAuthToken('previous-token');
+    let respond!: (response: Response) => void;
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { respond = resolve; })));
+
+    const request = apiRequest('/me');
+    setAuthToken('current-token');
+    respond(new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 }));
+
+    await expect(request).rejects.toMatchObject({ status: 401 });
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(getAuthToken()).toBe('current-token');
+  });
 });

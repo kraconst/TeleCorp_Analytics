@@ -18,7 +18,7 @@ import { useDevSession } from '@/context/DevSessionContext';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
-import { LoadingState } from '@/components/ui/States';
+import { ErrorState, LoadingState } from '@/components/ui/States';
 import { AuthDialog, AuthRequiredScreen } from '@/features/auth/AuthDialog';
 import { CompanySettingsDialog } from '@/features/company/CompanySettingsDialog';
 import { DevSwitcher } from './DevSwitcher';
@@ -46,13 +46,15 @@ export function AppShell() {
     authUser,
     isAuthenticated,
     authLoading,
+    authCheckError,
+    retryAuthCheck,
     authRequired,
     authDialogOpen,
     setAuthDialogOpen,
     logout,
   } = useDevSession();
   const location = useLocation();
-  const canQuery = !authLoading && (!authRequired || isAuthenticated);
+  const canQuery = !authLoading && !authCheckError && (!authRequired || isAuthenticated);
   const accounts = useAccounts(session.companyId, canQuery);
   const alerts = useAlerts(session.companyId, { resolved: 'false' }, canQuery);
   const managerEmployeeId = session.role === 'manager' ? (session.employeeId ?? undefined) : undefined;
@@ -71,6 +73,17 @@ export function AppShell() {
 
   if (authLoading) {
     return <LoadingState label="Проверяем сессию…" className="h-dvh" />;
+  }
+
+  if (authCheckError !== null) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-[#f7f7f5] p-4">
+        <div className="w-full max-w-lg space-y-3">
+          <ErrorState title="Не удалось проверить сессию" description={authCheckError} onRetry={retryAuthCheck} />
+          <Button variant="secondary" onClick={logout}>Выйти</Button>
+        </div>
+      </div>
+    );
   }
 
   if (authRequired && !isAuthenticated) {

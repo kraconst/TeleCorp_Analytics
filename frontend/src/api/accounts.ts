@@ -116,6 +116,7 @@ export const syncAccount = (
 ) =>
   apiRequest<SyncResult>(withCompany(`/accounts/${accountId}/sync`, companyId), {
     method: 'POST',
-    timeoutMs: 120_000,
+    // SyncTimeout is 10 minutes on the API. Allow time for the response and proxy.
+    timeoutMs: 615_000,
     signal,
   });
