@@ -82,7 +82,8 @@ export function toDateInputValue(date: Date): string {
 export function getDateRange(days: number, now = new Date()) {
   const to = new Date(now);
   const from = new Date(now);
-  from.setDate(from.getDate() - days);
+  // The API includes both endpoints, so today already accounts for one day.
+  from.setDate(from.getDate() - (days - 1));
   return { from: toDateInputValue(from), to: toDateInputValue(to) };
 }
 
