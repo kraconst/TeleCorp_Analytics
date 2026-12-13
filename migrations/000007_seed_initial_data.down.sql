@@ -1,4 +1,4 @@
-DELETE FROM accounts WHERE company_id = 1;
-DELETE FROM account_assignments WHERE employee_id = 1;
-DELETE FROM employees WHERE company_id = 1;
-DELETE FROM companies WHERE id = 1;
+-- The seed inserts fixed IDs with ON CONFLICT DO NOTHING and records no
+-- provenance. These rows can predate the seed or hold real data and references.
+-- Preserve the rows and sequences when rolling back this data migration.
+SELECT 1;
