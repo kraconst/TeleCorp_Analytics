@@ -188,6 +188,17 @@ type ChatRepository interface {
 	UpdateAutoStatus(ctx context.Context, companyID, chatID int64, status domain.ChatStatus) error
 }
 
+// TagRepository stores a company catalog and tag assignments on accessible chats.
+type TagRepository interface {
+	ListTags(ctx context.Context, companyID int64) ([]domain.Tag, error)
+	CreateTag(ctx context.Context, tag domain.Tag) (*domain.Tag, error)
+	UpdateTag(ctx context.Context, companyID, id int64, patch domain.TagPatch) (*domain.Tag, error)
+	DeleteTag(ctx context.Context, companyID, id int64) error
+	AttachTag(ctx context.Context, companyID, chatID, tagID int64) error
+	DetachTag(ctx context.Context, companyID, chatID, tagID int64) error
+	ListChatTags(ctx context.Context, companyID, chatID int64) ([]domain.Tag, error)
+}
+
 // AccountDailyStatsRepository определяет контракт доступа к дневной аналитике аккаунтов.
 type AccountDailyStatsRepository interface {
 	Upsert(ctx context.Context, stats domain.AccountDailyStats) error

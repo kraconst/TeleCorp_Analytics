@@ -162,7 +162,7 @@ func (s *ChatStorage) ListByFilter(ctx context.Context, filter domain.ChatFilter
 	var qb strings.Builder
 	qb.WriteString(`SELECT c.id, c.account_id, c.contact_id, c.status, c.status_source, c.priority,
        c.last_message_at, c.awaiting_reply_since, c.unread_count,
-       COALESCE(lm.text, '') AS last_message_text
+       COALESCE(lm.text, '') AS last_message_text, ` + activeChatTagsJSON + ` AS tags_json
 FROM chats c
 JOIN accounts a ON c.account_id = a.id
 JOIN contacts ct ON c.contact_id = ct.id AND ct.company_id = a.company_id
@@ -195,6 +195,18 @@ LEFT JOIN LATERAL (
 	if filter.Priority != nil {
 		args = append(args, string(*filter.Priority))
 		fmt.Fprintf(&qb, " AND c.priority = $%d", len(args))
+	}
+	const hasTag = `EXISTS (
+		SELECT 1 FROM chat_tags ctg JOIN tags t ON t.id = ctg.tag_id AND t.company_id = a.company_id
+		WHERE ctg.chat_id = c.id AND ctg.state = 'active' AND t.slug = $%d
+	)`
+	for _, slug := range filter.Tags {
+		args = append(args, slug)
+		fmt.Fprintf(&qb, " AND "+hasTag, len(args))
+	}
+	for _, slug := range filter.ExcludeTags {
+		args = append(args, slug)
+		fmt.Fprintf(&qb, " AND NOT "+hasTag, len(args))
 	}
 	if filter.UnansweredOnly {
 		qb.WriteString(" AND c.awaiting_reply_since IS NOT NULL AND comp.no_reply_threshold >= 0 AND NOW() - c.awaiting_reply_since > (comp.no_reply_threshold / 1000000000.0) * INTERVAL '1 second'")
@@ -238,9 +250,21 @@ LEFT JOIN LATERAL (
 		fmt.Fprintf(&qb, " OFFSET $%d", len(args))
 	}
 
-	chats := make([]domain.Chat, 0)
-	if err := s.db.SelectContext(ctx, &chats, qb.String(), args...); err != nil {
+	var rows []struct {
+		domain.Chat
+		TagsJSON []byte `db:"tags_json"`
+	}
+	if err := s.db.SelectContext(ctx, &rows, qb.String(), args...); err != nil {
 		return nil, mapPgError(fmt.Errorf("list chats by filter: %w", err))
+	}
+	chats := make([]domain.Chat, 0, len(rows))
+	for _, row := range rows {
+		tags, err := decodeChatTags(row.TagsJSON)
+		if err != nil {
+			return nil, err
+		}
+		row.Chat.Tags = tags
+		chats = append(chats, row.Chat)
 	}
 	return chats, nil
 }

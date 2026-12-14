@@ -32,6 +32,8 @@ tags:
     description: Interactive Telegram QR/phone onboarding and disconnect (owner only)
   - name: Chats
     description: Dialog listing, filtering, details, and manual status updates
+  - name: Tags
+    description: Company tag catalog and manual chat assignments
   - name: Messages
     description: Chronological chat message history and per-chat analytics
   - name: Chat Summaries
@@ -911,8 +913,9 @@ paths:
       tags: [Companies]
       summary: Partially update company settings (owner of same company only)
       description: >-
-        Updates one or more of `name`, `timezone`, and `no_reply_threshold`
-        (nanoseconds). Requires at least one field. Rejects empty `name`,
+        Updates one or more of `name`, `timezone`, `no_reply_threshold`
+        (nanoseconds), `max_tags_per_company`, and `max_tags_per_chat`.
+        Requires at least one field. Rejects empty `name`,
         invalid IANA timezone or `"Local"`, and negative `no_reply_threshold`.
         When authenticated or `AUTH_REQUIRED=true`, `id` must match the
         owner's `company_id` (`403` otherwise).
@@ -1068,6 +1071,127 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /tags:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIDQuery'
+    get:
+      tags: [Tags]
+      summary: List company tags for the owner or a manager
+      responses:
+        '200':
+          description: Tag catalog sorted by name and ID. An empty catalog is an empty array.
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Tag'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    post:
+      tags: [Tags]
+      summary: Create a company tag (owner only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTagRequest'
+      responses:
+        '201':
+          description: Created tag
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tag'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /tags/{id}:
+    parameters:
+      - $ref: '#/components/parameters/PathID'
+      - $ref: '#/components/parameters/CompanyIDQuery'
+    patch:
+      tags: [Tags]
+      summary: Update a company tag (owner only)
+      description: The slug remains stable when the name changes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateTagRequest'
+      responses:
+        '200':
+          description: Updated tag
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tag'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    delete:
+      tags: [Tags]
+      summary: Delete a company tag and its chat assignments (owner only)
+      responses:
+        '200':
+          description: Deleted tag
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusResponse'
+              example: { status: deleted }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
   /chats:
     get:
       tags: [Chats]
@@ -1104,6 +1228,22 @@ paths:
           required: false
           schema:
             $ref: '#/components/schemas/ChatPriority'
+        - name: tag
+          in: query
+          description: Include chats with every supplied company tag slug. Repeat the parameter or separate slugs with commas. An unknown slug yields an empty result.
+          schema:
+            type: array
+            maxItems: 100
+            items:
+              $ref: '#/components/schemas/TagSlug'
+        - name: exclude_tag
+          in: query
+          description: Exclude chats with any supplied company tag slug. Repeat the parameter or separate slugs with commas. Unknown slugs have no effect.
+          schema:
+            type: array
+            maxItems: 100
+            items:
+              $ref: '#/components/schemas/TagSlug'
         - name: unanswered
           in: query
           required: false
@@ -1192,6 +1332,62 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ChatDetails'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /chats/{id}/tags/{tag_id}:
+    parameters:
+      - $ref: '#/components/parameters/PathID'
+      - $ref: '#/components/parameters/TagIDPath'
+      - $ref: '#/components/parameters/CompanyIDQuery'
+    put:
+      tags: [Tags]
+      summary: Attach a company tag to a chat
+      description: Idempotent. Managers may change tags on their assigned account chats.
+      responses:
+        '200':
+          description: Tag attached
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusResponse'
+              example: { status: attached }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    delete:
+      tags: [Tags]
+      summary: Remove a company tag from a chat
+      description: Idempotent. Managers may change tags on their assigned account chats.
+      responses:
+        '200':
+          description: Tag detached
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusResponse'
+              example: { status: detached }
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1638,6 +1834,14 @@ components:
         type: integer
         format: int64
         minimum: 1
+    TagIDPath:
+      name: tag_id
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
     CompanyIDQuery:
       name: company_id
       in: query
@@ -1823,7 +2027,7 @@ components:
 
     Company:
       type: object
-      required: [id, name, timezone, no_reply_threshold, created_at]
+      required: [id, name, timezone, no_reply_threshold, max_tags_per_company, max_tags_per_chat, created_at]
       properties:
         id:
           type: integer
@@ -1838,6 +2042,16 @@ components:
           format: int64
           minimum: 0
           description: Unanswered alert threshold in nanoseconds (`time.Duration`).
+        max_tags_per_company:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 100
+        max_tags_per_chat:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
         created_at:
           type: string
           format: date-time
@@ -1882,6 +2096,14 @@ components:
           format: int64
           minimum: 0
           description: Threshold in nanoseconds (`time.Duration`).
+        max_tags_per_company:
+          type: integer
+          minimum: 1
+          maximum: 500
+        max_tags_per_chat:
+          type: integer
+          minimum: 1
+          maximum: 100
 
     RegisterRequest:
       type: object
@@ -2246,6 +2468,63 @@ components:
       type: string
       enum: [low, normal, high]
 
+    TagColor:
+      type: string
+      enum: [slate, blue, emerald, amber, red, violet, orange]
+
+    TagSlug:
+      type: string
+      minLength: 1
+      maxLength: 64
+      description: Unicode letters or decimal digits separated by single hyphens or underscores. Stored lowercase and unique within the company.
+
+    Tag:
+      type: object
+      required: [id, company_id, name, slug, color, created_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        company_id:
+          type: integer
+          format: int64
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        slug:
+          $ref: '#/components/schemas/TagSlug'
+        color:
+          $ref: '#/components/schemas/TagColor'
+        created_at:
+          type: string
+          format: date-time
+
+    CreateTagRequest:
+      type: object
+      required: [name]
+      description: The server derives a slug from the name when omitted and uses slate when color is omitted.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        slug:
+          $ref: '#/components/schemas/TagSlug'
+        color:
+          $ref: '#/components/schemas/TagColor'
+
+    UpdateTagRequest:
+      type: object
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        color:
+          $ref: '#/components/schemas/TagColor'
+
     Chat:
       type: object
       required:
@@ -2257,6 +2536,7 @@ components:
         - priority
         - last_message_at
         - unread_count
+        - tags
       properties:
         id:
           type: integer
@@ -2285,6 +2565,10 @@ components:
           nullable: true
         unread_count:
           type: integer
+        tags:
+          type: array
+          items:
+            $ref: '#/components/schemas/Tag'
 
     ChatDetails:
       allOf:

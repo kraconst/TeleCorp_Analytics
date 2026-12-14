@@ -71,6 +71,7 @@ func TestChatStorage_ListByFilter_Postgres(t *testing.T) {
 	apply("000010_chat_search_trgm_indexes.up.sql")
 	// Verify idempotency of migration 000010.
 	apply("000010_chat_search_trgm_indexes.up.sql")
+	apply("000016_chat_tags.up.sql")
 
 	now := time.Now().UTC().Truncate(time.Second)
 	exec := func(query string, args ...any) {

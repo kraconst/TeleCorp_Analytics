@@ -963,7 +963,7 @@ func TestCompanyStorage_Update(t *testing.T) {
 	storage := postgres.NewCompanyStorage(db)
 	ctx := context.Background()
 
-	companyCols := []string{"id", "name", "timezone", "no_reply_threshold", "created_at"}
+	companyCols := []string{"id", "name", "timezone", "no_reply_threshold", "max_tags_per_company", "max_tags_per_chat", "created_at"}
 	createdAt := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
 
 	t.Run("empty patch returns domain.ErrValidation without querying db", func(t *testing.T) {
@@ -990,7 +990,7 @@ func TestCompanyStorage_Update(t *testing.T) {
 			capturedArgs = args
 			return &mockRows{
 				cols: companyCols,
-				vals: [][]driver.Value{{int64(7), "New Corp", "Europe/Moscow", int64(2 * time.Hour), createdAt}},
+				vals: [][]driver.Value{{int64(7), "New Corp", "Europe/Moscow", int64(2 * time.Hour), int64(100), int64(20), createdAt}},
 			}, nil
 		}
 
@@ -1004,7 +1004,7 @@ func TestCompanyStorage_Update(t *testing.T) {
 		}
 
 		cleanQ := strings.ToLower(strings.Join(strings.Fields(capturedQuery), " "))
-		if !strings.Contains(cleanQ, "update companies set name = $1 where id = $2 returning id, name, timezone, no_reply_threshold, created_at") {
+		if !strings.Contains(cleanQ, "update companies set name = $1 where id = $2 returning id, name, timezone, no_reply_threshold, max_tags_per_company, max_tags_per_chat, created_at") {
 			t.Errorf("unexpected query: %s", capturedQuery)
 		}
 		if len(capturedArgs) != 2 || capturedArgs[0] != "New Corp" || capturedArgs[1] != int64(7) {
@@ -1021,7 +1021,7 @@ func TestCompanyStorage_Update(t *testing.T) {
 			capturedArgs = args
 			return &mockRows{
 				cols: companyCols,
-				vals: [][]driver.Value{{int64(3), "Acme", "UTC", int64(threshold), createdAt}},
+				vals: [][]driver.Value{{int64(3), "Acme", "UTC", int64(threshold), int64(100), int64(20), createdAt}},
 			}, nil
 		}
 
@@ -1040,7 +1040,7 @@ func TestCompanyStorage_Update(t *testing.T) {
 		}
 
 		cleanQ := strings.ToLower(strings.Join(strings.Fields(capturedQuery), " "))
-		if !strings.Contains(cleanQ, "set name = $1, timezone = $2, no_reply_threshold = $3 where id = $4 returning id, name, timezone, no_reply_threshold, created_at") {
+		if !strings.Contains(cleanQ, "set name = $1, timezone = $2, no_reply_threshold = $3 where id = $4 returning id, name, timezone, no_reply_threshold, max_tags_per_company, max_tags_per_chat, created_at") {
 			t.Errorf("unexpected query: %s", capturedQuery)
 		}
 		if len(capturedArgs) != 4 || capturedArgs[0] != "Acme" || capturedArgs[1] != "UTC" || capturedArgs[2] != int64(threshold) || capturedArgs[3] != int64(3) {

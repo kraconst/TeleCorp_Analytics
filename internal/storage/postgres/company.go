@@ -49,7 +49,7 @@ func (s *CompanyStorage) Create(ctx context.Context, comp domain.Company) (int64
 
 func (s *CompanyStorage) GetByID(ctx context.Context, id int64) (*domain.Company, error) {
 	query := `
-		SELECT id, name, timezone, no_reply_threshold, created_at
+		SELECT id, name, timezone, no_reply_threshold, max_tags_per_company, max_tags_per_chat, created_at
 		FROM companies
 		WHERE id = $1
 	`
@@ -66,8 +66,8 @@ func (s *CompanyStorage) GetByID(ctx context.Context, id int64) (*domain.Company
 
 // Update partially updates company settings and returns the updated record.
 func (s *CompanyStorage) Update(ctx context.Context, id int64, patch domain.CompanyPatch) (*domain.Company, error) {
-	setClauses := make([]string, 0, 3)
-	args := make([]any, 0, 4)
+	setClauses := make([]string, 0, 5)
+	args := make([]any, 0, 6)
 
 	if patch.Name != nil {
 		args = append(args, *patch.Name)
@@ -81,6 +81,14 @@ func (s *CompanyStorage) Update(ctx context.Context, id int64, patch domain.Comp
 		args = append(args, int64(*patch.NoReplyThreshold))
 		setClauses = append(setClauses, fmt.Sprintf("no_reply_threshold = $%d", len(args)))
 	}
+	if patch.MaxTagsPerCompany != nil {
+		args = append(args, *patch.MaxTagsPerCompany)
+		setClauses = append(setClauses, fmt.Sprintf("max_tags_per_company = $%d", len(args)))
+	}
+	if patch.MaxTagsPerChat != nil {
+		args = append(args, *patch.MaxTagsPerChat)
+		setClauses = append(setClauses, fmt.Sprintf("max_tags_per_chat = $%d", len(args)))
+	}
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("%w: at least one field must be provided", domain.ErrValidation)
 	}
@@ -90,7 +98,7 @@ func (s *CompanyStorage) Update(ctx context.Context, id int64, patch domain.Comp
 		UPDATE companies
 		SET %s
 		WHERE id = $%d
-		RETURNING id, name, timezone, no_reply_threshold, created_at
+		RETURNING id, name, timezone, no_reply_threshold, max_tags_per_company, max_tags_per_chat, created_at
 	`, strings.Join(setClauses, ", "), len(args))
 
 	var comp domain.Company

@@ -41,6 +41,7 @@ type Chat struct {
 	LastMessageText    string       `json:"last_message_text,omitempty" db:"last_message_text"`
 	AwaitingReplySince *time.Time   `json:"awaiting_reply_since" db:"awaiting_reply_since"`
 	UnreadCount        int          `json:"unread_count" db:"unread_count"`
+	Tags               []Tag        `json:"tags" db:"-"`
 }
 
 const (
@@ -60,6 +61,8 @@ type ChatFilter struct {
 	From            *time.Time    `json:"from,omitempty"`
 	To              *time.Time    `json:"to,omitempty"`
 	Query           string        `json:"query,omitempty"`
+	Tags            []string      `json:"tags,omitempty"`
+	ExcludeTags     []string      `json:"exclude_tags,omitempty"`
 	SortBy          string        `json:"sort_by,omitempty"`
 	Limit           int           `json:"limit,omitempty"`
 	Offset          int           `json:"offset,omitempty"`

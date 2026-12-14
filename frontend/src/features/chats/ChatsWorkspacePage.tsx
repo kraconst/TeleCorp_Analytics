@@ -11,6 +11,7 @@ import { parseChatUrl, updateSearchParams } from '@/lib/chatSearchParams';
 import { KanbanBoard } from '@/features/kanban/KanbanBoard';
 import { ChatListColumn } from './ChatListColumn';
 import { ChatRightPanel } from './ChatRightPanel';
+import { TagCatalog, TagFilters } from './ChatTags';
 import { ChatsToolbar } from './ChatsToolbar';
 import { MessageStreamColumn } from './MessageStreamColumn';
 
@@ -31,6 +32,8 @@ export function ChatsWorkspacePage() {
       query: filters.query,
       unanswered: filters.unanswered,
       problematic: filters.problematic,
+      tags: filters.tags,
+      excludeTags: filters.excludeTags,
     },
     enabled,
   );
@@ -69,7 +72,7 @@ export function ChatsWorkspacePage() {
   }, now), [enriched, filters.unanswered, companyQuery.data?.noReplyThresholdMinutes, now]);
   const selectedItem = allEnriched.find((chat) => chat.id === filters.chatId);
   const outsideFilter = filters.chatId !== undefined && !filtered.some((chat) => chat.id === filters.chatId);
-  const hasFilters = Boolean(filters.status || filters.employeeId || filters.accountId || filters.query || filters.unanswered || filters.problematic);
+  const hasFilters = Boolean(filters.status || filters.employeeId || filters.accountId || filters.query || filters.unanswered || filters.problematic || filters.tags?.length || filters.excludeTags?.length);
 
   useEffect(() => {
     if (filters.view !== 'split' || filters.chatId || filtered.length === 0) return;
@@ -97,6 +100,15 @@ export function ChatsWorkspacePage() {
         hasFilters={hasFilters}
         onViewChange={(view) => updateParams({ view: view === 'split' ? undefined : 'kanban' })}
         onReset={resetFilters}
+        tagControls={<>
+          <TagFilters
+            companyId={session.companyId}
+            include={filters.tags ?? []}
+            exclude={filters.excludeTags ?? []}
+            onChange={(tags, excludeTags) => updateParams({ tag: tags.join(','), exclude_tag: excludeTags.join(',') })}
+          />
+          {session.role === 'owner' && <TagCatalog companyId={session.companyId} />}
+        </>}
       />
       {directoryError && (
         <div className="flex shrink-0 items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800" role="alert">

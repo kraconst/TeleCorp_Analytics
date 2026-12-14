@@ -17,6 +17,8 @@ export interface ServerChatFilters {
   priority?: ChatPriority;
   unanswered?: boolean;
   problematic?: boolean;
+  tags?: string[];
+  excludeTags?: string[];
   query?: string;
   from?: string;
   to?: string;
@@ -38,6 +40,8 @@ export const listChats = (
       priority: filters.priority,
       unanswered: filters.unanswered ? 'true' : undefined,
       problematic: filters.problematic ? 'true' : undefined,
+      tag: filters.tags?.join(',') || undefined,
+      exclude_tag: filters.excludeTags?.join(',') || undefined,
       q: filters.query?.trim() || undefined,
       from: filters.from,
       to: filters.to,

@@ -26,7 +26,7 @@ func (s *UserStorage) Register(ctx context.Context, company domain.Company, empl
 	const insertCompany = `
 		INSERT INTO companies (name, timezone, no_reply_threshold, created_at)
 		VALUES ($1, $2, $3, $4)
-		RETURNING id, name, timezone, no_reply_threshold, created_at
+		RETURNING id, name, timezone, no_reply_threshold, max_tags_per_company, max_tags_per_chat, created_at
 	`
 	var registeredCompany domain.Company
 	if err := tx.GetContext(ctx, &registeredCompany, insertCompany, company.Name, company.Timezone, int64(company.NoReplyThreshold), createdAt); err != nil {

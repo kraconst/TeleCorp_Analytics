@@ -21,6 +21,7 @@ import { contactDisplayName } from '@/lib/chatFilters';
 import { displayUsername, formatDateTime, formatDuration, formatNumber } from '@/lib/formatters';
 import { getStatusMeta, riskConfig } from '@/lib/statusConfig';
 import type { ChatDetails, ChatListItem, ChatSummary } from '@/types/api';
+import { ChatTagEditor } from './ChatTags';
 
 const summarySchema = z.object({
   topic: z.string().max(2000),
@@ -260,6 +261,7 @@ export function ChatRightPanel({ companyId, chatId, allChats }: { companyId: num
         {temporaryError && (
           <ErrorState className="mb-4" title="Не удалось обновить данные чата" description={error.message} onRetry={() => void chatQuery.refetch()} />
         )}
+        <ChatTagEditor key={chatId} companyId={companyId} chatId={chatId} assigned={chatQuery.data.tags ?? []} />
         <TabsContent value="summary"><SummaryTab companyId={companyId} chat={chatQuery.data} /></TabsContent>
         <TabsContent value="analytics"><ContactAnalyticsTab companyId={companyId} chat={chatQuery.data} allChats={allChats} /></TabsContent>
       </div>

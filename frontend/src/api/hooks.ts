@@ -8,6 +8,7 @@ import { getCompany } from './company';
 import { listContacts } from './contacts';
 import { listEmployees } from './employees';
 import { getChat, getChatAnalytics, listChats, type ServerChatFilters } from './chats';
+import { listTags } from './tags';
 import type { DateRange } from '@/types/api';
 
 function retryQuery(failureCount: number, error: Error) {
@@ -71,6 +72,16 @@ export function useChats(companyId: number, filters: ServerChatFilters = {}, ena
     queryKey: queryKeys.chats(companyId, filters),
     queryFn: ({ signal }) => listChats(companyId, filters, signal),
     enabled: enabled && companyId > 0,
+    retry: retryQuery,
+  });
+}
+
+export function useTags(companyId: number, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.tags(companyId),
+    queryFn: ({ signal }) => listTags(companyId, signal),
+    enabled: enabled && companyId > 0,
+    staleTime: 60_000,
     retry: retryQuery,
   });
 }

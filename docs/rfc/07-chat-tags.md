@@ -1,8 +1,10 @@
 # RFC 07: Теги диалогов и фильтрация по тегам
 
-- **Status:** Draft
+- **Status:** Manual tags implemented. AI suggestions pending.
 - **Date:** 2026-12-06
 - **Owner:** TeleCorp Analytics
+
+Первый этап включает ручной справочник, назначение и снятие тегов, фильтры и интерфейс. AI-рекомендации и исключение подтверждённых личных чатов из рабочих показателей идут отдельным этапом.
 
 ## 1. Фича
 
@@ -33,7 +35,7 @@
   - Повторное снятие отсутствующей на чате связи при существовании и чата, и тега в компании идемпотентно (`200 OK`).
   - Создание тега с уже существующим `slug` в компании → `409 Conflict`.
   - Удаление тега из справочника компании каскадно удаляет его привязки в `chat_tags`, не затрагивая чаты, сообщения, алерты и саммари.
-  - Фильтрация по несуществующему `tag` / `tag_id` или при отсутствии совпадений → `200 OK` и пустой JSON-массив `[]` (никогда `null`).
+  - Фильтрация по несуществующему включаемому `tag` или отсутствие совпадений дают `200 OK` и пустой JSON-массив `[]`. Несуществующий `exclude_tag` не исключает чаты.
   - Отключённый AI (`AI_API_KEY` пуст) не мешает созданию, назначению и фильтрации тегов.
 - **Non-goals:**
   - Перевод `chats.status` во множественное поле (массив статусов).
@@ -56,13 +58,13 @@
   - AI-пайплайн при применении `suggested_tags` фильтрует предложенные slug по существующему справочнику `tags` конкретной `companyID`.
 - **Затрагиваемые слои (Zone Impact Map):**
   - **In-Scope Zones (порядок выполнения):**
-    1. `zone-domain-migrations`: новая миграция `migrations/000013_chat_tags.{up,down}.sql`, модель `internal/domain/tag.go` (`Tag`, `TagColor`, `ChatTagSource`, `ChatTag`), расширение `internal/domain/chat.go` (`Chat.Tags []Tag`, `ChatFilter.Tags []string`, `ChatFilter.ExcludeTags []string`).
-    2. `zone-storage-postgres`: новый репозиторий `internal/storage/postgres/tag.go` (`TagStorage`), расширение `internal/storage/postgres/chat.go` (`ListByFilter` для фильтрации по `Tags`/`ExcludeTags` и подгрузки тегов чатов), тесты в `internal/storage/postgres/tag_test.go` и `internal/storage/postgres/chat_contact_test.go`.
-    3. `zone-usecase`: расширение `internal/usecase/interfaces.go` (`TagRepository`, опциональное поле `SuggestedTags []string` в `AIAnalysisResult`), новый `internal/usecase/tag.go`, обновление `internal/usecase/chat.go` (`GetDetails` / `ListByFilter` возвращают теги, пустой слайс инициализируется как `[]`), опциональная интеграция с `ChatSummaryUsecase` / `AlertUsecase` для применения авто-тегов, unit-тесты в `internal/usecase/tag_test.go`.
+    1. `zone-domain-migrations`: новая миграция `migrations/000016_chat_tags.{up,down}.sql`, модель `internal/domain/tag.go` (`Tag`, `TagColor`, `TagPatch`), теги и фильтры чатов, лимиты тегов в компании.
+    2. `zone-storage-postgres`: методы каталога и привязки тегов на существующем `ChatStorage`, фильтрация до пагинации, чтение лимитов при создании и обновлении компании.
+    3. `zone-usecase`: узкий интерфейс `TagRepository` для тегов в существующем `ChatUsecase`, проверка ролей и параметров, чтение тегов в списке и карточке.
     4. `zone-handler-api`: `internal/handler/tag.go`, расширение `internal/handler/handler.go` (роуты тегов и `parseChatFilter`), обновление `api/openapi.yaml`, тесты в `internal/handler/tag_test.go` и `internal/handler/rbac_test.go`.
     5. `zone-integrations`: расширение `internal/ai/prompt.go` и `internal/ai/parse.go` (`suggested_tags`) при включении авто-разметки тегами (опциональный шаг после основного API).
   - **Out of Scope (Do Not Touch):** `internal/telegram/`, `internal/config/`, `go.mod`, `go.sum`, `Dockerfile`, `docker-compose.yml`.
-  - **Integration blocker:** подключение нового `usecase.NewTagUsecase` к `handler.Handler` и при необходимости к `summaryUsecase` затрагивает composition root `cmd/app/main.go`, который не входит в coder-зоны и выполняется отдельно на этапе интеграции.
+  - Для ручного этапа используются существующие `ChatStorage`, `ChatUsecase` и `CompanyUsecase`, уже подключённые в `cmd/app/main.go`.
 - **Зависимости и интерфейсы:** `handler -> usecase -> domain`, `storage/postgres -> domain`, `ai -> usecase/domain`. Внешних сетевых зависимостей для ручных тегов нет.
 - **Ошибки:**
   - Пустое/слишком длинное имя, невалидный `slug`/`color`, некорректный ID → `domain.ErrValidation` → `400 Bad Request`.
@@ -74,7 +76,7 @@
 - **Фоновые задачи:** отдельные воркеры не требуются; возможные авто-теги применяются внутри уже существующей очереди `summaryUsecase` по аналогии с `ApplyAIAnalysis`.
 - **Таймауты и внешние отказы:** `ctx` HTTP-запроса пробрасывается в `usecase` и PostgreSQL; ошибка применения AI-тегов логируется как частичный успех и не отменяет сохранение уже сформированного саммари.
 - **Открытые вопросы:** нет (решения зафиксированы: лимиты настраиваются компанией через `max_tags_per_company` и `max_tags_per_chat`; ручное снятие AI-тега ставит `muted`; справочник тегов компании передаётся в LLM динамически в `AnalyzeChatInput.AvailableTags`).
-- **Ожидаемые проверки:** `go fmt ./...`, `go vet ./...`, `go test -race -count=1 ./...`, `go build ./...`, проверка обратимости миграций `000013` (`up -> down -> up`), живые интеграционные тесты PostgreSQL для `company_id` и RBAC `owner`/`manager`, контрактные тесты `httptest` + обновление `api/openapi.yaml`.
+- **Ожидаемые проверки:** форматирование, `go vet ./...`, `go test -race -count=1 ./...`, `go build ./...`, проверка обратимости миграции `000016`, интеграционные тесты PostgreSQL на изоляцию компаний и права, контрактные тесты HTTP и проверки фронтенда.
 
 ## 4. Контракты
 
@@ -102,7 +104,7 @@
 - **Request body:** `{ "name"?: string, "color"?: string }` (должно быть задано хотя бы одно поле).
 - **Response body:** обновлённый объект `Tag`.
 - **Success status:** `200 OK`.
-- **Ошибки:** `400` (`ErrValidation`), `401`, `403`, `404` (тег не найден в компании), `409` (конфликт `slug`, если обновляется), `500`.
+- **Ошибки:** `400` (`ErrValidation`), `401`, `403`, `404` (тег не найден в компании), `500`. При переименовании `slug` сохраняется, чтобы продолжали работать ссылки и сохранённые фильтры.
 - **Совместимость:** новый endpoint.
 
 ### 4.4. `DELETE /tags/:id` (только `owner`)
@@ -126,11 +128,11 @@
 ### 4.6. Расширение `GET /chats` и `GET /chats/:id`
 - **Метод и путь:** `GET /chats`, `GET /chats/:id`.
 - **Новые query-параметры в `GET /chats`:**
-  - `tag`: строковый `slug` (допустимо повторять параметр или передавать через запятую; фильтрация через пересечение/существование тега, пустое значение игнорируется; невалидный `slug` → `400`).
-  - `exclude_tag`: строковый `slug` (исключает чаты, содержащие указанный тег, например `exclude_tag=личное`; пустое значение игнорируется).
+  - `tag`: строковый `slug`. Повторяемые параметры или значения через запятую выбирают чаты со всеми указанными тегами. Пустое значение игнорируется, невалидное даёт `400`.
+  - `exclude_tag`: строковый `slug`. Повторяемые параметры или значения через запятую исключают чаты, содержащие хотя бы один указанный тег. Пустое значение игнорируется, невалидное даёт `400`.
 - **Изменения Response body:** в элементах `GET /chats` и в ответе `GET /chats/:id` добавляется поле `"tags": Tag[]` (для обратной совместимости всегда возвращается массив `[]`, никогда `null`).
 - **Совместимость:** полностью обратно совместимо для существующих клиентов, игнорирующих новые поля.
-- **Внутренние Go-интерфейсы (`internal/usecase/interfaces.go`):** новый `TagRepository` (`Create`, `ListByCompany`, `GetByID`, `Update`, `Delete`, `AttachToChat`, `DetachFromChat`, `ListByChatIDs`), а также `AIAnalysisResult.SuggestedTags []string` (опционально для AI-этапа).
+- **Внутренние Go-интерфейсы (`internal/usecase/interfaces.go`):** `TagRepository` с методами `ListTags`, `CreateTag`, `UpdateTag`, `DeleteTag`, `AttachTag`, `DetachTag` и `ListChatTags`. Передача предложений AI входит в следующий этап.
 
 ## 5. Схема БД
 
@@ -139,8 +141,8 @@
   - `accounts` (`id`, `company_id`, `employee_id`) — изоляция компании и сотрудника для чатов.
   - `chats` (`id`, `account_id`, `status`) — целевой чат для привязки тегов.
 - **Новые таблицы и миграции:**
-  - `migrations/000013_chat_tags.up.sql`
-  - `migrations/000013_chat_tags.down.sql`
+  - `migrations/000016_chat_tags.up.sql`
+  - `migrations/000016_chat_tags.down.sql`
 - **Столбцы:**
   - Таблица `tags`:
     - `id BIGSERIAL PRIMARY KEY`
@@ -171,5 +173,5 @@
   - `idx_tags_company_name` на `tags (company_id, name, id)` для быстрого вывода справочника компании.
   - `idx_chat_tags_tag_id_chat_id` на `chat_tags (tag_id, chat_id)` для фильтрации `GET /chats?tag=...` и `exclude_tag`.
 - **Company scope и связи:** `tags` напрямую привязана к `companies.id`; `chat_tags` не имеет собственного поля `company_id`, поэтому изоляция обеспечивается проверкой на уровне `usecase`/`storage` в одном SQL-запросе через `chats -> accounts.company_id = tags.company_id` (межкомпанийные привязки невозможны).
-- **Up/down-стратегия:** `000013_chat_tags.up.sql` создаёт таблицы и индексы с `IF NOT EXISTS`; `000013_chat_tags.down.sql` удаляет `DROP TABLE IF EXISTS chat_tags;` и затем `DROP TABLE IF EXISTS tags;`.
+- **Up/down-стратегия:** `000016_chat_tags.up.sql` добавляет лимиты компании, таблицы и индексы. Откат удаляет привязки, справочник и колонки лимитов.
 - **Существующие данные:** не затрагиваются (таблица `chats` и колонка `chats.status` не изменяются, существующие диалоги автоматически имеют пустой список тегов `[]`).

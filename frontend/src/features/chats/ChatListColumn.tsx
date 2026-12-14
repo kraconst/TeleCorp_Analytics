@@ -11,6 +11,7 @@ import { displayUsername, formatRelativeTime, formatWaitingTime } from '@/lib/fo
 import { chatStatusConfig, chatStatusOrder, getStatusMeta, priorityConfig } from '@/lib/statusConfig';
 import { cn } from '@/lib/utils';
 import type { Account, ChatListItem, ChatStatus, Employee } from '@/types/api';
+import { ChatTagBadges } from './ChatTags';
 
 function SearchInput({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   const timer = useRef<number | undefined>(undefined);
@@ -184,6 +185,7 @@ export function ChatListColumn({
                       {chat.priority === 'high' && <Badge className={priorityConfig.high.className}>Высокий</Badge>}
                       {chat.unread_count > 0 && <span className="rounded-md bg-blue-600 px-2 py-0.5 text-xs font-medium tabular-nums text-white">{chat.unread_count}</span>}
                     </div>
+                    <ChatTagBadges tags={chat.tags} />
                     {chat.awaiting_reply_since && (
                       <p className={cn('mt-2 flex items-center gap-1 text-xs tabular-nums text-stone-500', isOverdue && 'font-medium text-red-700')}>
                         <Timer className="size-4 shrink-0" /> Клиент ждёт ответа {formatWaitingTime(chat.awaiting_reply_since, now)}

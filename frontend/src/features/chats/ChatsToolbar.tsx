@@ -1,4 +1,5 @@
 import { Columns3, Download, List, RotateCcw } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { Button } from '@/components/ui/Button';
 import { downloadCsv } from '@/lib/csv';
 import { displayUsername, formatDateTime } from '@/lib/formatters';
@@ -13,12 +14,14 @@ export function ChatsToolbar({
   hasFilters,
   onViewChange,
   onReset,
+  tagControls,
 }: {
   view: ChatView;
   chats: ChatListItem[];
   hasFilters: boolean;
   onViewChange: (view: ChatView) => void;
   onReset: () => void;
+  tagControls: ReactNode;
 }) {
   const exportChats = () => {
     downloadCsv(
@@ -53,8 +56,9 @@ export function ChatsToolbar({
         </div>
         <span className="hidden text-xs tabular-nums text-stone-500 sm:inline">{chats.length} чатов</span>
       </div>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         {hasFilters && <Button variant="ghost" size="sm" onClick={onReset}><RotateCcw className="size-4" /> Сбросить</Button>}
+        {tagControls}
         <Button variant="secondary" size="sm" onClick={exportChats} disabled={chats.length === 0}>
           <Download className="size-4" /> CSV
         </Button>

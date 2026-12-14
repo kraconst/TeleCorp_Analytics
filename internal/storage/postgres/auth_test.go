@@ -31,7 +31,8 @@ func TestAuthStorageRegistrationAndInvitationPostgres(t *testing.T) {
 		t.Fatalf("register company: %v", err)
 	}
 	if registeredCompany.ID == 0 || registeredCompany.Name != company.Name || registeredCompany.Timezone != company.Timezone ||
-		registeredCompany.NoReplyThreshold != company.NoReplyThreshold || registeredCompany.CreatedAt.IsZero() {
+		registeredCompany.NoReplyThreshold != company.NoReplyThreshold || registeredCompany.CreatedAt.IsZero() ||
+		registeredCompany.MaxTagsPerCompany != domain.DefaultMaxTagsPerCompany || registeredCompany.MaxTagsPerChat != domain.DefaultMaxTagsPerChat {
 		t.Fatalf("unexpected registered company: %+v", registeredCompany)
 	}
 	if registeredOwner.ID == 0 || registeredOwner.CompanyID != registeredCompany.ID || registeredOwner.Email != "owner@example.test" ||
@@ -154,7 +155,7 @@ func newAuthTestDB(t *testing.T) (context.Context, *sqlx.DB) {
 	cfg.RuntimeParams["search_path"] = schema
 	db := sqlx.NewDb(stdlib.OpenDB(*cfg), "pgx")
 	t.Cleanup(func() { db.Close() })
-	for _, migration := range []string{"000001_init_schema.up.sql", "000003_create_contacts_and_chats.up.sql", "000011_auth_and_access_logs.up.sql"} {
+	for _, migration := range []string{"000001_init_schema.up.sql", "000003_create_contacts_and_chats.up.sql", "000011_auth_and_access_logs.up.sql", "000016_chat_tags.up.sql"} {
 		content, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", migration))
 		if err != nil {
 			t.Fatal(err)

@@ -12,6 +12,7 @@ import (
 
 func TestClientReplyWaitStorageClosureAndRenewal(t *testing.T) {
 	ctx, db := newTelegramSyncTestDB(t)
+	applyTagMigration(t, ctx, db, "up")
 	syncRepo := postgres.NewTelegramSyncStorage(db)
 	messages := postgres.NewMessageStorage(db)
 	chats := postgres.NewChatStorage(db)

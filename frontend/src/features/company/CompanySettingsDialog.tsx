@@ -22,6 +22,8 @@ const companySchema = z.object({
     .int('Укажите целое число минут')
     .min(1, 'Минимум 1 минута')
     .max(10080, 'Максимум 7 дней (10080 мин)'),
+  maxTagsPerCompany: z.number().int().min(1).max(500),
+  maxTagsPerChat: z.number().int().min(1).max(100),
 });
 type CompanyFormValues = z.infer<typeof companySchema>;
 
@@ -37,13 +39,15 @@ function CompanySettingsForm({
   const {
     register,
     handleSubmit,
-    formState: { errors },
+    formState: { dirtyFields, errors },
   } = useForm<CompanyFormValues>({
     resolver: zodResolver(companySchema),
     defaultValues: {
       name: company.name,
       timezone: company.timezone || 'Europe/Moscow',
       noReplyThresholdMinutes: Math.max(1, Math.round(company.noReplyThresholdMinutes)),
+      maxTagsPerCompany: company.max_tags_per_company ?? 100,
+      maxTagsPerChat: company.max_tags_per_chat ?? 20,
     },
   });
 
@@ -53,6 +57,8 @@ function CompanySettingsForm({
         name: values.name,
         timezone: values.timezone,
         no_reply_threshold: minutesToDuration(values.noReplyThresholdMinutes),
+        max_tags_per_company: dirtyFields.maxTagsPerCompany ? values.maxTagsPerCompany : undefined,
+        max_tags_per_chat: dirtyFields.maxTagsPerChat ? values.maxTagsPerChat : undefined,
       }),
     onSuccess: async (updated) => {
       queryClient.setQueryData(queryKeys.company(company.id), updated);
@@ -94,6 +100,18 @@ function CompanySettingsForm({
           </span>
         )}
       </label>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="block text-xs font-medium text-stone-600">
+          Лимит тегов в компании
+          <Input className="mt-2" type="number" min={1} max={500} {...register('maxTagsPerCompany', { valueAsNumber: true })} />
+          {errors.maxTagsPerCompany && <span className="mt-1 block text-red-600">Укажите от 1 до 500</span>}
+        </label>
+        <label className="block text-xs font-medium text-stone-600">
+          Лимит тегов на чат
+          <Input className="mt-2" type="number" min={1} max={100} {...register('maxTagsPerChat', { valueAsNumber: true })} />
+          {errors.maxTagsPerChat && <span className="mt-1 block text-red-600">Укажите от 1 до 100</span>}
+        </label>
+      </div>
       {mutation.isError && <ErrorState description={mutation.error.message} />}
       <div className="flex justify-end gap-2 border-t border-stone-200 pt-4">
         <Button variant="ghost" onClick={onClose} disabled={mutation.isPending}>
@@ -134,7 +152,7 @@ export function CompanySettingsDialog({
           />
         ) : company.data ? (
           <CompanySettingsForm
-            key={`${company.data.id}-${company.data.name}-${company.data.timezone}-${company.data.noReplyThresholdMinutes}`}
+            key={`${company.data.id}-${company.data.name}-${company.data.timezone}-${company.data.noReplyThresholdMinutes}-${company.data.max_tags_per_company}-${company.data.max_tags_per_chat}`}
             company={company.data}
             onClose={() => onOpenChange(false)}
           />

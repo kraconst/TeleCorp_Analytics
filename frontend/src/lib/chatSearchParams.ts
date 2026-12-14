@@ -14,6 +14,11 @@ function positiveInteger(value: string | null): number | undefined {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
 
+function tagSlugs(params: URLSearchParams, name: string): string[] | undefined {
+  const tags = [...new Set(params.getAll(name).flatMap((value) => value.split(',')).map((slug) => slug.trim()).filter(Boolean))];
+  return tags.length > 0 ? tags : undefined;
+}
+
 export function parseChatUrl(params: URLSearchParams): ParsedChatUrl {
   const statusValue = params.get('status');
   return {
@@ -24,6 +29,8 @@ export function parseChatUrl(params: URLSearchParams): ParsedChatUrl {
     query: params.get('q')?.trim() || undefined,
     unanswered: params.get('unanswered') === 'true' || undefined,
     ...(params.get('problematic') === 'true' ? { problematic: true } : {}),
+    ...(params.has('tag') ? { tags: tagSlugs(params, 'tag') } : {}),
+    ...(params.has('exclude_tag') ? { excludeTags: tagSlugs(params, 'exclude_tag') } : {}),
     chatId: positiveInteger(params.get('chat_id')),
   };
 }

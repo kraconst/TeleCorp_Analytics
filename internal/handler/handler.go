@@ -186,9 +186,11 @@ type createCompanyRequest struct {
 }
 
 type updateCompanyRequest struct {
-	Name             *string `json:"name"`
-	Timezone         *string `json:"timezone"`
-	NoReplyThreshold *int64  `json:"no_reply_threshold"`
+	Name              *string `json:"name"`
+	Timezone          *string `json:"timezone"`
+	NoReplyThreshold  *int64  `json:"no_reply_threshold"`
+	MaxTagsPerCompany *int    `json:"max_tags_per_company"`
+	MaxTagsPerChat    *int    `json:"max_tags_per_chat"`
 }
 
 type createUserRequest struct {
@@ -280,6 +282,14 @@ func (h *Handler) InitRoutes() *gin.Engine {
 	r.GET("/chats", h.ListChats)
 	r.GET("/chats/:id", h.GetChatByID)
 	r.POST("/chats/:id/status", h.UpdateChatStatus)
+	r.PUT("/chats/:id/tags/:tag_id", h.AttachChatTag)
+	r.DELETE("/chats/:id/tags/:tag_id", h.DetachChatTag)
+
+	// Tags
+	r.GET("/tags", h.ListTags)
+	r.POST("/tags", ownerOnly, h.CreateTag)
+	r.PATCH("/tags/:id", ownerOnly, h.UpdateTag)
+	r.DELETE("/tags/:id", ownerOnly, h.DeleteTag)
 
 	// Chat Summaries
 	r.GET("/chats/:id/summary", h.GetChatSummary)
@@ -827,11 +837,13 @@ func (h *Handler) parseChatFilter(c *gin.Context) (domain.ChatFilter, error) {
 	}
 
 	filter := domain.ChatFilter{
-		CompanyID: claims.CompanyID,
-		Query:     strings.TrimSpace(c.Query("q")),
-		SortBy:    domain.ChatSortLastMessage,
-		Limit:     50,
-		Offset:    0,
+		CompanyID:   claims.CompanyID,
+		Query:       strings.TrimSpace(c.Query("q")),
+		SortBy:      domain.ChatSortLastMessage,
+		Limit:       50,
+		Offset:      0,
+		Tags:        c.QueryArray("tag"),
+		ExcludeTags: c.QueryArray("exclude_tag"),
 	}
 
 	if s := c.Query("status"); s != "" {
@@ -965,7 +977,21 @@ func utcDayStart(t time.Time) time.Time {
 	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
 }
 
+// mockAccountForCompany reads the demo accounts while the caller holds mockMu.
+func mockAccountForCompany(accountID, companyID int64) *domain.Account {
+	for i := range mockAccounts {
+		account := &mockAccounts[i]
+		if account.ID == accountID && account.CompanyID == companyID {
+			return account
+		}
+	}
+	return nil
+}
+
 func (h *Handler) filterMockChats(filter domain.ChatFilter) []domain.Chat {
+	if len(filter.Tags) != 0 {
+		return []domain.Chat{}
+	}
 	lowerQuery := strings.ToLower(filter.Query)
 
 	var activeAlertChats map[int64]bool
@@ -976,13 +1002,7 @@ func (h *Handler) filterMockChats(filter domain.ChatFilter) []domain.Chat {
 	mockMu.RLock()
 	res := make([]domain.Chat, 0)
 	for _, chat := range mockChats {
-		var chatAccount *domain.Account
-		for i := range mockAccounts {
-			if mockAccounts[i].ID == chat.AccountID && mockAccounts[i].CompanyID == filter.CompanyID {
-				chatAccount = &mockAccounts[i]
-				break
-			}
-		}
+		chatAccount := mockAccountForCompany(chat.AccountID, filter.CompanyID)
 		if chatAccount == nil {
 			continue
 		}
@@ -1054,6 +1074,7 @@ func (h *Handler) filterMockChats(filter domain.ChatFilter) []domain.Chat {
 		if latestMsg != nil {
 			chat.LastMessageText = latestMsg.Text
 		}
+		chat.Tags = []domain.Tag{}
 		res = append(res, chat)
 	}
 	mockMu.RUnlock()
@@ -1103,6 +1124,15 @@ func (h *Handler) ListChats(c *gin.Context) {
 		if !h.allowDemo(c) {
 			return
 		}
+		filter.Tags, err = usecase.NormalizeFilterTags(filter.Tags)
+		if err != nil {
+			handleUsecaseError(c, err, "")
+			return
+		}
+		if _, err := usecase.NormalizeFilterTags(filter.ExcludeTags); err != nil {
+			handleUsecaseError(c, err, "")
+			return
+		}
 		c.JSON(http.StatusOK, h.filterMockChats(filter))
 		return
 	}
@@ -1137,12 +1167,13 @@ func (h *Handler) GetChatByID(c *gin.Context) {
 		mockMu.RLock()
 		var found *usecase.ChatDetails
 		for _, chat := range mockChats {
-			if chat.ID == id {
+			if chat.ID == id && mockAccountForCompany(chat.AccountID, companyID) != nil {
+				chat.Tags = []domain.Tag{}
 				details := &usecase.ChatDetails{
 					Chat: chat,
 				}
 				for _, contact := range mockContacts {
-					if contact.ID == chat.ContactID {
+					if contact.ID == chat.ContactID && contact.CompanyID == companyID {
 						contactCopy := contact
 						details.Contact = &contactCopy
 						break
@@ -1555,8 +1586,10 @@ func (h *Handler) UpdateCompany(c *gin.Context) {
 	}
 
 	patch := domain.CompanyPatch{
-		Name:     req.Name,
-		Timezone: req.Timezone,
+		Name:              req.Name,
+		Timezone:          req.Timezone,
+		MaxTagsPerCompany: req.MaxTagsPerCompany,
+		MaxTagsPerChat:    req.MaxTagsPerChat,
 	}
 	if req.NoReplyThreshold != nil {
 		threshold := time.Duration(*req.NoReplyThreshold)

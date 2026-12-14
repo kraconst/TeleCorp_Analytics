@@ -80,7 +80,8 @@ func (u *CompanyUsecase) Update(ctx context.Context, id int64, patch domain.Comp
 	if err := requireOwner(ctx, id); err != nil {
 		return nil, err
 	}
-	if patch.Name == nil && patch.Timezone == nil && patch.NoReplyThreshold == nil {
+	if patch.Name == nil && patch.Timezone == nil && patch.NoReplyThreshold == nil &&
+		patch.MaxTagsPerCompany == nil && patch.MaxTagsPerChat == nil {
 		return nil, fmt.Errorf("%w: at least one field must be provided", domain.ErrValidation)
 	}
 
@@ -114,6 +115,20 @@ func (u *CompanyUsecase) Update(ctx context.Context, id int64, patch domain.Comp
 		}
 		threshold := *patch.NoReplyThreshold
 		normalized.NoReplyThreshold = &threshold
+	}
+	if patch.MaxTagsPerCompany != nil {
+		limit := *patch.MaxTagsPerCompany
+		if limit < 1 || limit > domain.MaxTagsPerCompanyLimit {
+			return nil, fmt.Errorf("%w: max_tags_per_company must be between 1 and %d", domain.ErrValidation, domain.MaxTagsPerCompanyLimit)
+		}
+		normalized.MaxTagsPerCompany = &limit
+	}
+	if patch.MaxTagsPerChat != nil {
+		limit := *patch.MaxTagsPerChat
+		if limit < 1 || limit > domain.MaxTagsPerChatLimit {
+			return nil, fmt.Errorf("%w: max_tags_per_chat must be between 1 and %d", domain.ErrValidation, domain.MaxTagsPerChatLimit)
+		}
+		normalized.MaxTagsPerChat = &limit
 	}
 
 	if isNilDependency(u.companies) {

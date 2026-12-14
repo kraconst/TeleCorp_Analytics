@@ -19,6 +19,7 @@ type ChatDetails struct {
 
 type ChatUsecase struct {
 	chats     ChatRepository
+	tags      TagRepository
 	contacts  ContactRepository
 	summaries ChatSummaryRepository
 	accounts  AccountRepository
@@ -30,8 +31,13 @@ func NewChatUsecase(
 	summaries ChatSummaryRepository,
 	accounts AccountRepository,
 ) *ChatUsecase {
+	tags, _ := chats.(TagRepository)
+	if isNilDependency(tags) {
+		tags = nil
+	}
 	return &ChatUsecase{
 		chats:     chats,
+		tags:      tags,
 		contacts:  contacts,
 		summaries: summaries,
 		accounts:  accounts,
@@ -178,6 +184,14 @@ func (u *ChatUsecase) ListByFilter(ctx context.Context, filter domain.ChatFilter
 	if filter.Offset < 0 {
 		return nil, fmt.Errorf("%w: invalid offset %d", domain.ErrValidation, filter.Offset)
 	}
+	filter.Tags, err = NormalizeFilterTags(filter.Tags)
+	if err != nil {
+		return nil, fmt.Errorf("tag filter: %w", err)
+	}
+	filter.ExcludeTags, err = NormalizeFilterTags(filter.ExcludeTags)
+	if err != nil {
+		return nil, fmt.Errorf("exclude_tag filter: %w", err)
+	}
 	if isNilDependency(u.chats) {
 		return nil, errors.New("chat repository is not configured")
 	}
@@ -188,6 +202,11 @@ func (u *ChatUsecase) ListByFilter(ctx context.Context, filter domain.ChatFilter
 	}
 	if chats == nil {
 		return make([]domain.Chat, 0), nil
+	}
+	for i := range chats {
+		if chats[i].Tags == nil {
+			chats[i].Tags = []domain.Tag{}
+		}
 	}
 	return chats, nil
 }
@@ -204,6 +223,15 @@ func (u *ChatUsecase) GetDetails(ctx context.Context, companyID, id int64) (*Cha
 
 	details := &ChatDetails{
 		Chat: *chat,
+	}
+	if u.tags != nil {
+		details.Tags, err = u.tags.ListChatTags(ctx, companyID, id)
+		if err != nil {
+			return nil, fmt.Errorf("list tags for chat details: %w", err)
+		}
+	}
+	if details.Tags == nil {
+		details.Tags = []domain.Tag{}
 	}
 
 	if !isNilDependency(u.contacts) && chat.ContactID > 0 {

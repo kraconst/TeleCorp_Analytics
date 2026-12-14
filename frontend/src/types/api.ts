@@ -45,6 +45,17 @@ export interface Contact {
   username: string;
 }
 
+export type TagColor = 'slate' | 'blue' | 'emerald' | 'amber' | 'red' | 'violet' | 'orange';
+
+export interface ChatTag {
+  id: number;
+  company_id: number;
+  name: string;
+  slug: string;
+  color: TagColor;
+  created_at: string;
+}
+
 export interface Chat {
   id: number;
   account_id: number;
@@ -56,6 +67,7 @@ export interface Chat {
   last_message_text?: string;
   awaiting_reply_since: string | null;
   unread_count: number;
+  tags?: ChatTag[];
 }
 
 export interface ChatSummary {
@@ -149,6 +161,8 @@ export interface CompanyRaw {
   name: string;
   timezone: string;
   no_reply_threshold: number;
+  max_tags_per_company?: number;
+  max_tags_per_chat?: number;
   created_at: string;
 }
 
@@ -169,6 +183,8 @@ export interface ChatFilters {
   query?: string;
   unanswered?: boolean;
   problematic?: boolean;
+  tags?: string[];
+  excludeTags?: string[];
   from?: string;
   to?: string;
   priority?: ChatPriority;
@@ -228,6 +244,8 @@ export interface CompanyPatch {
   name?: string;
   timezone?: string;
   no_reply_threshold?: number;
+  max_tags_per_company?: number;
+  max_tags_per_chat?: number;
 }
 
 export type AlertResolvedFilter = 'false' | 'true' | 'all';
