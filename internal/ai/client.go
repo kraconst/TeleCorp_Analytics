@@ -134,11 +134,24 @@ func (c *Client) AnalyzeChat(ctx context.Context, in usecase.AnalyzeChatInput) (
 		return nil, fmt.Errorf("%w: ai: no messages to analyze", domain.ErrValidation)
 	}
 
+	pseudonyms, err := newPseudonymiser()
+	if err != nil {
+		return nil, fmt.Errorf("%w: ai: cannot prepare protected request", domain.ErrUnavailable)
+	}
+	userContent, err := buildUserContent(ctx, in, c.maxChars, pseudonyms)
+	if err != nil {
+		if errors.Is(err, errPseudonymisationLimit) {
+			return nil, fmt.Errorf("%w: %w", domain.ErrUnavailable, err)
+		}
+		return nil, classifyTransportError(ctx, err)
+	}
+	pseudonyms.onlySent(userContent)
+
 	payload, err := json.Marshal(chatCompletionRequest{
 		Model: c.model,
 		Messages: []chatMessage{
 			{Role: "system", Content: systemPrompt},
-			{Role: "user", Content: buildUserContent(in, c.maxChars)},
+			{Role: "user", Content: userContent},
 		},
 		Temperature: requestTemperature,
 	})
@@ -171,7 +184,15 @@ func (c *Client) AnalyzeChat(ctx context.Context, in usecase.AnalyzeChatInput) (
 	if len(body) > maxResponseBytes {
 		return nil, fmt.Errorf("%w: ai response exceeds %d bytes", domain.ErrBadGateway, maxResponseBytes)
 	}
-	return parseCompletion(body)
+	result, err := parseCompletion(body)
+	if err != nil {
+		return nil, err
+	}
+	result.Topic = pseudonyms.restore(result.Topic)
+	result.Agreements = pseudonyms.restore(result.Agreements)
+	result.NextStep = pseudonyms.restore(result.NextStep)
+	result.OpenQuestions = pseudonyms.restore(result.OpenQuestions)
+	return result, nil
 }
 
 // classifyTransportError переводит ошибку транспорта в доменную. Текст исходной ошибки

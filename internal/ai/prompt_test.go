@@ -275,8 +275,14 @@ func TestAnalyzeChat_ContextTruncatesSingleLongMessage(t *testing.T) {
 	})
 }
 
+const examplePseudonym = "⟦PS_ABCDEFGHIJKLMNOPABCDEFGH_000001⟧"
+
+func withStablePhoneMarkers(content string) string {
+	return pseudonymToken.ReplaceAllString(content, phoneMask)
+}
+
 // 2A-10, Q8: телефоны (10–15 цифр) и цепочки из нескольких номеров подряд (16+ цифр)
-// заменяются на [телефон], короткие числа не трогаются.
+// заменяются метками, короткие числа не трогаются.
 func TestAnalyzeChat_ContextMasksPhones(t *testing.T) {
 	in := usecase.AnalyzeChatInput{Messages: []domain.Message{
 		msg(1, domain.MessageDirectionIn, "Звоните +7 (999) 123-45-67 или 89991234567, заказ 42, код 12345", baseTime),
@@ -285,7 +291,7 @@ func TestAnalyzeChat_ContextMasksPhones(t *testing.T) {
 	}}
 	content := sendAndCaptureUserContent(t, testMaxChars, in)
 
-	assertInOrder(t, content,
+	assertInOrder(t, withStablePhoneMarkers(content),
 		"Клиент: Звоните [телефон] или [телефон], заказ 42, код 12345\n",
 		"Менеджер: Мой рабочий [телефон]\n",
 		"Клиент: Два номера: [телефон], ИНН [телефон]\n",
@@ -300,11 +306,11 @@ func TestAnalyzeChat_ContextMasksPhones(t *testing.T) {
 // 2A-10: маскирование выполняется до подсчёта длины.
 func TestAnalyzeChat_ContextMasksBeforeLimit(t *testing.T) {
 	in := usecase.AnalyzeChatInput{Messages: []domain.Message{
-		msg(1, domain.MessageDirectionIn, "+7 (999) 123-45-67", baseTime), // 18 рун до маскирования, 9 после
+		msg(1, domain.MessageDirectionIn, "+7 (999)    123-45-67  8 999   222-33-44", baseTime),
 	}}
-	content := sendAndCaptureUserContent(t, len([]rune(phoneMask)), in)
+	content := sendAndCaptureUserContent(t, len([]rune(examplePseudonym)), in)
 
-	if !strings.Contains(content, "Клиент: [телефон]\n") {
+	if !strings.Contains(withStablePhoneMarkers(content), "Клиент: [телефон]\n") {
 		t.Errorf("masked phone must fit the limit intact; content:\n%s", content)
 	}
 	if strings.Contains(content, "обрезан") || strings.Contains(content, "999") {
@@ -326,7 +332,7 @@ func TestAnalyzeChat_ContextIncludesPreviousSummary(t *testing.T) {
 	}
 	content := sendAndCaptureUserContent(t, testMaxChars, in)
 
-	assertInOrder(t, content,
+	assertInOrder(t, withStablePhoneMarkers(content),
 		"Предыдущая выжимка",
 		"- topic: Поставка труб\n",
 		"- agreements: Скидка 5%\n",
@@ -371,7 +377,7 @@ func TestAnalyzeChat_ContextMasksPhonesSplitByLineBreaks(t *testing.T) {
 	}
 	content := sendAndCaptureUserContent(t, testMaxChars, in)
 
-	assertInOrder(t, content,
+	assertInOrder(t, withStablePhoneMarkers(content),
 		"- topic: Поставка, тел. [телефон]\n",
 		"- next_step: Перезвонить на [телефон]\n",
 		"Клиент: Звоните [телефон] вечером\n",
@@ -411,9 +417,10 @@ func TestAnalyzeChat_ContextMasksBeforeFlattening(t *testing.T) {
 	const first = "Первый: [телефон] руб"
 	const second = "Второй: [телефон] руб"
 	const third = "Встреча (2026-03-10) 10:30, бюджет " + amount + ", контакт [телефон]"
-	content := sendAndCaptureUserContent(t, len([]rune(first+second+third)), in)
+	maskedLimit := strings.ReplaceAll(first+second+third, phoneMask, examplePseudonym)
+	content := sendAndCaptureUserContent(t, len([]rune(maskedLimit)), in)
 
-	assertInOrder(t, content,
+	assertInOrder(t, withStablePhoneMarkers(content),
 		"- topic: [телефон] руб\n",
 		"- agreements: [телефон] руб\n",
 		"- next_step: (2026-03-10) 10:30\n",
@@ -432,15 +439,15 @@ func TestAnalyzeChat_ContextMasksBeforeFlattening(t *testing.T) {
 }
 
 // 2A-10, R2-1: лимит в рунах считается по однострочному замаскированному тексту — ровно по тому,
-// что уходит провайдеру ("\r\n" превращается в один пробел, номер — в [телефон]).
+// что уходит провайдеру ("\r\n" превращается в один пробел, номер — в метку).
 func TestAnalyzeChat_ContextLimitCountsFlattenedText(t *testing.T) {
 	t.Run("phone split by line break fits mask length", func(t *testing.T) {
 		in := usecase.AnalyzeChatInput{Messages: []domain.Message{
 			msg(1, domain.MessageDirectionIn, "+7 (999)\n123-45-67", baseTime),
 		}}
-		content := sendAndCaptureUserContent(t, len([]rune(phoneMask)), in)
+		content := sendAndCaptureUserContent(t, len([]rune(examplePseudonym)), in)
 
-		if !strings.Contains(content, "Клиент: [телефон]\n") {
+		if !strings.Contains(withStablePhoneMarkers(content), "Клиент: [телефон]\n") {
 			t.Errorf("masked phone must fit the limit intact; content:\n%s", content)
 		}
 		if strings.Contains(content, "обрезан") || strings.Contains(content, "999") {
@@ -717,7 +724,7 @@ func TestAnalyzeChat_ContextMasksUnicodePhones(t *testing.T) {
 	}
 	content := sendAndCaptureUserContent(t, testMaxChars, in)
 
-	assertInOrder(t, content,
+	assertInOrder(t, withStablePhoneMarkers(content),
 		"- next_step: Перезвонить 2026-03-10 на [телефон]\n",
 		"Клиент: Звоните [телефон] или [телефон]\n",
 		"Менеджер: Мой [телефон], встреча 2026-03-10 10:30, бюджет 1 500 000 000 руб\n",

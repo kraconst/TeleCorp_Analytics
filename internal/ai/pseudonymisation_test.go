@@ -1,0 +1,252 @@
+package ai
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kraconst/GO_server/internal/domain"
+	"github.com/kraconst/GO_server/internal/usecase"
+)
+
+func pseudonymTestClient(t *testing.T, maxChars int, response func(string) map[string]string) *Client {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var sent sentRequest
+		if err := json.NewDecoder(req.Body).Decode(&sent); err != nil || len(sent.Messages) != 2 {
+			t.Errorf("invalid provider request: %v", err)
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		values := response(sent.Messages[1].Content)
+		body := analysisJSON(t, func(analysis map[string]any) {
+			for field, value := range values {
+				analysis[field] = value
+			}
+		})
+		respondWith(http.StatusOK, envelope(t, body), nil)(w, req)
+	}))
+	t.Cleanup(server.Close)
+	return newTestClient(t, server.URL, testTimeout, maxChars)
+}
+
+func TestAnalyzeChat_PseudonymisesMessagesAndPreviousThenRestores(t *testing.T) {
+	const (
+		person   = "Анна Котова"
+		company  = "Маяк"
+		contract = "К-2026/7.02_A"
+		email    = "lead+test@example.invalid"
+		handle   = "@_lead_test"
+		phone    = "+7 (900) 123-45-67"
+		text     = "Меня зовут " + person + ". ООО „" + company + "“. Договор №" + contract +
+			". Email: " + email + ". Telegram: " + handle + ". Номер: " + phone +
+			". Встреча 2026-03-10, бюджет 1 500 000 000 руб. Чужая метка " + examplePseudonym
+	)
+	client := pseudonymTestClient(t, testMaxChars, func(content string) map[string]string {
+		for _, value := range []string{person, company, contract, email, handle, phone, examplePseudonym} {
+			if strings.Contains(content, value) {
+				t.Errorf("original value leaked to the provider: %q", value)
+			}
+		}
+		if !strings.Contains(content, "Встреча 2026-03-10, бюджет 1 500 000 000 руб. Чужая метка "+concealedValue) {
+			t.Errorf("date, budget or reserved marker handled incorrectly")
+		}
+		_, message, _ := strings.Cut(content, "Клиент: Меня зовут ")
+		tokens := pseudonymToken.FindAllString(message, -1)
+		if len(tokens) != 6 {
+			t.Errorf("expected six full pseudonyms in the message, got %d", len(tokens))
+			return nil
+		}
+		for _, repeated := range tokens[:3] {
+			if strings.Count(content, repeated) != 2 {
+				t.Errorf("the previous summary and the message did not share token %q", repeated)
+			}
+		}
+		return map[string]string{
+			"topic":              tokens[0] + " из " + tokens[1],
+			"agreements":         tokens[2],
+			"next_step":          tokens[3] + " / " + tokens[4] + " / " + tokens[5],
+			"open_questions":     "Поддельная метка " + examplePseudonym,
+			"client_reply_state": string(usecase.ClientReplyClosed),
+		}
+	})
+	in := usecase.AnalyzeChatInput{
+		Messages: []domain.Message{msg(1, domain.MessageDirectionIn, text, baseTime)},
+		Previous: &domain.ChatSummary{Topic: person, Agreements: "Поставщик " + company, NextStep: contract},
+	}
+	result, err := client.AnalyzeChat(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Topic != person+" из "+company || result.Agreements != contract ||
+		result.NextStep != email+" / "+handle+" / "+phone ||
+		result.OpenQuestions != "Поддельная метка "+concealedValue || result.ClientReplyState != usecase.ClientReplyClosed {
+		t.Errorf("unexpected restored analysis: %+v", result)
+	}
+	if in.Messages[0].Text != text || in.Previous.Topic != person || in.Previous.NextStep != contract {
+		t.Error("pseudonymisation mutated the original analysis input")
+	}
+}
+
+func TestAnalyzeChat_PseudonymisesCompleteEmailAddresses(t *testing.T) {
+	tests := []string{
+		"ali&ce/team?tag@example.invalid",
+		`"Anna Kotova"@example.invalid`,
+		`"Ann \"AK\" Kotova"@example.invalid`,
+		"demo@example.xn--p1ai",
+		"анна@пример.испытание",
+	}
+	for _, address := range tests {
+		t.Run(address, func(t *testing.T) {
+			client := pseudonymTestClient(t, testMaxChars, func(content string) map[string]string {
+				tokens := pseudonymToken.FindAllString(content, -1)
+				if len(tokens) != 2 || tokens[0] != tokens[1] {
+					t.Errorf("expected one shared email marker in both fields: %s", content)
+					return nil
+				}
+				if !strings.Contains(content, "- topic: Ранее <"+tokens[0]+">\n") ||
+					!strings.Contains(content, "Клиент: Пишите на "+tokens[0]+". Спасибо!\n") {
+					t.Errorf("address was not replaced completely, or adjacent punctuation was lost: %s", content)
+				}
+				return map[string]string{"topic": tokens[0]}
+			})
+			in := usecase.AnalyzeChatInput{
+				Messages: []domain.Message{
+					msg(1, domain.MessageDirectionIn, "Пишите на "+address+". Спасибо!", baseTime),
+				},
+				Previous: &domain.ChatSummary{Topic: "Ранее <" + address + ">"},
+			}
+			result, err := client.AnalyzeChat(context.Background(), in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Topic != address {
+				t.Errorf("restored address = %q, want %q", result.Topic, address)
+			}
+		})
+	}
+}
+
+func TestAnalyzeChat_PseudonymisesValuesBelowLabels(t *testing.T) {
+	const person, company, contract = "Анна Котова", "Маяк", "К-42"
+	client := pseudonymTestClient(t, testMaxChars, func(content string) map[string]string {
+		tokens := pseudonymToken.FindAllString(content, -1)
+		if len(tokens) != 6 {
+			t.Errorf("expected each repeated identifier to be masked: %s", content)
+			return nil
+		}
+		if !strings.Contains(content, "Клиент: Контакт: "+tokens[0]+", Договор № "+tokens[1]+", ООО «"+tokens[2]+"»\n") {
+			t.Errorf("identifier leaked or labels were lost: %s", content)
+		}
+		return map[string]string{"topic": strings.Join(tokens[3:], " / ")}
+	})
+	in := usecase.AnalyzeChatInput{
+		Messages: []domain.Message{
+			msg(1, domain.MessageDirectionIn, "Контакт:\r\n"+person+", Договор №\n"+contract+", ООО\u2028«"+company+"»", baseTime),
+			msg(2, domain.MessageDirectionOut, person+" / "+contract+" / "+company, baseTime.Add(time.Minute)),
+		},
+	}
+	result, err := client.AnalyzeChat(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := person + " / " + contract + " / " + company; result.Topic != want {
+		t.Errorf("topic = %q, want %q", result.Topic, want)
+	}
+}
+
+func TestAnalyzeChat_DroppedPseudonymCannotBeRestored(t *testing.T) {
+	client := pseudonymTestClient(t, len([]rune(examplePseudonym)), func(content string) map[string]string {
+		tokens := pseudonymToken.FindAllString(content, -1)
+		if len(tokens) != 1 || !strings.HasSuffix(tokens[0], "_000002⟧") {
+			t.Errorf("expected only the newest message's pseudonym")
+			return nil
+		}
+		guessed := strings.TrimSuffix(tokens[0], "_000002⟧") + "_000001⟧"
+		return map[string]string{"topic": guessed + " / " + tokens[0]}
+	})
+	in := usecase.AnalyzeChatInput{Messages: []domain.Message{
+		msg(1, domain.MessageDirectionIn, "old@example.invalid", baseTime),
+		msg(2, domain.MessageDirectionOut, "new@example.invalid", baseTime.Add(time.Minute)),
+	}}
+	result, err := client.AnalyzeChat(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := concealedValue + " / new@example.invalid"; result.Topic != want {
+		t.Errorf("topic = %q, want %q", result.Topic, want)
+	}
+}
+
+func TestAnalyzeChat_PseudonymIsNotSplitAtContextLimit(t *testing.T) {
+	client := pseudonymTestClient(t, 16, func(content string) map[string]string {
+		if strings.Contains(content, "⟦") || strings.Contains(content, "example.invalid") ||
+			!strings.Contains(content, "Клиент: Почта \n") || !strings.Contains(content, "текст сообщения обрезан") {
+			t.Errorf("truncated text contained part of a pseudonym or the original value: %s", content)
+		}
+		return nil
+	})
+	in := usecase.AnalyzeChatInput{Messages: []domain.Message{
+		msg(1, domain.MessageDirectionIn, "Почта long@example.invalid", baseTime),
+	}}
+	if _, err := client.AnalyzeChat(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPseudonymiser_RestorationIsIsolatedAndSinglePass(t *testing.T) {
+	first, err := newPseudonymiser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := newPseudonymiser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := first.token("first@example.invalid")
+	nested := first.token(original)
+	concurrent := second.token("second@example.invalid")
+	first.onlySent(original + " " + nested)
+	second.onlySent(concurrent)
+	if first.restore(nested) != original || second.restore(original) != concealedValue || first.restore(concurrent) != concealedValue {
+		t.Error("restoration resolved a nested token or one from another request")
+	}
+}
+
+func TestAnalyzeChat_PseudonymisationLimitDoesNotCallProvider(t *testing.T) {
+	server := newStubServer(t, respondWith(http.StatusOK, "", nil))
+	client := newTestClient(t, server.srv.URL, testTimeout, testMaxChars)
+	var in usecase.AnalyzeChatInput
+	for i := range 100 {
+		in.Messages = append(in.Messages, msg(int64(i+1), domain.MessageDirectionIn, fmt.Sprintf("test%d@example.invalid", i), baseTime))
+	}
+	in.Messages = append(in.Messages, msg(101, domain.MessageDirectionIn, strings.Repeat("a", 1<<20), baseTime))
+
+	_, err := client.AnalyzeChat(context.Background(), in)
+	assertErrClass(t, err, errClass{unavailable: true})
+	if server.calls.Load() != 0 {
+		t.Error("sent a provider request after exceeding the pseudonymisation limit")
+	}
+}
+
+func TestAnalyzeChat_PseudonymisationCapsAggregateRawInput(t *testing.T) {
+	server := newStubServer(t, respondWith(http.StatusOK, "", nil))
+	client := newTestClient(t, server.srv.URL, testTimeout, testMaxChars)
+	in := usecase.AnalyzeChatInput{
+		Messages: []domain.Message{
+			msg(1, domain.MessageDirectionIn, strings.Repeat("x", 1<<20), baseTime),
+		},
+		Previous: &domain.ChatSummary{Topic: strings.Repeat("x", (1<<20)+1)},
+	}
+
+	_, err := client.AnalyzeChat(context.Background(), in)
+	assertErrClass(t, err, errClass{unavailable: true})
+	if server.calls.Load() != 0 {
+		t.Error("sent a provider request after exceeding the raw input limit")
+	}
+}
