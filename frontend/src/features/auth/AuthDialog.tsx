@@ -1,6 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation } from '@tanstack/react-query';
 import { KeyRound } from 'lucide-react';
+import { useId, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { loginUser, registerCompany } from '@/api/auth';
@@ -9,6 +10,7 @@ import { useToast } from '@/components/feedback/ToastProvider';
 import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
 import { Input } from '@/components/ui/Input';
+import { Select } from '@/components/ui/Select';
 import { ErrorState } from '@/components/ui/States';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs';
 import { useDevSession } from '@/context/DevSessionContext';
@@ -28,6 +30,20 @@ const registerSchema = z.object({
 });
 type RegisterFormValues = z.infer<typeof registerSchema>;
 
+const DEFAULT_TIMEZONE = 'Europe/Moscow';
+
+function getTimezoneOptions() {
+  const timezones = new Set([DEFAULT_TIMEZONE, 'UTC', ...Intl.supportedValuesOf('timeZone')]);
+  const now = new Date();
+
+  return Array.from(timezones, (timezone) => {
+    const formatter = new Intl.DateTimeFormat('en', { timeZone: timezone, timeZoneName: 'longOffset' });
+    const offset = formatter.formatToParts(now).find((part) => part.type === 'timeZoneName')?.value;
+    const utcOffset = offset === 'GMT' ? 'UTC+00:00' : offset?.replace(/^GMT/, 'UTC');
+    return { value: timezone, label: utcOffset ? `${timezone} (${utcOffset})` : timezone };
+  });
+}
+
 function authErrorText(error: Error): string {
   if (error instanceof ApiError && error.status === 503) {
     return 'Авторизация сейчас недоступна на сервере. Обратитесь к администратору.';
@@ -38,6 +54,8 @@ function authErrorText(error: Error): string {
 export function AuthForms({ onCancel }: { onCancel?: () => void }) {
   const { loginWithToken } = useDevSession();
   const { showToast } = useToast();
+  const timezoneId = useId();
+  const [timezoneOptions] = useState(getTimezoneOptions);
 
   const loginForm = useForm<LoginFormValues>({
     resolver: zodResolver(loginSchema),
@@ -51,7 +69,7 @@ export function AuthForms({ onCancel }: { onCancel?: () => void }) {
       owner_name: '',
       email: '',
       password: '',
-      timezone: 'Europe/Moscow',
+      timezone: DEFAULT_TIMEZONE,
     },
   });
 
@@ -197,19 +215,21 @@ export function AuthForms({ onCancel }: { onCancel?: () => void }) {
               </span>
             )}
           </label>
-          <label className="block text-xs font-medium text-stone-600">
-            Часовой пояс
-            <Input
-              className="mt-2"
-              placeholder="Europe/Moscow"
-              {...registerForm.register('timezone')}
-            />
+          <div className="text-xs font-medium text-stone-600">
+            <label htmlFor={timezoneId} className="mb-2 block">Часовой пояс</label>
+            <div className="grid">
+              <Select id={timezoneId} {...registerForm.register('timezone')}>
+                {timezoneOptions.map(({ value, label }) => (
+                  <option key={value} value={value}>{label}</option>
+                ))}
+              </Select>
+            </div>
             {registerForm.formState.errors.timezone && (
               <span className="mt-1 block text-red-600">
                 {registerForm.formState.errors.timezone.message}
               </span>
             )}
-          </label>
+          </div>
           {registerMutation.isError && (
             <ErrorState description={authErrorText(registerMutation.error)} />
           )}

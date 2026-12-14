@@ -413,12 +413,12 @@ test('registration uses the server threshold and shows no Dev Session controls',
       owner_name: 'Тестовый владелец',
       email: 'owner@example.invalid',
       password: 'registration-test-password',
-      timezone: 'Europe/Moscow',
+      timezone: 'Asia/Kabul',
     });
     return fulfill(route, {
       token: 'owner-token',
       user: { id: 1, company_id: 1, role: 'owner', employee_id: 1, email: 'owner@example.invalid' },
-      company: { id: 1, name: 'Тестовая компания', timezone: 'Europe/Moscow', no_reply_threshold: 7_200_000_000_000 },
+      company: { id: 1, name: 'Тестовая компания', timezone: 'Asia/Kabul', no_reply_threshold: 7_200_000_000_000 },
     }, 201);
   });
 
@@ -432,6 +432,11 @@ test('registration uses the server threshold and shows no Dev Session controls',
   await auth.getByLabel('Имя владельца').fill('Тестовый владелец');
   await auth.getByLabel('Email владельца').fill('owner@example.invalid');
   await auth.getByLabel(/Пароль/).fill('registration-test-password');
+  const timezone = auth.getByRole('combobox', { name: 'Часовой пояс' });
+  await expect(timezone).toHaveValue('Europe/Moscow');
+  await expect(timezone.getByRole('option', { name: 'Europe/Moscow (UTC+03:00)' })).toHaveCount(1);
+  await expect(timezone.getByRole('option', { name: 'UTC (UTC+00:00)', exact: true })).toHaveCount(1);
+  await timezone.selectOption({ label: 'Asia/Kabul (UTC+04:30)' });
   await auth.getByRole('button', { name: 'Создать компанию' }).click();
   await expect(page.getByRole('banner').getByText('owner@example.invalid', { exact: true })).toBeVisible();
 });
