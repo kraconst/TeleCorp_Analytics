@@ -17,6 +17,7 @@ const (
 
 type SyncResult struct {
 	ChatsProcessed       int `json:"chats_processed"`
+	NewChats             int `json:"new_chats"`
 	NewMessages          int `json:"new_messages"`
 	NotificationsDropped int `json:"notifications_dropped,omitempty"`
 }
@@ -57,14 +58,11 @@ func NewSyncUsecase(repo SyncRepository, telegram TelegramSyncClient, options Sy
 
 // SyncAccount reports the committed progress even when a later dialog fails.
 func (u *SyncUsecase) SyncAccount(ctx context.Context, companyID, accountID int64) (SyncResult, error) {
+	if err := validateSyncScope(ctx, companyID, accountID); err != nil {
+		return SyncResult{}, err
+	}
 	var result SyncResult
-	if companyID <= 0 || accountID <= 0 {
-		return result, fmt.Errorf("%w: company and account IDs must be positive", domain.ErrValidation)
-	}
-	if err := requireOwner(ctx, companyID); err != nil {
-		return result, err
-	}
-	if u == nil || u.telegram == nil || u.repo == nil {
+	if u == nil || isNilDependency(u.telegram) || isNilDependency(u.repo) {
 		return result, ErrTelegramUnavailable
 	}
 	ctx, cancel := context.WithTimeout(ctx, SyncTimeout)
@@ -77,13 +75,33 @@ func (u *SyncUsecase) SyncAccount(ctx context.Context, companyID, accountID int6
 		return result, fmt.Errorf("%w: account sync is already running", domain.ErrConflict)
 	}
 	defer u.release(ref)
+	return u.syncLockedAccount(ctx, ref, false)
+}
 
+func validateSyncScope(ctx context.Context, companyID, accountID int64) error {
+	if companyID <= 0 || accountID <= 0 {
+		return fmt.Errorf("%w: company and account IDs must be positive", domain.ErrValidation)
+	}
+	return requireOwner(ctx, companyID)
+}
+
+func (u *SyncUsecase) syncLockedAccount(ctx context.Context, ref SyncAccountRef, firstImport bool) (SyncResult, error) {
+	var result SyncResult
+	companyID, accountID := ref.CompanyID, ref.AccountID
 	status, err := u.repo.SyncAccountStatus(ctx, companyID, accountID)
 	if err != nil {
 		return result, fmt.Errorf("get account for sync: %w", err)
 	}
 	if status != domain.StatusActive {
+		if firstImport {
+			return result, ErrTelegramSessionInvalid
+		}
 		return result, fmt.Errorf("%w: account must be active to sync", domain.ErrConflict)
+	}
+	if !firstImport {
+		if err := u.checkFirstImport(ctx, ref); err != nil {
+			return result, err
+		}
 	}
 
 	err = u.telegram.WithAccount(ctx, companyID, accountID, func(ctx context.Context, reader TelegramAccountReader) error {
@@ -108,6 +126,9 @@ func (u *SyncUsecase) SyncAccount(ctx context.Context, companyID, accountID int6
 				continue
 			}
 			result.ChatsProcessed++
+			if imported.NewChat {
+				result.NewChats++
+			}
 			result.NewMessages += imported.NewMessages
 			if imported.NewMessages > 0 && u.updates != nil {
 				select {

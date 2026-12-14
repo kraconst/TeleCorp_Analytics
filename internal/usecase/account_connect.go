@@ -83,7 +83,8 @@ func (u *AccountConnectUsecase) Start(ctx context.Context, companyID, accountID 
 
 // Status returns the current attempt state, or idle when there is none.
 func (u *AccountConnectUsecase) Status(ctx context.Context, companyID, accountID int64) (domain.ConnectState, error) {
-	if _, err := u.loadAccount(ctx, companyID, accountID); err != nil {
+	account, err := u.loadAccount(ctx, companyID, accountID)
+	if err != nil {
 		return domain.ConnectState{}, err
 	}
 	if u.connector == nil {
@@ -92,6 +93,16 @@ func (u *AccountConnectUsecase) Status(ctx context.Context, companyID, accountID
 	state, ok := u.connector.Status(companyID, accountID)
 	if !ok {
 		return domain.ConnectState{State: domain.ConnectStateIdle}, nil
+	}
+	if state.State == domain.ConnectStateActive && account.Status != domain.StatusActive {
+		// Activation may have committed between the database and connector reads.
+		account, err = u.loadAccount(ctx, companyID, accountID)
+		if err != nil {
+			return domain.ConnectState{}, err
+		}
+		if account.Status != domain.StatusActive {
+			return domain.ConnectState{State: domain.ConnectStateIdle}, nil
+		}
 	}
 	return state, nil
 }

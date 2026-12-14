@@ -20,7 +20,9 @@ import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { ErrorState, LoadingState } from '@/components/ui/States';
 import { AuthDialog, AuthRequiredScreen } from '@/features/auth/AuthDialog';
+import { AcceptInviteScreen, useInviteFromLink } from '@/features/auth/AcceptInviteScreen';
 import { CompanySettingsDialog } from '@/features/company/CompanySettingsDialog';
+import { OnboardingLauncher } from '@/features/onboarding/OnboardingLauncher';
 import { DisconnectedAccountsBanner } from './DisconnectedAccountsBanner';
 
 const navigation = [
@@ -52,8 +54,9 @@ export function AppShell() {
     setAuthDialogOpen,
     logout,
   } = useDevSession();
+  const invitation = useInviteFromLink();
   const location = useLocation();
-  const canQuery = !authLoading && !authCheckError && (!authRequired || isAuthenticated);
+  const canQuery = !invitation.token && !authLoading && !authCheckError && (!authRequired || isAuthenticated);
   const accounts = useAccounts(session.companyId, canQuery);
   const alerts = useAlerts(session.companyId, { resolved: 'false' }, canQuery);
   const managerEmployeeId = session.role === 'manager' ? (session.employeeId ?? undefined) : undefined;
@@ -69,6 +72,10 @@ export function AppShell() {
   const visibleNavigation = navigation.filter((item) => (item.roles as readonly string[]).includes(session.role));
   const visibleChatIds = new Set((scopedChats.data ?? []).map((chat) => chat.id));
   const visibleAlertCount = (alerts.data ?? []).filter((alert) => session.role === 'owner' || visibleChatIds.has(alert.chat_id)).length;
+
+  if (invitation.token) {
+    return <AcceptInviteScreen key={invitation.token} token={invitation.token} onClose={invitation.close} />;
+  }
 
   if (authLoading) {
     return <LoadingState label="Проверяем сессию…" className="h-dvh" />;
@@ -164,6 +171,9 @@ export function AppShell() {
           </div>
           {isAuthenticated && authUser ? (
             <div className="flex items-center gap-2">
+              {authUser.role === 'owner' && (
+                <OnboardingLauncher key={`${authUser.company_id}:${authUser.id}`} owner={authUser} />
+              )}
               <div className="hidden items-center gap-2 rounded-lg border border-stone-200 bg-stone-50 px-3 py-1.5 sm:flex">
                 <span className="max-w-44 truncate text-xs font-medium text-stone-700">
                   {authUser.email}

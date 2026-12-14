@@ -128,6 +128,7 @@ type Config struct {
 	AI       AIConfig
 	Alerts   AlertConfig
 	Auth     AuthConfig
+	Email    EmailConfig
 }
 
 type TelegramConfig struct {
@@ -208,6 +209,10 @@ func Load() (Config, error) {
 	if err != nil {
 		errs = append(errs, err)
 	}
+	email, err := loadEmail()
+	if err != nil {
+		errs = append(errs, err)
+	}
 	if len(errs) > 0 {
 		return Config{}, errors.Join(errs...)
 	}
@@ -234,7 +239,8 @@ func Load() (Config, error) {
 		Alerts: AlertConfig{
 			CheckInterval: getDurationEnvFirst(DefaultAlertCheckInterval, "NO_REPLY_CHECK_INTERVAL", "ALERT_CHECK_INTERVAL"),
 		},
-		Auth: auth,
+		Auth:  auth,
+		Email: email,
 	}, nil
 }
 

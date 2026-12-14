@@ -229,15 +229,11 @@ export interface MeResponse {
 
 export interface InviteManagerRequest {
   email: string;
-  password: string;
   employee_id: number;
 }
 
 export interface InviteManagerResponse {
-  id: number;
-  email: string;
-  role: ActiveUserRole;
-  employee_id: number | null;
+  sent: boolean;
 }
 
 export interface CompanyPatch {

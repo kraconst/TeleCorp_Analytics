@@ -24,13 +24,43 @@ export interface LoginInput {
   password: string;
 }
 
-export const registerCompany = async (
-  input: RegisterCompanyInput,
-  signal?: AbortSignal,
-): Promise<{ token: string; user: AuthUser; company: Company }> => {
-  const raw = await apiRequest<AuthRegisterResponse>('/auth/register', {
+export interface EmailVerificationChallenge {
+  verification_token: string;
+  masked_email: string;
+  expires_at: string;
+  resend_at: string;
+  delivery_failed?: boolean;
+}
+
+export const registerCompany = async (input: RegisterCompanyInput, signal?: AbortSignal) => {
+  const challenge = await apiRequest<EmailVerificationChallenge>('/auth/register', {
     method: 'POST',
     body: input,
+    skipAuth: true,
+    signal,
+  });
+  if (!challenge?.verification_token) {
+    throw new Error('Сервер не выдал запрос на подтверждение email.');
+  }
+  return challenge;
+};
+
+export const resendRegistrationCode = (token: string, email?: string, signal?: AbortSignal) =>
+  apiRequest<EmailVerificationChallenge>('/auth/register/resend', {
+    method: 'POST',
+    body: { verification_token: token, email },
+    skipAuth: true,
+    signal,
+  });
+
+export const confirmRegistration = async (
+  token: string,
+  code: string,
+  signal?: AbortSignal,
+): Promise<{ token: string; user: AuthUser; company: Company }> => {
+  const raw = await apiRequest<AuthRegisterResponse>('/auth/register/confirm', {
+    method: 'POST',
+    body: { verification_token: token, code },
     skipAuth: true,
     signal,
   });
@@ -61,5 +91,13 @@ export const inviteManager = (input: InviteManagerRequest, signal?: AbortSignal)
   apiRequest<InviteManagerResponse>('/users/invite', {
     method: 'POST',
     body: input,
+    signal,
+  });
+
+export const acceptInvite = (token: string, password: string, signal?: AbortSignal) =>
+  apiRequest<AuthLoginResponse>('/auth/invite/accept', {
+    method: 'POST',
+    body: { token, password },
+    skipAuth: true,
     signal,
   });

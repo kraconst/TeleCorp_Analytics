@@ -3,6 +3,7 @@ import type { ServerChatFilters } from './chats';
 
 export const queryKeys = {
   accounts: (companyId: number) => ['accounts', companyId] as const,
+  firstImports: (companyId: number) => ['first-import', companyId] as const,
   account: (companyId: number, accountId: number) => ['accounts', companyId, accountId] as const,
   accountDetails: (companyId: number, accountId: number, from?: string, to?: string) =>
     ['accounts', companyId, accountId, { from, to }] as const,
@@ -37,12 +38,14 @@ export const queryKeys = {
     ['chats', 'messages', companyId, chatId, total] as const,
   summary: (companyId: number, chatId: number) => ['chats', 'summary', companyId, chatId] as const,
   alertsAll: (companyId: number) => ['alerts', companyId] as const,
+  alertRules: (companyId: number) => ['alert-rules', companyId] as const,
   alerts: (companyId: number, filters: AlertQueryFilters = {}) =>
     ['alerts', companyId, { resolved: filters.resolved ?? 'false', type: filters.type }] as const,
   company: (companyId: number) => ['company', companyId] as const,
   dashboardRanges: (companyId: number) => ['analytics', 'dashboard', companyId] as const,
   dashboard: (companyId: number, from: string, to: string) =>
     ['analytics', 'dashboard', companyId, from, to] as const,
+  accountRatingRanges: (companyId: number) => ['analytics', 'accounts', companyId] as const,
   accountRatings: (companyId: number, from: string, to: string) =>
     ['analytics', 'accounts', companyId, from, to] as const,
 };

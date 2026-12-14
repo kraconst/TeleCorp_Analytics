@@ -28,19 +28,29 @@ type registerRequest struct {
 
 func (h *Handler) Register(c *gin.Context) {
 	var req registerRequest
-	if !bindJSON(c, &req) {
+	if !bindEmailJSON(c, &req) {
+		return
+	}
+	input := usecase.RegisterInput{
+		Company: domain.Company{
+			Name: req.CompanyName, Timezone: req.Timezone, NoReplyThreshold: req.NoReplyThreshold,
+		},
+		OwnerName: req.OwnerName, Email: req.Email, Password: req.Password,
+	}
+	if h.emailVerification != nil {
+		challenge, err := h.emailVerification.StartRegistration(c.Request.Context(), input)
+		if err != nil {
+			writeEmailVerificationError(c, err)
+			return
+		}
+		c.JSON(http.StatusAccepted, challenge)
 		return
 	}
 	if h.authUsecase == nil {
 		handleUsecaseError(c, domain.ErrUnavailable, "")
 		return
 	}
-	result, err := h.authUsecase.Register(c.Request.Context(), usecase.RegisterInput{
-		Company: domain.Company{
-			Name: req.CompanyName, Timezone: req.Timezone, NoReplyThreshold: req.NoReplyThreshold,
-		},
-		OwnerName: req.OwnerName, Email: req.Email, Password: req.Password,
-	})
+	result, err := h.authUsecase.Register(c.Request.Context(), input)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
@@ -112,7 +122,15 @@ func (h *Handler) InviteManager(c *gin.Context) {
 		return
 	}
 	var req inviteManagerRequest
-	if !bindJSON(c, &req) {
+	if !bindEmailJSON(c, &req) {
+		return
+	}
+	if h.emailVerification != nil {
+		if err := h.emailVerification.IssueInvitation(c.Request.Context(), claims.CompanyID, req.EmployeeID, req.Email); err != nil {
+			writeEmailVerificationError(c, err)
+			return
+		}
+		c.JSON(http.StatusAccepted, gin.H{"sent": true})
 		return
 	}
 	user, err := h.authUsecase.InviteManager(c.Request.Context(), claims.CompanyID, usecase.InviteManagerInput{

@@ -132,8 +132,18 @@ func (h *Handler) authenticate() gin.HandlerFunc {
 }
 
 func publicAuthRoute(method, path string) bool {
-	return method == http.MethodGet && (path == "/health" || path == "/metrics") ||
-		method == http.MethodPost && (path == "/auth/register" || path == "/auth/login")
+	if method == http.MethodGet {
+		return path == "/health" || path == "/metrics"
+	}
+	if method != http.MethodPost {
+		return false
+	}
+	switch path {
+	case "/auth/register", "/auth/register/confirm", "/auth/register/resend", "/auth/invite/accept", "/auth/login":
+		return true
+	default:
+		return false
+	}
 }
 
 func unauthorized(c *gin.Context) {

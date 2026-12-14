@@ -31,6 +31,7 @@ type Handler struct {
 	summaryUsecase           *usecase.ChatSummaryUsecase
 	userUsecase              *usecase.UserUsecase
 	authUsecase              *usecase.AuthUsecase
+	emailVerification        EmailVerificationService
 	authRequired             bool
 	corsOrigins              []string
 	accountSync              AccountSyncService
@@ -242,7 +243,10 @@ func (h *Handler) InitRoutes() *gin.Engine {
 	})
 	r.GET("/health", h.Health)
 	r.GET("/metrics", h.ServeMetrics)
-	r.POST("/auth/register", h.Register)
+	r.POST("/auth/register", noStore, h.Register)
+	r.POST("/auth/register/confirm", noStore, h.ConfirmRegistrationEmail)
+	r.POST("/auth/register/resend", noStore, h.ResendRegistrationEmail)
+	r.POST("/auth/invite/accept", noStore, h.AcceptEmailInvitation)
 	r.POST("/auth/login", h.Login)
 	r.GET("/me", h.Me)
 	ownerOnly := h.RequireRole(domain.RoleOwner)
@@ -253,6 +257,8 @@ func (h *Handler) InitRoutes() *gin.Engine {
 	r.POST("/accounts", ownerOnly, h.Create)
 	r.POST("/accounts/:id/assign", ownerOnly, h.AssignEmployee)
 	r.POST("/accounts/:id/sync", ownerOnly, h.SyncAccount)
+	r.GET("/accounts/:id/first-import", noStore, ownerOnly, h.GetFirstImport)
+	r.POST("/accounts/:id/first-import/retry", noStore, ownerOnly, h.RetryFirstImport)
 	r.POST("/accounts/:id/connect", noStore, ownerOnly, h.StartAccountConnect)
 	r.GET("/accounts/:id/connect/status", noStore, ownerOnly, h.AccountConnectStatus)
 	r.POST("/accounts/:id/confirm", noStore, ownerOnly, h.ConfirmAccountConnect)
@@ -276,7 +282,7 @@ func (h *Handler) InitRoutes() *gin.Engine {
 	r.GET("/users", ownerOnly, h.ListUsers)
 	r.GET("/users/:id", ownerOnly, h.GetUserByID)
 	r.POST("/users", ownerOnly, h.CreateUser)
-	r.POST("/users/invite", ownerOnly, h.InviteManager)
+	r.POST("/users/invite", noStore, ownerOnly, h.InviteManager)
 
 	// Chats
 	r.GET("/chats", h.ListChats)
@@ -1777,6 +1783,10 @@ func (h *Handler) CreateUser(c *gin.Context) {
 	_, authenticated := AuthClaimsFromGin(c)
 	if !authenticated && (h.authUsecase != nil || h.authRequired) {
 		unauthorized(c)
+		return
+	}
+	if h.emailVerification != nil {
+		c.JSON(http.StatusForbidden, gin.H{"error": "use the employee invitation endpoint"})
 		return
 	}
 	var req createUserRequest
