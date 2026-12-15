@@ -252,15 +252,15 @@ func TestSearchOutboxMigrationUpDownUpPostgres(t *testing.T) {
 			t.Fatalf("outbox indexes = %d, constraints = %d, want %d each", indexes, constraints, want)
 		}
 	}
-	applyMigrationFile(t, ctx, tx, "000017_message_search_outbox.up.sql")
+	applyMigrationFile(t, ctx, tx, "000019_message_search_outbox.up.sql")
 	assertOutboxSchema(t, true)
-	applyMigrationFile(t, ctx, tx, "000017_message_search_outbox.up.sql")
+	applyMigrationFile(t, ctx, tx, "000019_message_search_outbox.up.sql")
 	assertOutboxSchema(t, true)
-	applyMigrationFile(t, ctx, tx, "000017_message_search_outbox.down.sql")
+	applyMigrationFile(t, ctx, tx, "000019_message_search_outbox.down.sql")
 	assertOutboxSchema(t, false)
-	applyMigrationFile(t, ctx, tx, "000017_message_search_outbox.down.sql")
+	applyMigrationFile(t, ctx, tx, "000019_message_search_outbox.down.sql")
 	assertOutboxSchema(t, false)
-	applyMigrationFile(t, ctx, tx, "000017_message_search_outbox.up.sql")
+	applyMigrationFile(t, ctx, tx, "000019_message_search_outbox.up.sql")
 	assertOutboxSchema(t, true)
 }
 
