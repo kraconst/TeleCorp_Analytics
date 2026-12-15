@@ -162,6 +162,125 @@ func TestTelegramSyncStorageRollsBackDialogOnMessageError(t *testing.T) {
 	}
 }
 
+func TestTelegramSyncStorageSearchOutbox(t *testing.T) {
+	ctx, db := newTelegramSyncTestDB(t)
+	type outboxRow struct {
+		CompanyID int64   `db:"company_id"`
+		MessageID int64   `db:"message_id"`
+		Attempts  int     `db:"attempts"`
+		LastError *string `db:"last_error"`
+	}
+	readOutbox := func(t *testing.T) []outboxRow {
+		t.Helper()
+		rows := make([]outboxRow, 0)
+		if err := db.SelectContext(ctx, &rows, `SELECT company_id, message_id, attempts, last_error FROM search_index_outbox ORDER BY message_id`); err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	messageID := func(t *testing.T, accountID, telegramMessageID int64) int64 {
+		t.Helper()
+		var id int64
+		const query = `SELECT m.id FROM messages m JOIN chats c ON c.id = m.chat_id WHERE c.account_id = $1 AND m.telegram_message_id = $2`
+		if err := db.GetContext(ctx, &id, query, accountID, telegramMessageID); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	dialog := usecase.TelegramDialog{TelegramUserID: 100, Name: "Contact"}
+	sent := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	message := func(telegramID int64) domain.Message {
+		return domain.Message{TelegramMessageID: telegramID, Direction: domain.MessageDirectionIn, Text: "text", SentAt: sent.Add(time.Duration(telegramID) * time.Minute)}
+	}
+
+	disabled := postgres.NewTelegramSyncStorage(db)
+	if result, err := disabled.ImportDialog(ctx, 1, 10, dialog, []domain.Message{message(1), message(2)}); err != nil || result.NewMessages != 2 {
+		t.Fatalf("import without search outbox: %+v, %v", result, err)
+	}
+	if rows := readOutbox(t); len(rows) != 0 {
+		t.Fatalf("disabled search outbox queued events: %+v", rows)
+	}
+
+	enabled := postgres.NewTelegramSyncStorage(db)
+	enabled.EnableSearchOutbox()
+	batch := []domain.Message{message(1), message(2), message(3), message(4)}
+	if result, err := enabled.ImportDialog(ctx, 1, 10, dialog, batch); err != nil || result.NewMessages != 2 {
+		t.Fatalf("import with search outbox: %+v, %v", result, err)
+	}
+	third, fourth := messageID(t, 10, 3), messageID(t, 10, 4)
+	rows := readOutbox(t)
+	if len(rows) != 2 || rows[0].MessageID != third || rows[1].MessageID != fourth {
+		t.Fatalf("only newly inserted messages must be queued, got %+v (want %d, %d)", rows, third, fourth)
+	}
+	for _, row := range rows {
+		if row.CompanyID != 1 || row.Attempts != 0 || row.LastError != nil {
+			t.Fatalf("unexpected outbox event: %+v", row)
+		}
+	}
+	if result, err := enabled.ImportDialog(ctx, 1, 10, dialog, batch); err != nil || result.NewMessages != 0 {
+		t.Fatalf("repeated import with search outbox: %+v, %v", result, err)
+	}
+	if rows := readOutbox(t); len(rows) != 2 {
+		t.Fatalf("repeated import duplicated outbox events: %+v", rows)
+	}
+	if result, err := enabled.ImportDialog(ctx, 2, 20, dialog, []domain.Message{message(1)}); err != nil || result.NewMessages != 1 {
+		t.Fatalf("second company import: %+v, %v", result, err)
+	}
+	foreign := messageID(t, 20, 1)
+	var foreignCompany int64
+	if err := db.GetContext(ctx, &foreignCompany, `SELECT company_id FROM search_index_outbox WHERE message_id = $1`, foreign); err != nil || foreignCompany != 2 {
+		t.Fatalf("outbox event must carry the importing company: %d, %v", foreignCompany, err)
+	}
+}
+
+func TestTelegramSyncStorageSearchOutboxRollsBackWithImport(t *testing.T) {
+	ctx, db := newTelegramSyncTestDB(t)
+	repo := postgres.NewTelegramSyncStorage(db)
+	repo.EnableSearchOutbox()
+	dialog := usecase.TelegramDialog{TelegramUserID: 100, Name: "Contact"}
+	sent := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	countImported := func(t *testing.T) int {
+		t.Helper()
+		var count int
+		const query = `SELECT (SELECT COUNT(*) FROM messages) + (SELECT COUNT(*) FROM search_index_outbox) + (SELECT COUNT(*) FROM chats)`
+		if err := db.GetContext(ctx, &count, query); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+
+	invalid := []domain.Message{
+		{TelegramMessageID: 1, Direction: domain.MessageDirectionIn, SentAt: sent},
+		{TelegramMessageID: 2, Direction: "invalid", SentAt: sent},
+	}
+	if result, err := repo.ImportDialog(ctx, 1, 10, dialog, invalid); err == nil || result != (usecase.SyncDialogResult{}) {
+		t.Fatalf("failed dialog reported progress: %+v, %v", result, err)
+	}
+	if count := countImported(t); count != 0 {
+		t.Fatalf("message failure left %d imported rows or outbox events", count)
+	}
+
+	if _, err := db.ExecContext(ctx, `ALTER TABLE search_index_outbox ADD CONSTRAINT test_reject_outbox CHECK (company_id <> 1)`); err != nil {
+		t.Fatal(err)
+	}
+	valid := []domain.Message{{TelegramMessageID: 1, Direction: domain.MessageDirectionIn, SentAt: sent}}
+	if result, err := repo.ImportDialog(ctx, 1, 10, dialog, valid); err == nil || result != (usecase.SyncDialogResult{}) {
+		t.Fatalf("outbox failure must fail the import: %+v, %v", result, err)
+	}
+	if count := countImported(t); count != 0 {
+		t.Fatalf("outbox failure left %d imported rows", count)
+	}
+	if _, err := db.ExecContext(ctx, `ALTER TABLE search_index_outbox DROP CONSTRAINT test_reject_outbox`); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := repo.ImportDialog(ctx, 1, 10, dialog, valid); err != nil || result.NewMessages != 1 {
+		t.Fatalf("import after outbox recovery: %+v, %v", result, err)
+	}
+	if count := countImported(t); count != 3 {
+		t.Fatalf("expected one chat, one message and one outbox event, got %d rows", count)
+	}
+}
+
 func newTelegramSyncTestDB(t *testing.T) (context.Context, *sqlx.DB) {
 	t.Helper()
 	dsn := os.Getenv("TEST_POSTGRES_DSN")
@@ -201,6 +320,7 @@ func newTelegramSyncTestDB(t *testing.T) (context.Context, *sqlx.DB) {
 		"000005_create_alerts.up.sql",
 		"000009_unique_active_alerts.up.sql",
 		"000015_client_reply_wait_boundary.up.sql",
+		"000017_message_search_outbox.up.sql",
 	} {
 		content, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", migration))
 		if err != nil {

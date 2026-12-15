@@ -55,5 +55,31 @@ services:
       app:
         condition: service_healthy
 
+  # Поиск по сообщениям (RFC 09). Запускается только с профилем:
+  #   docker compose --profile search up -d opensearch
+  # app от него не зависит: без профиля стек работает как раньше, поиск идёт через PostgreSQL.
+  opensearch:
+    image: opensearchproject/opensearch:3.6.0
+    profiles: ["search"]
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+      # Только локальная разработка: security plugin и демо-сертификаты отключены,
+      # кластер доступен без аутентификации; порт опубликован только на 127.0.0.1 хоста.
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+    ports:
+      - "127.0.0.1:9200:9200"
+    volumes:
+      - opensearch_data:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 10s
+      start_period: 60s
+      retries: 10
+
 volumes:
   postgres_data:
+  opensearch_data:

@@ -18,10 +18,26 @@ var aiEnvKeys = []string{
 	"AI_MAX_CHARS",
 }
 
-// clearAIEnv сбрасывает AI-переменные на время теста (пустое значение = не задано).
+// searchEnvKeys — переменные поиска (RFC 09); EMBEDDING_* наследуют AI_*.
+var searchEnvKeys = []string{
+	"OPENSEARCH_URL",
+	"OPENSEARCH_USERNAME",
+	"OPENSEARCH_PASSWORD",
+	"OPENSEARCH_INDEX",
+	"EMBEDDING_API_BASE_URL",
+	"EMBEDDING_API_KEY",
+	"EMBEDDING_MODEL",
+	"EMBEDDING_DIMENSIONS",
+}
+
+// clearAIEnv сбрасывает AI-переменные и наследующие их переменные поиска на время
+// теста (пустое значение = не задано), чтобы окружение не влияло на Load.
 func clearAIEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range aiEnvKeys {
+		t.Setenv(k, "")
+	}
+	for _, k := range searchEnvKeys {
 		t.Setenv(k, "")
 	}
 }
@@ -292,5 +308,281 @@ func TestConfig_FormatDoesNotLeakDBOrTelegramSecrets(t *testing.T) {
 	dsn := (DBConfig{Host: "localhost", Port: "5432", User: "u", Password: "p@ss?w#rd", Name: "db", SSLMode: "disable"}).DSN()
 	if !strings.Contains(dsn, "p%40ss%3Fw%23rd") {
 		t.Fatalf("expected URL-encoded password in DSN, got %q", dsn)
+	}
+}
+
+// --- поиск по сообщениям (RFC 09) ---
+
+const (
+	testSearchPassword = "os-secret-password-456"
+	testEmbeddingKey   = "sk-embed-secret-789"
+)
+
+func TestLoad_SearchDefaults(t *testing.T) {
+	clearAIEnv(t)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	wantSearch := SearchConfig{Index: "telecorp_messages"}
+	if cfg.Search != wantSearch {
+		t.Fatalf("Search defaults = %v, want %v", cfg.Search, wantSearch)
+	}
+	if cfg.Search.Enabled() {
+		t.Fatal("Search.Enabled() = true without OPENSEARCH_URL")
+	}
+	wantEmbedding := EmbeddingConfig{
+		BaseURL:    "https://api.openai.com/v1",
+		APIKey:     "",
+		Model:      "text-embedding-3-small",
+		Dimensions: 1536,
+	}
+	if cfg.Embedding != wantEmbedding {
+		t.Fatalf("Embedding defaults = %v, want %v", cfg.Embedding, wantEmbedding)
+	}
+	if cfg.Embedding.Enabled() {
+		t.Fatal("Embedding.Enabled() = true without API key")
+	}
+}
+
+func TestLoad_SearchValues(t *testing.T) {
+	clearAIEnv(t)
+	t.Setenv("OPENSEARCH_URL", " http://localhost:9200 ")
+	t.Setenv("OPENSEARCH_USERNAME", " admin ")
+	t.Setenv("OPENSEARCH_PASSWORD", testSearchPassword)
+	t.Setenv("OPENSEARCH_INDEX", " custom_messages ")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	want := SearchConfig{
+		URL:      "http://localhost:9200",
+		Username: "admin",
+		Password: testSearchPassword,
+		Index:    "custom_messages",
+	}
+	if cfg.Search != want {
+		t.Fatalf("Search = %v, want %v", cfg.Search, want)
+	}
+	if !cfg.Search.Enabled() {
+		t.Fatal("Search.Enabled() = false with OPENSEARCH_URL set")
+	}
+}
+
+func TestLoad_SearchIndexBlankUsesDefault(t *testing.T) {
+	clearAIEnv(t)
+	t.Setenv("OPENSEARCH_INDEX", "   ")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.Search.Index != DefaultOpenSearchIndex {
+		t.Fatalf("Index = %q, want %q", cfg.Search.Index, DefaultOpenSearchIndex)
+	}
+}
+
+func TestLoad_EmbeddingInheritsAI(t *testing.T) {
+	clearAIEnv(t)
+	t.Setenv("AI_API_BASE_URL", " https://llm.example.com/v1 ")
+	t.Setenv("AI_API_KEY", " "+testAPIKey+" ")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	want := EmbeddingConfig{
+		BaseURL:    "https://llm.example.com/v1",
+		APIKey:     testAPIKey,
+		Model:      DefaultEmbeddingModel,
+		Dimensions: DefaultEmbeddingDimensions,
+	}
+	if cfg.Embedding != want {
+		t.Fatalf("Embedding = %v, want %v", cfg.Embedding, want)
+	}
+	if !cfg.Embedding.Enabled() {
+		t.Fatal("Embedding.Enabled() = false with inherited AI_API_KEY")
+	}
+}
+
+func TestLoad_EmbeddingBlankAIBaseURLUsesDefault(t *testing.T) {
+	clearAIEnv(t)
+	t.Setenv("AI_API_BASE_URL", "   ")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.Embedding.BaseURL != DefaultAIBaseURL {
+		t.Fatalf("Embedding.BaseURL = %q, want %q", cfg.Embedding.BaseURL, DefaultAIBaseURL)
+	}
+}
+
+func TestLoad_EmbeddingExplicitOverridesAI(t *testing.T) {
+	clearAIEnv(t)
+	t.Setenv("AI_API_BASE_URL", "https://llm.example.com/v1")
+	t.Setenv("AI_API_KEY", testAPIKey)
+	t.Setenv("EMBEDDING_API_BASE_URL", " http://127.0.0.1:11434/v1 ")
+	t.Setenv("EMBEDDING_API_KEY", " "+testEmbeddingKey+" ")
+	t.Setenv("EMBEDDING_MODEL", " bge-m3 ")
+	t.Setenv("EMBEDDING_DIMENSIONS", " 1024 ")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	want := EmbeddingConfig{
+		BaseURL:    "http://127.0.0.1:11434/v1",
+		APIKey:     testEmbeddingKey,
+		Model:      "bge-m3",
+		Dimensions: 1024,
+	}
+	if cfg.Embedding != want {
+		t.Fatalf("Embedding = %v, want %v", cfg.Embedding, want)
+	}
+	if cfg.AI.BaseURL != "https://llm.example.com/v1" || cfg.AI.APIKey != testAPIKey {
+		t.Fatalf("EMBEDDING_* must not change AI config, got %v", cfg.AI)
+	}
+}
+
+func TestLoad_EmbeddingModelNone(t *testing.T) {
+	for _, value := range []string{"none", " NONE ", "None"} {
+		t.Run(value, func(t *testing.T) {
+			clearAIEnv(t)
+			t.Setenv("AI_API_KEY", testAPIKey)
+			t.Setenv("EMBEDDING_MODEL", value)
+
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if cfg.Embedding.Model != EmbeddingModelDisabled {
+				t.Fatalf("Model = %q, want %q", cfg.Embedding.Model, EmbeddingModelDisabled)
+			}
+			if cfg.Embedding.Enabled() {
+				t.Fatal("Embedding.Enabled() = true with EMBEDDING_MODEL=none")
+			}
+		})
+	}
+}
+
+func TestLoad_EmbeddingDimensionsBounds(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  int
+	}{
+		{"1", 1},
+		{"4096", 4096},
+		{" 1024 ", 1024},
+	} {
+		t.Run("valid "+tc.value, func(t *testing.T) {
+			clearAIEnv(t)
+			t.Setenv("EMBEDDING_DIMENSIONS", tc.value)
+
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if cfg.Embedding.Dimensions != tc.want {
+				t.Fatalf("Dimensions = %d, want %d", cfg.Embedding.Dimensions, tc.want)
+			}
+		})
+	}
+	for _, value := range []string{"0", "-1", "4097", "99999", "abc", "1.5", "1536d"} {
+		t.Run("invalid "+value, func(t *testing.T) {
+			clearAIEnv(t)
+			t.Setenv("EMBEDDING_API_KEY", testEmbeddingKey)
+			t.Setenv("EMBEDDING_DIMENSIONS", value)
+
+			_, err := Load()
+			if err == nil {
+				t.Fatalf("Load() error = nil, want error for EMBEDDING_DIMENSIONS=%q", value)
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, "EMBEDDING_DIMENSIONS") {
+				t.Errorf("error %q does not mention EMBEDDING_DIMENSIONS", msg)
+			}
+			if strings.Contains(msg, testEmbeddingKey) {
+				t.Errorf("error leaks API key: %q", msg)
+			}
+		})
+	}
+}
+
+func TestSearchConfig_Enabled(t *testing.T) {
+	for _, tc := range []struct {
+		url  string
+		want bool
+	}{
+		{"", false},
+		{"   ", false},
+		{"http://localhost:9200", true},
+	} {
+		if got := (SearchConfig{URL: tc.url}).Enabled(); got != tc.want {
+			t.Errorf("Enabled() with URL %q = %v, want %v", tc.url, got, tc.want)
+		}
+	}
+}
+
+func TestEmbeddingConfig_Enabled(t *testing.T) {
+	for _, tc := range []struct {
+		key   string
+		model string
+		want  bool
+	}{
+		{"", DefaultEmbeddingModel, false},
+		{"   ", DefaultEmbeddingModel, false},
+		{testEmbeddingKey, DefaultEmbeddingModel, true},
+		{testEmbeddingKey, "bge-m3", true},
+		{testEmbeddingKey, "none", false},
+		{testEmbeddingKey, " NoNe ", false},
+		{testEmbeddingKey, "", false},
+		{testEmbeddingKey, "  ", false},
+	} {
+		if got := (EmbeddingConfig{APIKey: tc.key, Model: tc.model}).Enabled(); got != tc.want {
+			t.Errorf("Enabled() with model %q = %v, want %v", tc.model, got, tc.want)
+		}
+	}
+}
+
+func TestConfig_FormatDoesNotLeakSearchSecrets(t *testing.T) {
+	clearAIEnv(t)
+	t.Setenv("OPENSEARCH_URL", "https://urluser:urlsecret@search.example.com:9200")
+	t.Setenv("OPENSEARCH_USERNAME", "admin")
+	t.Setenv("OPENSEARCH_PASSWORD", testSearchPassword)
+	t.Setenv("EMBEDDING_API_BASE_URL", "https://embuser:embsecret@embed.example.com/v1")
+	t.Setenv("EMBEDDING_API_KEY", testEmbeddingKey)
+	t.Setenv("EMBEDDING_MODEL", "bge-m3")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	outputs := map[string]string{
+		"cfg %v":            fmt.Sprintf("%v", cfg),
+		"cfg %+v":           fmt.Sprintf("%+v", cfg),
+		"cfg %#v":           fmt.Sprintf("%#v", cfg),
+		"search %v":         fmt.Sprintf("%v", cfg.Search),
+		"search %#v":        fmt.Sprintf("%#v", cfg.Search),
+		"search pointer":    fmt.Sprintf("%+v", &cfg.Search),
+		"search String":     cfg.Search.String(),
+		"embedding %v":      fmt.Sprintf("%v", cfg.Embedding),
+		"embedding %#v":     fmt.Sprintf("%#v", cfg.Embedding),
+		"embedding pointer": fmt.Sprintf("%+v", &cfg.Embedding),
+		"embedding String":  cfg.Embedding.String(),
+	}
+	for name, out := range outputs {
+		for _, secret := range []string{testSearchPassword, testEmbeddingKey, "urlsecret", "embsecret"} {
+			if strings.Contains(out, secret) {
+				t.Errorf("%s leaks %q: %s", name, secret, out)
+			}
+		}
+	}
+	for _, visible := range []string{"search.example.com:9200", "embed.example.com", "admin", "bge-m3", "[REDACTED]"} {
+		if !strings.Contains(outputs["cfg %+v"], visible) {
+			t.Errorf("cfg %%+v = %q, want %q to be visible", outputs["cfg %+v"], visible)
+		}
 	}
 }

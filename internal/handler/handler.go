@@ -35,6 +35,7 @@ type Handler struct {
 	corsOrigins              []string
 	accountSync              AccountSyncService
 	accountConnect           AccountConnectService
+	search                   SearchService // nil — поиск не подключён, маршруты поиска отвечают 503
 	demoAlerts               *demoAlertStore
 	health                   HealthChecker // nil — проверка БД для /health не подключена
 	logger                   *slog.Logger  // nil — slog.Default() на момент запроса
@@ -303,6 +304,10 @@ func (h *Handler) InitRoutes() *gin.Engine {
 	// Messages
 	r.GET("/chats/:id/messages", h.ListMessagesByChat)
 	r.GET("/chats/:id/analytics", h.GetChatAnalytics)
+
+	// Search
+	r.GET("/search/messages", h.SearchMessages)
+	r.POST("/search/reindex", ownerOnly, h.ReindexSearch)
 
 	// Analytics
 	r.GET("/analytics/dashboard", ownerOnly, h.GetDashboard)

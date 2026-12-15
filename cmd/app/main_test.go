@@ -15,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kraconst/GO_server/internal/config"
 	"github.com/kraconst/GO_server/internal/handler"
+	"github.com/kraconst/GO_server/internal/search/opensearch"
 	"github.com/kraconst/GO_server/internal/usecase"
 )
 
@@ -286,4 +288,188 @@ func TestReportTelegramSync(t *testing.T) {
 	if !reflect.DeepEqual(messages, want) {
 		t.Fatalf("log messages\n got: %v\nwant: %v", messages, want)
 	}
+}
+
+// --- сборка поиска (RFC 09) ---
+
+const (
+	testSearchPassword = "os-secret-password-456"
+	testEmbeddingKey   = "sk-embed-secret-789"
+)
+
+func enabledEmbedding() config.EmbeddingConfig {
+	return config.EmbeddingConfig{
+		BaseURL:    "https://embed.example.com/v1",
+		APIKey:     testEmbeddingKey,
+		Model:      "bge-m3",
+		Dimensions: 1024,
+	}
+}
+
+func assertNoSearchSecrets(t *testing.T, where, out string) {
+	t.Helper()
+	for _, secret := range []string{testSearchPassword, testEmbeddingKey} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("%s leaks %q: %s", where, secret, out)
+		}
+	}
+}
+
+func TestNewSearchBackends_DisabledWithoutURL(t *testing.T) {
+	logs := captureSlog(t)
+
+	// Эмбеддинги настроены, но без OpenSearch эмбеддер не создаётся.
+	index, embedder, err := newSearchBackends(config.SearchConfig{Index: config.DefaultOpenSearchIndex}, enabledEmbedding())
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	if index != nil || embedder != nil {
+		t.Fatalf("expected literal nil index and embedder, got %#v, %#v", index, embedder)
+	}
+	if !strings.Contains(logs.String(), "search: OpenSearch disabled, PostgreSQL fallback") {
+		t.Fatalf("expected PostgreSQL fallback log, got %s", logs.String())
+	}
+	assertNoSearchSecrets(t, "logs", logs.String())
+}
+
+func TestNewSearchBackends_FulltextOnly(t *testing.T) {
+	logs := captureSlog(t)
+	emb := enabledEmbedding()
+	emb.Model = config.EmbeddingModelDisabled
+
+	index, embedder, err := newSearchBackends(config.SearchConfig{
+		URL:      "http://search.local:9200",
+		Username: "admin",
+		Password: testSearchPassword,
+		Index:    config.DefaultOpenSearchIndex,
+	}, emb)
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	if embedder != nil {
+		t.Fatalf("expected literal nil embedder, got %#v", embedder)
+	}
+	client, ok := index.(*opensearch.Client)
+	if !ok || client == nil {
+		t.Fatalf("expected *opensearch.Client, got %#v", index)
+	}
+	if client.IndexName() != "telecorp_messages-text" || client.VectorsEnabled() {
+		t.Fatalf("expected text-only index, got %q (vectors=%t)", client.IndexName(), client.VectorsEnabled())
+	}
+	out := logs.String()
+	for _, want := range []string{"search.local:9200", "telecorp_messages-text", "embeddings disabled"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("logs are missing %q: %s", want, out)
+		}
+	}
+	assertNoSearchSecrets(t, "logs", out)
+}
+
+func TestNewSearchBackends_WithEmbeddings(t *testing.T) {
+	logs := captureSlog(t)
+
+	index, embedder, err := newSearchBackends(config.SearchConfig{
+		URL:      "https://search.local:9200",
+		Username: "admin",
+		Password: testSearchPassword,
+		Index:    "custom",
+	}, enabledEmbedding())
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	if embedder == nil {
+		t.Fatal("expected embedder to be created")
+	}
+	client, ok := index.(*opensearch.Client)
+	if !ok || client == nil {
+		t.Fatalf("expected *opensearch.Client, got %#v", index)
+	}
+	if client.IndexName() != "custom-bge-m3-1024" || !client.VectorsEnabled() {
+		t.Fatalf("expected vector index custom-bge-m3-1024, got %q (vectors=%t)", client.IndexName(), client.VectorsEnabled())
+	}
+	out := logs.String()
+	for _, want := range []string{"search.local:9200", "custom-bge-m3-1024", "embed.example.com", "bge-m3"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("logs are missing %q: %s", want, out)
+		}
+	}
+	assertNoSearchSecrets(t, "logs", out)
+}
+
+func TestNewSearchBackends_InvalidConfig(t *testing.T) {
+	validSearch := config.SearchConfig{URL: "http://search.local:9200", Index: config.DefaultOpenSearchIndex}
+	cases := []struct {
+		name   string
+		search config.SearchConfig
+		emb    config.EmbeddingConfig
+	}{
+		{"unsupported scheme", config.SearchConfig{URL: "ftp://search.local", Index: config.DefaultOpenSearchIndex}, config.EmbeddingConfig{}},
+		{"password without username", config.SearchConfig{URL: "http://search.local:9200", Password: testSearchPassword, Index: config.DefaultOpenSearchIndex}, config.EmbeddingConfig{}},
+		{"invalid index prefix", config.SearchConfig{URL: "http://search.local:9200", Index: "Bad Index"}, config.EmbeddingConfig{}},
+		{"invalid embedding base URL", validSearch, config.EmbeddingConfig{BaseURL: "ftp://embed.example.com", APIKey: testEmbeddingKey, Model: "bge-m3", Dimensions: 1024}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			captureSlog(t)
+			index, embedder, err := newSearchBackends(tc.search, tc.emb)
+			if err == nil {
+				t.Fatal("expected configuration error, got nil")
+			}
+			if index != nil || embedder != nil {
+				t.Fatalf("expected nil backends on error, got %#v, %#v", index, embedder)
+			}
+			assertNoSearchSecrets(t, "error", err.Error())
+		})
+	}
+}
+
+// stubIndexEnsurer подменяет *usecase.SearchUsecase при создании индекса на старте.
+type stubIndexEnsurer struct {
+	err   error
+	block bool // ждать отмены контекста, как неотвечающий OpenSearch
+	calls atomic.Int32
+}
+
+func (s *stubIndexEnsurer) EnsureIndex(ctx context.Context) error {
+	s.calls.Add(1)
+	if s.block {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return s.err
+}
+
+func TestEnsureSearchIndex(t *testing.T) {
+	t.Run("ok", func(t *testing.T) {
+		logs := captureSlog(t)
+		stub := &stubIndexEnsurer{}
+
+		ensureSearchIndex(context.Background(), stub, time.Second)
+
+		if stub.calls.Load() != 1 || !strings.Contains(logs.String(), "search: OpenSearch index ready") {
+			t.Fatalf("expected one call and ready log, got %d calls: %s", stub.calls.Load(), logs.String())
+		}
+	})
+
+	t.Run("error is logged as warning and does not stop startup", func(t *testing.T) {
+		logs := captureSlog(t)
+
+		ensureSearchIndex(context.Background(), &stubIndexEnsurer{err: errors.New("opensearch unavailable")}, time.Second)
+
+		records := decodeJSONLines(t, logs)
+		if len(records) != 1 || records[0]["level"] != "WARN" || !strings.Contains(fmt.Sprint(records[0]["error"]), "opensearch unavailable") {
+			t.Fatalf("expected one WARN record with the error, got %v", records)
+		}
+	})
+
+	t.Run("bounded by timeout", func(t *testing.T) {
+		captureSlog(t)
+		start := time.Now()
+
+		ensureSearchIndex(context.Background(), &stubIndexEnsurer{block: true}, 20*time.Millisecond)
+
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("index setup was not limited by the timeout: %s", elapsed)
+		}
+	})
 }

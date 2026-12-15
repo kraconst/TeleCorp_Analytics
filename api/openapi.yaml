@@ -36,6 +36,8 @@ tags:
     description: Company tag catalog and manual chat assignments
   - name: Messages
     description: Chronological chat message history and per-chat analytics
+  - name: Search
+    description: Full-text and semantic message search with PostgreSQL fallback
   - name: Chat Summaries
     description: AI-generated and manual chat summaries
   - name: Contacts
@@ -1617,6 +1619,138 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
+  /search/messages:
+    get:
+      tags: [Search]
+      summary: Search messages by words or meaning
+      description: >-
+        Searches messages of the caller's company; a manager sees only chats of
+        the accounts currently assigned to them. Filters narrow results inside
+        the caller's access and never widen it. `mode=auto` uses `hybrid`
+        (full-text and vector) when OpenSearch and embeddings are available,
+        otherwise falls back to `fulltext`, then to PostgreSQL, and reports the
+        fallback with `degraded: true` and the actual `mode_used`. Explicit
+        `hybrid`, `fulltext`, or `vector` modes return `503` when a required
+        backend is disabled or unavailable and `502` when it returns an invalid
+        response. `items` is always an array, never JSON `null`.
+      parameters:
+        - $ref: '#/components/parameters/CompanyIDQuery'
+        - name: q
+          in: query
+          required: true
+          description: Search text, 1 to 500 characters after trimming whitespace.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 500
+        - name: mode
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [auto, hybrid, fulltext, vector]
+            default: auto
+        - name: account_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: employee_id
+          in: query
+          required: false
+          description: Filter by employee ID (overridden by caller's employee ID for managers).
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: chat_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: from
+          in: query
+          required: false
+          description: Filter `sent_at >= from 00:00:00Z` (strict `YYYY-MM-DD`).
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          required: false
+          description: Filter `sent_at < (to + 1 day) 00:00:00Z` (strict `YYYY-MM-DD`, must be `>= from`).
+          schema:
+            type: string
+            format: date
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+      responses:
+        '200':
+          description: Matching messages ordered by relevance
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageSearchResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /search/reindex:
+    post:
+      tags: [Search]
+      summary: Queue all company messages for search reindexing (owner only)
+      description: >-
+        Puts every message of the caller's company into the search indexing
+        queue and returns without waiting for indexing. Repeated calls do not
+        create duplicate queue entries. Request body is ignored. Returns `503`
+        when OpenSearch is not configured.
+      parameters:
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      responses:
+        '202':
+          description: Company messages queued for reindexing
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReindexResult'
+              example:
+                queued: 1250
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
   /contacts:
     get:
       tags: [Contacts]
@@ -2702,6 +2836,62 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ChatDailyActivity'
+
+    MessageSearchItem:
+      type: object
+      required: [chat_id, message_id, account_id, contact_name, snippet, sent_at, score]
+      properties:
+        chat_id:
+          type: integer
+          format: int64
+        message_id:
+          type: integer
+          format: int64
+        account_id:
+          type: integer
+          format: int64
+        contact_name:
+          type: string
+          description: Contact name; empty when unknown.
+        snippet:
+          type: string
+          maxLength: 200
+          description: Up to 200 characters of the message text from PostgreSQL.
+        sent_at:
+          type: string
+          format: date-time
+        score:
+          type: number
+          format: double
+          description: Relevance score, comparable only within one response.
+
+    MessageSearchResult:
+      type: object
+      required: [mode_used, degraded, items]
+      properties:
+        mode_used:
+          type: string
+          enum: [hybrid, fulltext, vector, postgres]
+          description: Search backend actually used for this response.
+        degraded:
+          type: boolean
+          description: >-
+            `true` when `mode=auto` could not use `hybrid` and fell back to
+            `fulltext` or `postgres`; always `false` for explicit modes.
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MessageSearchItem'
+
+    ReindexResult:
+      type: object
+      required: [queued]
+      properties:
+        queued:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Number of company messages put into the search indexing queue.
 
     RiskLevel:
       type: string
