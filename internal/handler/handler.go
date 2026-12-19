@@ -35,7 +35,8 @@ type Handler struct {
 	corsOrigins              []string
 	accountSync              AccountSyncService
 	accountConnect           AccountConnectService
-	search                   SearchService // nil — поиск не подключён, маршруты поиска отвечают 503
+	search                   SearchService    // nil — поиск не подключён, маршруты поиска отвечают 503
+	assistant                AssistantService // nil — ассистент не подключён, маршрут отвечает 503
 	demoAlerts               *demoAlertStore
 	health                   HealthChecker // nil — проверка БД для /health не подключена
 	logger                   *slog.Logger  // nil — slog.Default() на момент запроса
@@ -308,6 +309,9 @@ func (h *Handler) InitRoutes() *gin.Engine {
 	// Search
 	r.GET("/search/messages", h.SearchMessages)
 	r.POST("/search/reindex", ownerOnly, h.ReindexSearch)
+
+	// Assistant
+	r.POST("/assistant/query", noStore, h.QueryAssistant)
 
 	// Analytics
 	r.GET("/analytics/dashboard", ownerOnly, h.GetDashboard)

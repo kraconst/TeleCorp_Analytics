@@ -10,6 +10,13 @@ import (
 	"github.com/kraconst/GO_server/internal/domain"
 )
 
+// Values of access_logs.action. A read made through an access source is stored
+// as "<source>:<action>", see accessLogAction.
+const (
+	actionReadMessages   = "read_messages"
+	actionSearchMessages = "search_messages"
+)
+
 type AccessLogStorage struct {
 	db *sqlx.DB
 }
@@ -18,10 +25,31 @@ func NewAccessLogStorage(db *sqlx.DB) *AccessLogStorage {
 	return &AccessLogStorage{db: db}
 }
 
+// accessLogAction returns the action to log, prefixed with the access source when
+// ctx carries one. Only known sources are accepted, so an arbitrary string never
+// reaches the log.
+func accessLogAction(ctx context.Context, action string) (string, error) {
+	source, ok := domain.AccessSourceFrom(ctx)
+	if !ok {
+		return action, nil
+	}
+	switch source {
+	case domain.AccessSourceAssistant:
+		return string(source) + ":" + action, nil
+	default:
+		return "", fmt.Errorf("%w: unknown access source", domain.ErrValidation)
+	}
+}
+
 // RecordMessageRead rechecks user and account ownership before recording the read.
+// The entry names the access source from ctx, if any.
 func (s *AccessLogStorage) RecordMessageRead(ctx context.Context, companyID, userID, chatID int64) error {
 	if companyID <= 0 || userID <= 0 || chatID <= 0 {
 		return fmt.Errorf("%w: invalid access log identifiers", domain.ErrValidation)
+	}
+	action, err := accessLogAction(ctx, actionReadMessages)
+	if err != nil {
+		return err
 	}
 	return s.withAccessLogUser(ctx, companyID, userID, func(tx *sqlx.Tx, manager *int64) error {
 		if err := lockChatAccount(ctx, tx, companyID, chatID, manager); err != nil {
@@ -29,11 +57,11 @@ func (s *AccessLogStorage) RecordMessageRead(ctx context.Context, companyID, use
 		}
 		const record = `
 			INSERT INTO access_logs (company_id, user_id, chat_id, action)
-			VALUES ($1, $2, $3, 'read_messages')
+			VALUES ($1, $2, $3, $4)
 			RETURNING id
 		`
 		var id int64
-		if err := tx.GetContext(ctx, &id, record, companyID, userID, chatID); err != nil {
+		if err := tx.GetContext(ctx, &id, record, companyID, userID, chatID, action); err != nil {
 			return mapPgError(fmt.Errorf("write message access log: %w", err))
 		}
 		return nil
@@ -44,7 +72,8 @@ func (s *AccessLogStorage) RecordMessageRead(ctx context.Context, companyID, use
 // in search results: one 'search_messages' entry per distinct chat, in ascending
 // chat id order. User and account ownership are rechecked as in
 // RecordMessageRead, and the entries are written all together or not at all. An
-// empty list returns nil without a query.
+// empty list returns nil without a query. The entries name the access source from
+// ctx, if any.
 func (s *AccessLogStorage) RecordMessageSearch(ctx context.Context, companyID, userID int64, chatIDs []int64) error {
 	if companyID <= 0 || userID <= 0 {
 		return fmt.Errorf("%w: invalid access log identifiers", domain.ErrValidation)
@@ -53,6 +82,10 @@ func (s *AccessLogStorage) RecordMessageSearch(ctx context.Context, companyID, u
 		if chatID <= 0 {
 			return fmt.Errorf("%w: invalid access log identifiers", domain.ErrValidation)
 		}
+	}
+	action, err := accessLogAction(ctx, actionSearchMessages)
+	if err != nil {
+		return err
 	}
 	if len(chatIDs) == 0 {
 		return nil
@@ -67,11 +100,11 @@ func (s *AccessLogStorage) RecordMessageSearch(ctx context.Context, companyID, u
 		}
 		const record = `
 			INSERT INTO access_logs (company_id, user_id, chat_id, action)
-			SELECT $1::bigint, $2::bigint, searched.chat_id, 'search_messages'
+			SELECT $1::bigint, $2::bigint, searched.chat_id, $4::text
 			FROM unnest($3::bigint[]) AS searched(chat_id)
 			ORDER BY searched.chat_id
 		`
-		if _, err := tx.ExecContext(ctx, record, companyID, userID, chats); err != nil {
+		if _, err := tx.ExecContext(ctx, record, companyID, userID, chats, action); err != nil {
 			return mapPgError(fmt.Errorf("write message search access log: %w", err))
 		}
 		return nil

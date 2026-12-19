@@ -38,6 +38,8 @@ tags:
     description: Chronological chat message history and per-chat analytics
   - name: Search
     description: Full-text and semantic message search with PostgreSQL fallback
+  - name: Assistant
+    description: AI assistant answering questions about company chats (read-only)
   - name: Chat Summaries
     description: AI-generated and manual chat summaries
   - name: Contacts
@@ -1751,6 +1753,61 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
+  /assistant/query:
+    post:
+      tags: [Assistant]
+      summary: Ask the AI assistant about company chats
+      description: >-
+        Answers a natural-language question using read-only tools with the
+        caller's access rights: an owner sees the whole company, a manager only
+        chats of the accounts currently assigned to them. The assistant keeps no
+        server-side history: the client sends previous turns in `history`, and
+        the server drops the oldest ones over its limits and reports it with
+        `history_truncated: true`. `chats` contains only chats found by tools
+        during this request. `chats` and `tools_used` are always arrays, never
+        JSON `null`. The request is synchronous and may take as long as
+        `ASSISTANT_TIMEOUT` (60 seconds by default). Returns `503` when AI is
+        not configured, `502` when the AI provider fails, and `504` when it does
+        not answer in time.
+      parameters:
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssistantQueryRequest'
+      responses:
+        '200':
+          description: Assistant answer with cards of the chats it found
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantAnswer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
   /contacts:
     get:
       tags: [Contacts]
@@ -2098,6 +2155,15 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
     ServiceUnavailable:
       description: Optional integration or dependency is unavailable
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    GatewayTimeout:
+      description: Upstream external provider did not respond in time
       headers:
         X-Request-ID:
           $ref: '#/components/headers/X-Request-ID'
@@ -2892,6 +2958,74 @@ components:
           format: int64
           minimum: 0
           description: Number of company messages put into the search indexing queue.
+
+    AssistantTurn:
+      type: object
+      required: [role, content]
+      properties:
+        role:
+          type: string
+          enum: [user, assistant]
+        content:
+          type: string
+          minLength: 1
+          description: Message text; must not be blank.
+
+    AssistantQueryRequest:
+      type: object
+      required: [question]
+      properties:
+        question:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: Question text, 1 to 2000 characters after trimming whitespace.
+        history:
+          type: array
+          description: Previous turns of this conversation, oldest first.
+          items:
+            $ref: '#/components/schemas/AssistantTurn'
+
+    AssistantChatCard:
+      type: object
+      required: [id, contact_name, status, reason, url]
+      properties:
+        id:
+          type: integer
+          format: int64
+        contact_name:
+          type: string
+        status:
+          $ref: '#/components/schemas/ChatStatus'
+        reason:
+          type: string
+          description: Why the chat was included in the answer.
+        url:
+          type: string
+          description: Relative path to the chat in the web interface.
+          example: /chats?view=split&chat_id=42
+
+    AssistantAnswer:
+      type: object
+      required: [answer, chats, tools_used, degraded, history_truncated]
+      properties:
+        answer:
+          type: string
+        chats:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssistantChatCard'
+        tools_used:
+          type: array
+          description: Names of the tools used for this answer, without duplicates.
+          items:
+            type: string
+        degraded:
+          type: boolean
+          description: "`true` when message search worked in fallback mode and may have missed results."
+        history_truncated:
+          type: boolean
+          description: "`true` when the server dropped the oldest `history` turns."
 
     RiskLevel:
       type: string

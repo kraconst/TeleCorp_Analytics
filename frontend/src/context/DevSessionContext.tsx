@@ -18,6 +18,7 @@ import {
 } from '@/api/client';
 import { queryKeys } from '@/api/queryKeys';
 import { DEFAULT_COMPANY_ID } from '@/config/env';
+import { clearAssistantHistory } from '@/features/assistant/history';
 import type { ActiveUserRole, AuthUser, Company } from '@/types/api';
 
 export interface DevSession {
@@ -55,6 +56,7 @@ export function DevSessionProvider({ children }: { children: ReactNode }) {
   const endSession = useCallback((requireLogin: boolean) => {
     authCheck.current?.abort();
     clearAuthToken();
+    clearAssistantHistory();
     setAuthUser(null);
     setAuthLoading(false);
     setAuthCheckError(null);
@@ -109,6 +111,7 @@ export function DevSessionProvider({ children }: { children: ReactNode }) {
       void queryClient.cancelQueries();
       queryClient.clear();
       setAuthToken(token);
+      clearAssistantHistory();
       setAuthUser(user);
       setAuthLoading(false);
       setAuthCheckError(null);

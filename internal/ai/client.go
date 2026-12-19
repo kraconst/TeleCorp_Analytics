@@ -159,6 +159,24 @@ func (c *Client) AnalyzeChat(ctx context.Context, in usecase.AnalyzeChatInput) (
 		return nil, fmt.Errorf("ai: encode request: %w", err)
 	}
 
+	body, err := c.postCompletion(ctx, payload)
+	if err != nil {
+		return nil, err
+	}
+	result, err := parseCompletion(body)
+	if err != nil {
+		return nil, err
+	}
+	result.Topic = pseudonyms.restore(result.Topic)
+	result.Agreements = pseudonyms.restore(result.Agreements)
+	result.NextStep = pseudonyms.restore(result.NextStep)
+	result.OpenQuestions = pseudonyms.restore(result.OpenQuestions)
+	return result, nil
+}
+
+// postCompletion отправляет подготовленный запрос chat completions и возвращает тело 2xx-ответа.
+// Ошибки уже классифицированы (см. AnalyzeChat) и не содержат тела ответа и ключа.
+func (c *Client) postCompletion(ctx context.Context, payload []byte) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return nil, fmt.Errorf("ai: build request: %w", err)
@@ -184,15 +202,25 @@ func (c *Client) AnalyzeChat(ctx context.Context, in usecase.AnalyzeChatInput) (
 	if len(body) > maxResponseBytes {
 		return nil, fmt.Errorf("%w: ai response exceeds %d bytes", domain.ErrBadGateway, maxResponseBytes)
 	}
-	result, err := parseCompletion(body)
-	if err != nil {
-		return nil, err
+	return body, nil
+}
+
+// interruptedError — таймаут или отмена запроса. Через errors.Is доступен только
+// domain.ErrUnavailable; причину (context.DeadlineExceeded или context.Canceled) раскрывает
+// ChatWithTools, потому что вызывающему важно отличить таймаут от отказа провайдера.
+type interruptedError struct {
+	cause error
+}
+
+func (e *interruptedError) Error() string {
+	if errors.Is(e.cause, context.Canceled) {
+		return domain.ErrUnavailable.Error() + ": ai request canceled"
 	}
-	result.Topic = pseudonyms.restore(result.Topic)
-	result.Agreements = pseudonyms.restore(result.Agreements)
-	result.NextStep = pseudonyms.restore(result.NextStep)
-	result.OpenQuestions = pseudonyms.restore(result.OpenQuestions)
-	return result, nil
+	return domain.ErrUnavailable.Error() + ": ai request timed out"
+}
+
+func (e *interruptedError) Unwrap() error {
+	return domain.ErrUnavailable
 }
 
 // classifyTransportError переводит ошибку транспорта в доменную. Текст исходной ошибки
@@ -200,16 +228,16 @@ func (c *Client) AnalyzeChat(ctx context.Context, in usecase.AnalyzeChatInput) (
 func classifyTransportError(ctx context.Context, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		if errors.Is(ctxErr, context.Canceled) {
-			return fmt.Errorf("%w: ai request canceled", domain.ErrUnavailable)
+			return &interruptedError{cause: context.Canceled}
 		}
-		return fmt.Errorf("%w: ai request timed out", domain.ErrUnavailable)
+		return &interruptedError{cause: context.DeadlineExceeded}
 	}
 	var netErr net.Error
 	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
-		return fmt.Errorf("%w: ai request timed out", domain.ErrUnavailable)
+		return &interruptedError{cause: context.DeadlineExceeded}
 	}
 	if errors.Is(err, context.Canceled) {
-		return fmt.Errorf("%w: ai request canceled", domain.ErrUnavailable)
+		return &interruptedError{cause: context.Canceled}
 	}
 	return fmt.Errorf("%w: %w: ai request failed (%s)", domain.ErrUnavailable, usecase.ErrAIRetryable, describeNetworkError(err))
 }

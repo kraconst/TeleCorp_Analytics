@@ -311,3 +311,29 @@ export interface AccountDetailsRaw extends Account {
 export interface AccountDetails extends Account {
   metrics?: AccountMetrics;
 }
+
+export interface AssistantTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface AssistantQueryRequest {
+  question: string;
+  history?: AssistantTurn[];
+}
+
+export interface AssistantChatCard {
+  id: number;
+  contact_name: string;
+  status: ChatStatus;
+  reason: string;
+  url: string;
+}
+
+export interface AssistantAnswer {
+  answer: string;
+  chats: AssistantChatCard[];
+  tools_used: string[];
+  degraded: boolean;
+  history_truncated: boolean;
+}

@@ -25,13 +25,14 @@ import (
 	"github.com/kraconst/GO_server/internal/storage/postgres"
 	"github.com/kraconst/GO_server/internal/telegram"
 	"github.com/kraconst/GO_server/internal/usecase"
+	"github.com/kraconst/GO_server/internal/usecase/readtools"
 )
 
 const (
 	// workerStopTimeout — сколько ждать фоновые воркеры после отмены их контекста:
 	// отмена сразу прерывает AI-запрос, поэтому фиксированных 5s достаточно.
 	workerStopTimeout = 5 * time.Second
-	// requestReserve — запас сверх AI_TIMEOUT для синхронного generate (RFC 02, Q4).
+	// requestReserve — запас сверх самого долгого синхронного AI-запроса (RFC 02, Q4; RFC 10).
 	requestReserve = 5 * time.Second
 	// healthCheckTimeout — предел проверки подключения к БД в GET /health (RFC 06).
 	healthCheckTimeout = 2 * time.Second
@@ -193,6 +194,17 @@ func run(ctx context.Context, args []string) error {
 	h.SetAuth(authUsecase, cfg.Auth.Required, cfg.Auth.CORSAllowedOrigins)
 	h.SetHealthChecker(healthChecker(db, healthCheckTimeout))
 	h.SetSearch(searchUsecase)
+	assistant, err := newAssistant(cfg.AI, cfg.Assistant, readtools.Dependencies{
+		Chats:     chatUsecase,
+		Messages:  messageUsecase,
+		Search:    searchUsecase,
+		Alerts:    alertUsecase,
+		Dashboard: accountDailyStatsUsecase,
+	}, contactRepo)
+	if err != nil {
+		return fmt.Errorf("assistant configuration failed: %w", err)
+	}
+	h.SetAssistant(assistant)
 	// appCtx отделён от сигнального ctx, чтобы srv.Shutdown успел завершить in-flight HTTP-запросы
 	// в пределах requestBudget, и только потом cancelApp() останавливал фоновые воркеры.
 	appCtx, cancelApp := context.WithCancel(context.Background())
@@ -242,9 +254,9 @@ func run(ctx context.Context, args []string) error {
 		}
 	}
 
-	// requestBudget — WriteTimeout и время graceful shutdown: синхронный generate
-	// успевает завершиться (AI_TIMEOUT ≤ 5m гарантирует config, переполнения нет).
-	requestBudget := cfg.AI.Timeout + requestReserve
+	// requestBudget — WriteTimeout и время graceful shutdown: синхронные generate и
+	// запрос к ассистенту успевают завершиться.
+	requestBudget := httpRequestBudget(cfg.AI.Timeout, cfg.Assistant.Timeout)
 
 	// В release-режиме gin не печатает таблицу маршрутов текстом, и stdout остаётся чистым JSON.
 	gin.SetMode(gin.ReleaseMode)
@@ -383,6 +395,47 @@ func newSummarizer(cfg config.AIConfig) (usecase.ChatSummarizer, error) {
 	}
 	log.Printf("AI включён: model=%s, base=%s", cfg.Model, baseHost(cfg.BaseURL))
 	return client, nil
+}
+
+// httpRequestBudget — время на самый долгий синхронный HTTP-запрос: генерацию саммари или
+// ответ ассистента. Оба таймаута ограничены 5m в config, переполнения нет.
+func httpRequestBudget(aiTimeout, assistantTimeout time.Duration) time.Duration {
+	return max(aiTimeout, assistantTimeout) + requestReserve
+}
+
+// newAssistant собирает AI-ассистента (RFC 10). Без AI_API_KEY или модели возвращает nil:
+// маршрут отвечает 503, сервер работает. AI_TIMEOUT ограничивает одно обращение к LLM,
+// AI_MAX_CHARS — размер результата одного инструмента. Ключ не логируется.
+func newAssistant(aiCfg config.AIConfig, cfg config.AssistantConfig, deps readtools.Dependencies, names usecase.AssistantContactNames) (*usecase.AssistantUsecase, error) {
+	if !aiCfg.Enabled() {
+		log.Println("AI-ассистент отключён: AI_API_KEY не задан")
+		return nil, nil
+	}
+	if strings.TrimSpace(cfg.Model) == "" {
+		log.Println("AI-ассистент отключён: не заданы ASSISTANT_MODEL и AI_MODEL")
+		return nil, nil
+	}
+	client, err := ai.NewClient(aiCfg.BaseURL, aiCfg.APIKey, cfg.Model, aiCfg.Timeout, aiCfg.MaxChars)
+	if err != nil {
+		return nil, err
+	}
+	deps.MaxContentChars = aiCfg.MaxChars
+	sessions := func() (usecase.AssistantLLMSession, error) {
+		session, err := client.NewAssistantSession()
+		if err != nil {
+			return nil, err
+		}
+		return session, nil
+	}
+	assistant := usecase.NewAssistantUsecase(readtools.NewCatalog(deps), sessions, usecase.AssistantOptions{
+		Timeout:            cfg.Timeout,
+		MaxSteps:           cfg.MaxSteps,
+		MaxHistoryMessages: cfg.MaxHistoryMessages,
+		MaxHistoryChars:    cfg.MaxHistoryChars,
+	})
+	assistant.SetContactNames(names)
+	log.Printf("AI-ассистент включён: model=%s, base=%s", cfg.Model, baseHost(aiCfg.BaseURL))
+	return assistant, nil
 }
 
 // newSearchBackends собирает адаптеры поиска (RFC 09). Без OPENSEARCH_URL оба результата —
