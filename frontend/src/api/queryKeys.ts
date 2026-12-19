@@ -30,6 +30,8 @@ export const queryKeys = {
   chatLists: (companyId: number) => ['chats', 'list', companyId] as const,
   chatDetails: (companyId: number) => ['chats', 'detail', companyId] as const,
   tags: (companyId: number) => ['tags', companyId] as const,
+  users: (companyId: number) => ['users', companyId] as const,
+  tokens: (companyId: number, userId: number) => ['tokens', companyId, userId] as const,
   chat: (companyId: number, chatId: number) => ['chats', 'detail', companyId, chatId] as const,
   chatAnalytics: (companyId: number, chatId: number) =>
     ['chats', 'analytics', companyId, chatId] as const,

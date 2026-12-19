@@ -150,9 +150,10 @@
   - Этап A: **новая миграция не требуется.**
   - Этап B: `migrations/000020_api_tokens.{up,down}.sql`. Номера `000014`–`000016` заняты в `wave3`, `000017`–`000018` — регистрацией (`feat/registration`), `000019` — очередью индексации поиска (RFC 09). Номер сверяется с `wave3` и соседними ветками перед объединением.
 - **Столбцы (`api_tokens`):** `id BIGSERIAL PRIMARY KEY`, `company_id BIGINT NOT NULL`, `user_id BIGINT NOT NULL`, `name VARCHAR(128) NOT NULL`, `token_hash CHAR(64) NOT NULL`, `last_used_at TIMESTAMPTZ NULL`, `expires_at TIMESTAMPTZ NOT NULL`, `revoked_at TIMESTAMPTZ NULL`, `created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`.
-- **Ключи:** `company_id -> companies(id) ON DELETE CASCADE`, `user_id -> users(id) ON DELETE CASCADE`.
+- **Новый столбец журнала (`access_logs`):** `api_token_id BIGINT NULL` в той же миграции `000020` — токен, которым прочитаны сообщения через MCP; для REST и ассистента `NULL`.
+- **Ключи:** `company_id -> companies(id) ON DELETE CASCADE`, `user_id -> users(id) ON DELETE CASCADE`, `access_logs.api_token_id -> api_tokens(id) ON DELETE SET NULL`.
 - **Ограничения:** `UNIQUE (token_hash)`, `CHECK (expires_at > created_at)`.
-- **Индексы:** `idx_api_tokens_company_user ON api_tokens (company_id, user_id)`; поиск по хешу покрывает уникальный индекс `token_hash`.
+- **Индексы:** `idx_api_tokens_company_user ON api_tokens (company_id, user_id)`; поиск по хешу покрывает уникальный индекс `token_hash`; частичный `idx_access_logs_api_token_id ON access_logs (api_token_id) WHERE api_token_id IS NOT NULL`.
 - **Company scope и связи:** `api_tokens` привязана к `users.id` и `companies.id`; при аутентификации проверяются `revoked_at IS NULL`, `expires_at > NOW()`, принадлежность пользователя компании, его текущая роль и для менеджера — активная привязка к `employee_id`.
-- **Up/down-стратегия:** `up` создаёт таблицу и индексы; `down` удаляет `api_tokens`. Проверяется up → down → up на тестовой БД.
-- **Существующие данные:** не затрагиваются.
+- **Up/down-стратегия:** `up` создаёт таблицу, столбец журнала и индексы; `down` удаляет столбец `access_logs.api_token_id` (связь записей журнала с токенами теряется, сами записи остаются) и таблицу `api_tokens`. Проверяется up → down → up на тестовой БД.
+- **Существующие данные:** не затрагиваются; у прежних записей журнала `api_token_id` равен `NULL`.

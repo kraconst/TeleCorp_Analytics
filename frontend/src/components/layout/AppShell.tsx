@@ -1,5 +1,6 @@
 import {
   BellRing,
+  KeyRound,
   LayoutDashboard,
   LogIn,
   LogOut,
@@ -31,6 +32,7 @@ const navigation = [
   { to: '/alerts', label: 'Алерты', icon: BellRing, roles: ['owner', 'manager'] },
   { to: '/accounts', label: 'Аккаунты', icon: WalletCards, roles: ['owner', 'manager'] },
   { to: '/employees', label: 'Сотрудники', icon: UsersRound, roles: ['owner'] },
+  { to: '/tokens', label: 'API-токены', icon: KeyRound, roles: ['owner', 'manager'] },
 ] as const;
 
 const pageTitles: Record<string, string> = {
@@ -40,6 +42,7 @@ const pageTitles: Record<string, string> = {
   '/alerts': 'Очередь алертов',
   '/accounts': 'Telegram-аккаунты',
   '/employees': 'Сотрудники',
+  '/tokens': 'API-токены',
 };
 
 export function AppShell() {

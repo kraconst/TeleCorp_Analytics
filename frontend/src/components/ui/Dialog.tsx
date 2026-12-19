@@ -11,6 +11,8 @@ interface DialogProps {
   children: ReactNode;
   className?: string;
   side?: 'center' | 'right';
+  /** false: Escape and a click outside do not close the dialog, only its buttons do. */
+  dismissible?: boolean;
 }
 
 export function Dialog({
@@ -21,12 +23,15 @@ export function Dialog({
   children,
   className,
   side = 'center',
+  dismissible = true,
 }: DialogProps) {
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-stone-950/35 data-[state=open]:animate-in data-[state=open]:fade-in-0" />
         <DialogPrimitive.Content
+          onEscapeKeyDown={(event) => { if (!dismissible) event.preventDefault(); }}
+          onInteractOutside={(event) => { if (!dismissible) event.preventDefault(); }}
           className={cn(
             'fixed z-50 flex flex-col overflow-hidden border-stone-200 bg-white shadow-xl outline-none',
             side === 'center'

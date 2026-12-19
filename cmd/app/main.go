@@ -21,6 +21,7 @@ import (
 	"github.com/kraconst/GO_server/internal/ai"
 	"github.com/kraconst/GO_server/internal/config"
 	"github.com/kraconst/GO_server/internal/handler"
+	"github.com/kraconst/GO_server/internal/mcp"
 	"github.com/kraconst/GO_server/internal/search/opensearch"
 	"github.com/kraconst/GO_server/internal/storage/postgres"
 	"github.com/kraconst/GO_server/internal/telegram"
@@ -194,17 +195,27 @@ func run(ctx context.Context, args []string) error {
 	h.SetAuth(authUsecase, cfg.Auth.Required, cfg.Auth.CORSAllowedOrigins)
 	h.SetHealthChecker(healthChecker(db, healthCheckTimeout))
 	h.SetSearch(searchUsecase)
-	assistant, err := newAssistant(cfg.AI, cfg.Assistant, readtools.Dependencies{
-		Chats:     chatUsecase,
-		Messages:  messageUsecase,
-		Search:    searchUsecase,
-		Alerts:    alertUsecase,
-		Dashboard: accountDailyStatsUsecase,
-	}, contactRepo)
+	// Одни и те же инструменты и пределы у ассистента и MCP (RFC 10).
+	tools := readtools.Dependencies{
+		Chats:           chatUsecase,
+		Messages:        messageUsecase,
+		Search:          searchUsecase,
+		Alerts:          alertUsecase,
+		Dashboard:       accountDailyStatsUsecase,
+		MaxContentChars: cfg.AI.MaxChars,
+	}
+	assistant, err := newAssistant(cfg.AI, cfg.Assistant, tools, contactRepo)
 	if err != nil {
 		return fmt.Errorf("assistant configuration failed: %w", err)
 	}
 	h.SetAssistant(assistant)
+	// requestBudget — WriteTimeout и время graceful shutdown: синхронные generate и
+	// запрос к ассистенту успевают завершиться.
+	requestBudget := httpRequestBudget(cfg.AI.Timeout, cfg.Assistant.Timeout)
+	// /tokens работает и при выключенном MCP: ранее выпущенные токены можно посмотреть и отозвать.
+	apiTokens := usecase.NewAPITokenUsecase(postgres.NewAPITokenStorage(db), usecase.APITokenOptions{MaxTTL: cfg.MCP.TokenMaxTTL})
+	h.SetAPITokens(apiTokens)
+	mountMCP(h, cfg.MCP, tools, apiTokens, requestBudget)
 	// appCtx отделён от сигнального ctx, чтобы srv.Shutdown успел завершить in-flight HTTP-запросы
 	// в пределах requestBudget, и только потом cancelApp() останавливал фоновые воркеры.
 	appCtx, cancelApp := context.WithCancel(context.Background())
@@ -253,10 +264,6 @@ func run(ctx context.Context, args []string) error {
 			log.Print("Telegram scheduled sync disabled; manual sync is available")
 		}
 	}
-
-	// requestBudget — WriteTimeout и время graceful shutdown: синхронные generate и
-	// запрос к ассистенту успевают завершиться.
-	requestBudget := httpRequestBudget(cfg.AI.Timeout, cfg.Assistant.Timeout)
 
 	// В release-режиме gin не печатает таблицу маршрутов текстом, и stdout остаётся чистым JSON.
 	gin.SetMode(gin.ReleaseMode)
@@ -436,6 +443,23 @@ func newAssistant(aiCfg config.AIConfig, cfg config.AssistantConfig, deps readto
 	assistant.SetContactNames(names)
 	log.Printf("AI-ассистент включён: model=%s, base=%s", cfg.Model, baseHost(aiCfg.BaseURL))
 	return assistant, nil
+}
+
+// mountMCP подключает MCP-сервер к /mcp (RFC 10, этап B). AI-ключ для него не нужен. При
+// MCP_ENABLED=false маршрут отвечает 404.
+func mountMCP(h *handler.Handler, cfg config.MCPConfig, tools readtools.Dependencies, tokens handler.APITokenAuthenticator, requestBudget time.Duration) {
+	if !cfg.Enabled {
+		log.Println("MCP отключён: MCP_ENABLED=false")
+		return
+	}
+	server := mcp.NewHandler(readtools.NewCatalog(tools), mcp.Options{ToolTimeout: mcpToolTimeout(requestBudget)})
+	h.SetMCP(server, tokens, cfg.AllowedOrigins)
+	log.Println("MCP включён: /mcp")
+}
+
+// mcpToolTimeout оставляет запас до WriteTimeout, чтобы клиент получил ответ о таймауте инструмента.
+func mcpToolTimeout(requestBudget time.Duration) time.Duration {
+	return min(mcp.DefaultToolTimeout, requestBudget-requestReserve)
 }
 
 // newSearchBackends собирает адаптеры поиска (RFC 09). Без OPENSEARCH_URL оба результата —

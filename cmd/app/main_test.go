@@ -496,6 +496,72 @@ func TestHTTPRequestBudget(t *testing.T) {
 	}
 }
 
+func TestMCPToolTimeout(t *testing.T) {
+	for budget, want := range map[time.Duration]time.Duration{
+		httpRequestBudget(30*time.Second, time.Minute):    30 * time.Second,
+		httpRequestBudget(10*time.Second, 20*time.Second): 20 * time.Second,
+	} {
+		if got := mcpToolTimeout(budget); got != want || got >= budget {
+			t.Errorf("mcpToolTimeout(%s) = %s, want %s", budget, got, want)
+		}
+	}
+}
+
+const testAPIToken = "tca_main-test-secret"
+
+type stubTokenAuth struct{}
+
+func (stubTokenAuth) Authenticate(_ context.Context, secret string) (domain.AuthClaims, int64, error) {
+	if secret != testAPIToken {
+		return domain.AuthClaims{}, 0, domain.ErrInvalidCredentials
+	}
+	return domain.AuthClaims{UserID: 5, CompanyID: 1, Role: domain.RoleOwner}, 7, nil
+}
+
+// MCP собирается без AI-конфигурации; MCP_ENABLED, MCP_ALLOWED_ORIGINS и предел размера результата действуют.
+func TestMountMCP(t *testing.T) {
+	const toolsList = `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+	const searchChats = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_chats","arguments":{}}}`
+	enabled := config.MCPConfig{Enabled: true, AllowedOrigins: []string{"https://mcp.example.com"}}
+	cases := []struct {
+		name, token, origin, body string
+		cfg                       config.MCPConfig
+		wantStatus                int
+		wantBody                  string
+	}{
+		{"lists tools", testAPIToken, "", toolsList, enabled, http.StatusOK, `"name":"search_chats"`},
+		{"limits the result", testAPIToken, "", searchChats, enabled, http.StatusOK, `\"truncated\":true`},
+		{"allowed origin", testAPIToken, "https://mcp.example.com", toolsList, enabled, http.StatusOK, `"name":"search_chats"`},
+		{"other origin", testAPIToken, "https://evil.example.com", toolsList, enabled, http.StatusForbidden, "origin"},
+		{"unknown token", "tca_other", "", toolsList, enabled, http.StatusUnauthorized, "unauthorized"},
+		{"disabled", testAPIToken, "", toolsList, config.MCPConfig{}, http.StatusNotFound, "MCP is disabled"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureSlog(t)
+			h := handler.New(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			mountMCP(h, tc.cfg, readtools.Dependencies{Chats: stubChats{}, MaxContentChars: 2000}, stubTokenAuth{}, time.Minute)
+
+			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			rec := httptest.NewRecorder()
+			h.InitRoutes().ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantStatus || !strings.Contains(rec.Body.String(), tc.wantBody) {
+				t.Fatalf("status = %d, body = %.500s; want %d with %q", rec.Code, rec.Body, tc.wantStatus, tc.wantBody)
+			}
+			if strings.Contains(logs.String(), tc.token) {
+				t.Fatal("log contains the API token")
+			}
+		})
+	}
+}
+
 const testAssistantKey = "sk-assistant-secret-123"
 
 type stubContactNames struct{ calls atomic.Int64 }

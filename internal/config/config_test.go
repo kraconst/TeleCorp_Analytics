@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,13 @@ var assistantEnvKeys = []string{
 	"ASSISTANT_MAX_STEPS",
 	"ASSISTANT_MAX_HISTORY_MESSAGES",
 	"ASSISTANT_MAX_HISTORY_CHARS",
+}
+
+// mcpEnvKeys — переменные MCP и API-токенов (RFC 10, этап B).
+var mcpEnvKeys = []string{
+	"MCP_ENABLED",
+	"MCP_ALLOWED_ORIGINS",
+	"API_TOKEN_MAX_TTL",
 }
 
 // searchEnvKeys — переменные поиска (RFC 09); EMBEDDING_* наследуют AI_*.
@@ -52,6 +60,81 @@ func clearAIEnv(t *testing.T) {
 	for _, k := range assistantEnvKeys {
 		t.Setenv(k, "")
 	}
+	for _, k := range mcpEnvKeys {
+		t.Setenv(k, "")
+	}
+}
+
+func TestLoad_MCP(t *testing.T) {
+	const day = 24 * time.Hour
+	cases := []struct {
+		name string
+		env  map[string]string
+		want MCPConfig
+	}{
+		{"defaults", nil, MCPConfig{Enabled: true, TokenMaxTTL: 90 * day}},
+		{"blank values are defaults", map[string]string{"MCP_ENABLED": " ", "MCP_ALLOWED_ORIGINS": "  ", "API_TOKEN_MAX_TTL": " "},
+			MCPConfig{Enabled: true, TokenMaxTTL: 90 * day}},
+		{"explicit values", map[string]string{
+			"MCP_ENABLED":         " false ",
+			"MCP_ALLOWED_ORIGINS": " https://a.example.com , http://localhost:6274 ",
+			"API_TOKEN_MAX_TTL":   " 24h ",
+		}, MCPConfig{AllowedOrigins: []string{"https://a.example.com", "http://localhost:6274"}, TokenMaxTTL: day}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearAIEnv(t)
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if !reflect.DeepEqual(cfg.MCP, tc.want) {
+				t.Fatalf("MCP = %+v, want %+v", cfg.MCP, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoad_MCPInvalidValues(t *testing.T) {
+	cases := map[string][]string{
+		"MCP_ENABLED":         {"abc-value", "yes", "2"},
+		"MCP_ALLOWED_ORIGINS": {"abc-value", "*", "https://a.example.com/", "ftp://a.example.com", "https://a.example.com,"},
+		"API_TOKEN_MAX_TTL":   {"abc-value", "90", "90d", "0s", "-24h", "23h59m"},
+	}
+	for key, values := range cases {
+		for _, value := range values {
+			t.Run(key+"="+value, func(t *testing.T) {
+				clearAIEnv(t)
+				t.Setenv(key, value)
+				_, err := Load()
+				if err == nil {
+					t.Fatal("Load() error = nil")
+				}
+				if !strings.Contains(err.Error(), key) || strings.Contains(err.Error(), "abc-value") {
+					t.Fatalf("error must name the variable and not its value: %v", err)
+				}
+			})
+		}
+	}
+
+	t.Run("all errors are reported", func(t *testing.T) {
+		clearAIEnv(t)
+		for key := range cases {
+			t.Setenv(key, "bad")
+		}
+		_, err := Load()
+		if err == nil {
+			t.Fatal("Load() error = nil")
+		}
+		for key := range cases {
+			if !strings.Contains(err.Error(), key) {
+				t.Errorf("error does not name %s: %v", key, err)
+			}
+		}
+	})
 }
 
 func TestLoad_Assistant(t *testing.T) {

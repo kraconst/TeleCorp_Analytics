@@ -37,6 +37,10 @@ type Handler struct {
 	accountConnect           AccountConnectService
 	search                   SearchService    // nil — поиск не подключён, маршруты поиска отвечают 503
 	assistant                AssistantService // nil — ассистент не подключён, маршрут отвечает 503
+	apiTokens                APITokenService  // nil — токены не подключены, маршруты /tokens отвечают 503
+	mcpServer                http.Handler     // nil — MCP отключён, /mcp отвечает 404
+	mcpTokens                APITokenAuthenticator
+	mcpOrigins               map[string]struct{}
 	demoAlerts               *demoAlertStore
 	health                   HealthChecker // nil — проверка БД для /health не подключена
 	logger                   *slog.Logger  // nil — slog.Default() на момент запроса
@@ -312,6 +316,14 @@ func (h *Handler) InitRoutes() *gin.Engine {
 
 	// Assistant
 	r.POST("/assistant/query", noStore, h.QueryAssistant)
+
+	// API tokens
+	r.GET("/tokens", noStore, h.ListAPITokens)
+	r.POST("/tokens", noStore, h.CreateAPIToken)
+	r.DELETE("/tokens/:id", noStore, h.RevokeAPIToken)
+
+	// MCP: метод проверяет сам MCP-сервер
+	r.Any(mcpPath, h.ServeMCP)
 
 	// Analytics
 	r.GET("/analytics/dashboard", ownerOnly, h.GetDashboard)
