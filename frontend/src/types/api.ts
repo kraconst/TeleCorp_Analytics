@@ -333,3 +333,26 @@ export interface AssistantAnswer {
   degraded: boolean;
   history_truncated: boolean;
 }
+
+export interface ApiToken {
+  id: number;
+  name: string;
+  user_id: number;
+  expires_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+}
+
+export interface CreateApiTokenRequest {
+  name: string;
+  expires_in_days?: number;
+}
+
+export interface CreatedApiToken {
+  id: number;
+  name: string;
+  token: string;
+  expires_at: string;
+  created_at: string;
+}

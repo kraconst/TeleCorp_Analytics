@@ -169,6 +169,22 @@ type AuthRepository interface {
 	InviteManager(ctx context.Context, user domain.User) (domain.User, error)
 }
 
+// APITokenRepository хранит API-токены. Секрет в репозиторий не передаётся, только его хеш.
+type APITokenRepository interface {
+	// CreateWithinLimit заполняет ID и CreatedAt. Если у пользователя уже maxActive активных
+	// токенов → ErrConflict.
+	CreateWithinLimit(ctx context.Context, token *domain.APIToken, maxActive int) error
+	// ListByCompany возвращает метаданные без TokenHash; userID = nil — токены всей компании.
+	ListByCompany(ctx context.Context, companyID int64, userID *int64) ([]domain.APIToken, error)
+	// Revoke идемпотентен. Токена нет или он недоступен (userID не nil и токен чужой) → ErrNotFound.
+	Revoke(ctx context.Context, companyID, tokenID int64, userID *int64) error
+	// GetIdentityByHash возвращает и недействительные токены (отозванные, истёкшие, с другой
+	// компанией пользователя): доступ проверяет вызывающий. Неизвестный хеш → ErrNotFound.
+	GetIdentityByHash(ctx context.Context, tokenHash string) (*domain.APITokenIdentity, error)
+	// TouchLastUsed обновляет last_used_at не чаще раза в минуту.
+	TouchLastUsed(ctx context.Context, companyID, tokenID int64) error
+}
+
 // MessageRepository определяет контракт доступа к сообщениям диалогов.
 type MessageRepository interface {
 	Create(ctx context.Context, msg domain.Message) (int64, error)

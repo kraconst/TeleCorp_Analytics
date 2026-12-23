@@ -35,6 +35,13 @@ const (
 	DefaultAssistantMaxHistoryChars    = 8000
 )
 
+// Значения конфигурации MCP и API-токенов (RFC 10, этап B).
+const (
+	DefaultAPITokenMaxTTL = 90 * 24 * time.Hour
+	// MinAPITokenMaxTTL — нижняя граница API_TOKEN_MAX_TTL: срок токена задаётся целыми днями.
+	MinAPITokenMaxTTL = 24 * time.Hour
+)
+
 const (
 	DefaultAlertCheckInterval      = time.Minute
 	DefaultTelegramSyncInitialDays = 30
@@ -107,6 +114,16 @@ type AssistantConfig struct {
 	MaxSteps           int
 	MaxHistoryMessages int
 	MaxHistoryChars    int
+}
+
+// MCPConfig — настройки MCP-сервера и API-токенов (RFC 10, этап B). Серверный AI-ключ не нужен.
+type MCPConfig struct {
+	Enabled bool
+	// AllowedOrigins — допустимые значения заголовка Origin. Пустой список отклоняет любой
+	// запрос с Origin; обычные MCP-клиенты этот заголовок не шлют.
+	AllowedOrigins []string
+	// TokenMaxTTL — наибольший срок действия API-токена.
+	TokenMaxTTL time.Duration
 }
 
 type AlertConfig struct {
@@ -216,6 +233,7 @@ type Config struct {
 	Telegram  TelegramConfig
 	AI        AIConfig
 	Assistant AssistantConfig
+	MCP       MCPConfig
 	Search    SearchConfig
 	Embedding EmbeddingConfig
 	Alerts    AlertConfig
@@ -301,6 +319,10 @@ func Load() (Config, error) {
 	if err != nil {
 		errs = append(errs, err)
 	}
+	mcpCfg, err := loadMCP()
+	if err != nil {
+		errs = append(errs, err)
+	}
 	embeddingDimensions, err := intRangeEnv("EMBEDDING_DIMENSIONS", DefaultEmbeddingDimensions, 1, MaxEmbeddingDimensions)
 	if err != nil {
 		errs = append(errs, err)
@@ -341,6 +363,7 @@ func Load() (Config, error) {
 		Telegram:  loadTelegram(),
 		AI:        aiCfg,
 		Assistant: assistant,
+		MCP:       mcpCfg,
 		Search:    loadSearch(),
 		Embedding: loadEmbedding(aiCfg, embeddingDimensions),
 		Alerts: AlertConfig{
@@ -383,6 +406,36 @@ func loadAssistant() (AssistantConfig, error) {
 		MaxHistoryMessages: maxHistoryMessages,
 		MaxHistoryChars:    maxHistoryChars,
 	}, nil
+}
+
+// loadMCP читает MCP_* и API_TOKEN_MAX_TTL. Ошибка перечисляет все некорректные переменные.
+func loadMCP() (MCPConfig, error) {
+	var errs []error
+	enabled := true
+	if raw := strings.TrimSpace(os.Getenv("MCP_ENABLED")); raw != "" {
+		value, err := strconv.ParseBool(raw)
+		if err != nil {
+			errs = append(errs, errors.New("config: MCP_ENABLED must be a boolean"))
+		}
+		enabled = value
+	}
+	var origins []string
+	if raw := strings.TrimSpace(os.Getenv("MCP_ALLOWED_ORIGINS")); raw != "" {
+		var err error
+		if origins, err = parseOrigins("MCP_ALLOWED_ORIGINS", raw); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	maxTTL, err := positiveDurationEnv("API_TOKEN_MAX_TTL", DefaultAPITokenMaxTTL)
+	if err != nil {
+		errs = append(errs, err)
+	} else if maxTTL < MinAPITokenMaxTTL {
+		errs = append(errs, errors.New("config: API_TOKEN_MAX_TTL must be at least 24h"))
+	}
+	if len(errs) > 0 {
+		return MCPConfig{}, errors.Join(errs...)
+	}
+	return MCPConfig{Enabled: enabled, AllowedOrigins: origins, TokenMaxTTL: maxTTL}, nil
 }
 
 // loadSearch читает OPENSEARCH_*. Пароль не обрезается: он передаётся как есть.
@@ -467,16 +520,26 @@ func loadAuth() (AuthConfig, error) {
 	if origins == "" {
 		origins = DefaultCORSOrigin
 	}
-	for _, raw := range strings.Split(origins, ",") {
+	cfg.CORSAllowedOrigins, err = parseOrigins("CORS_ALLOWED_ORIGINS", origins)
+	if err != nil {
+		return AuthConfig{}, err
+	}
+	return cfg, nil
+}
+
+// parseOrigins разбирает список HTTP(S) origin через запятую; key — имя переменной для ошибки.
+func parseOrigins(key, list string) ([]string, error) {
+	var origins []string
+	for _, raw := range strings.Split(list, ",") {
 		origin := strings.TrimSpace(raw)
 		u, err := url.Parse(origin)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
 			u.User != nil || u.Path != "" || u.ForceQuery || u.RawQuery != "" || strings.Contains(origin, "#") {
-			return AuthConfig{}, errors.New("config: CORS_ALLOWED_ORIGINS must be a comma-separated list of HTTP(S) origins")
+			return nil, fmt.Errorf("config: %s must be a comma-separated list of HTTP(S) origins", key)
 		}
-		cfg.CORSAllowedOrigins = append(cfg.CORSAllowedOrigins, origin)
+		origins = append(origins, origin)
 	}
-	return cfg, nil
+	return origins, nil
 }
 
 func loadTelegram() TelegramConfig {

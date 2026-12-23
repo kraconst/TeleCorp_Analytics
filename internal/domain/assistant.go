@@ -103,7 +103,11 @@ type AssistantReply struct {
 // AccessSource — канал, через который прочитаны данные, для журнала доступа.
 type AccessSource string
 
-const AccessSourceAssistant AccessSource = "assistant"
+const (
+	AccessSourceAssistant AccessSource = "assistant"
+	// AccessSourceMCP — внешний MCP-клиент, вошедший по API-токену.
+	AccessSourceMCP AccessSource = "mcp"
+)
 
 type accessSourceKey struct{}
 

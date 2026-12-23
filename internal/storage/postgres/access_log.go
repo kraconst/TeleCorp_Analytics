@@ -27,7 +27,7 @@ func NewAccessLogStorage(db *sqlx.DB) *AccessLogStorage {
 
 // accessLogAction returns the action to log, prefixed with the access source when
 // ctx carries one. Only known sources are accepted, so an arbitrary string never
-// reaches the log.
+// reaches the log. An MCP read must also carry the API token it was made with.
 func accessLogAction(ctx context.Context, action string) (string, error) {
 	source, ok := domain.AccessSourceFrom(ctx)
 	if !ok {
@@ -36,13 +36,27 @@ func accessLogAction(ctx context.Context, action string) (string, error) {
 	switch source {
 	case domain.AccessSourceAssistant:
 		return string(source) + ":" + action, nil
+	case domain.AccessSourceMCP:
+		if _, ok := domain.APITokenIDFrom(ctx); !ok {
+			return "", fmt.Errorf("%w: MCP access without an API token", domain.ErrValidation)
+		}
+		return string(source) + ":" + action, nil
 	default:
 		return "", fmt.Errorf("%w: unknown access source", domain.ErrValidation)
 	}
 }
 
+// accessLogTokenID returns the API token id from ctx, or nil to store NULL.
+func accessLogTokenID(ctx context.Context) *int64 {
+	id, ok := domain.APITokenIDFrom(ctx)
+	if !ok {
+		return nil
+	}
+	return &id
+}
+
 // RecordMessageRead rechecks user and account ownership before recording the read.
-// The entry names the access source from ctx, if any.
+// The entry names the access source and API token from ctx, if any.
 func (s *AccessLogStorage) RecordMessageRead(ctx context.Context, companyID, userID, chatID int64) error {
 	if companyID <= 0 || userID <= 0 || chatID <= 0 {
 		return fmt.Errorf("%w: invalid access log identifiers", domain.ErrValidation)
@@ -56,12 +70,12 @@ func (s *AccessLogStorage) RecordMessageRead(ctx context.Context, companyID, use
 			return err
 		}
 		const record = `
-			INSERT INTO access_logs (company_id, user_id, chat_id, action)
-			VALUES ($1, $2, $3, $4)
+			INSERT INTO access_logs (company_id, user_id, chat_id, action, api_token_id)
+			VALUES ($1, $2, $3, $4, $5)
 			RETURNING id
 		`
 		var id int64
-		if err := tx.GetContext(ctx, &id, record, companyID, userID, chatID, action); err != nil {
+		if err := tx.GetContext(ctx, &id, record, companyID, userID, chatID, action, accessLogTokenID(ctx)); err != nil {
 			return mapPgError(fmt.Errorf("write message access log: %w", err))
 		}
 		return nil
@@ -72,8 +86,8 @@ func (s *AccessLogStorage) RecordMessageRead(ctx context.Context, companyID, use
 // in search results: one 'search_messages' entry per distinct chat, in ascending
 // chat id order. User and account ownership are rechecked as in
 // RecordMessageRead, and the entries are written all together or not at all. An
-// empty list returns nil without a query. The entries name the access source from
-// ctx, if any.
+// empty list returns nil without a query. The entries name the access source and
+// API token from ctx, if any.
 func (s *AccessLogStorage) RecordMessageSearch(ctx context.Context, companyID, userID int64, chatIDs []int64) error {
 	if companyID <= 0 || userID <= 0 {
 		return fmt.Errorf("%w: invalid access log identifiers", domain.ErrValidation)
@@ -99,12 +113,12 @@ func (s *AccessLogStorage) RecordMessageSearch(ctx context.Context, companyID, u
 			return err
 		}
 		const record = `
-			INSERT INTO access_logs (company_id, user_id, chat_id, action)
-			SELECT $1::bigint, $2::bigint, searched.chat_id, $4::text
+			INSERT INTO access_logs (company_id, user_id, chat_id, action, api_token_id)
+			SELECT $1::bigint, $2::bigint, searched.chat_id, $4::text, $5::bigint
 			FROM unnest($3::bigint[]) AS searched(chat_id)
 			ORDER BY searched.chat_id
 		`
-		if _, err := tx.ExecContext(ctx, record, companyID, userID, chats, action); err != nil {
+		if _, err := tx.ExecContext(ctx, record, companyID, userID, chats, action, accessLogTokenID(ctx)); err != nil {
 			return mapPgError(fmt.Errorf("write message search access log: %w", err))
 		}
 		return nil
