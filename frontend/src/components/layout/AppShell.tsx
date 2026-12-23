@@ -4,6 +4,7 @@ import {
   LogIn,
   LogOut,
   Menu,
+  MessageCircleQuestionMark,
   MessagesSquare,
   Settings,
   ShieldCheck,
@@ -27,6 +28,7 @@ import { DisconnectedAccountsBanner } from './DisconnectedAccountsBanner';
 
 const navigation = [
   { to: '/chats', label: 'Чаты', icon: MessagesSquare, roles: ['owner', 'manager'] },
+  { to: '/assistant', label: 'AI-помощник', icon: MessageCircleQuestionMark, roles: ['owner', 'manager'] },
   { to: '/dashboard', label: 'Дашборд', icon: LayoutDashboard, roles: ['owner'] },
   { to: '/alerts', label: 'Алерты', icon: BellRing, roles: ['owner', 'manager'] },
   { to: '/accounts', label: 'Аккаунты', icon: WalletCards, roles: ['owner', 'manager'] },
@@ -35,6 +37,7 @@ const navigation = [
 
 const pageTitles: Record<string, string> = {
   '/chats': 'Рабочая зона чатов',
+  '/assistant': 'AI-помощник',
   '/dashboard': 'Состояние отдела',
   '/alerts': 'Очередь алертов',
   '/accounts': 'Telegram-аккаунты',
@@ -68,7 +71,7 @@ export function AppShell() {
   const company = useCompany(session.companyId, canQuery);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const isChats = location.pathname === '/chats';
+  const hasOwnScroll = location.pathname === '/chats' || location.pathname === '/assistant';
   const visibleNavigation = navigation.filter((item) => (item.roles as readonly string[]).includes(session.role));
   const visibleChatIds = new Set((scopedChats.data ?? []).map((chat) => chat.id));
   const visibleAlertCount = (alerts.data ?? []).filter((alert) => session.role === 'owner' || visibleChatIds.has(alert.chat_id)).length;
@@ -200,7 +203,7 @@ export function AppShell() {
           error={accounts.error?.message}
           onRetry={() => void accounts.refetch()}
         />
-        <main className={cn('min-h-0 min-w-0 flex-1', isChats ? 'overflow-hidden' : 'overflow-y-auto')}>
+        <main className={cn('min-h-0 min-w-0 flex-1', hasOwnScroll ? 'overflow-hidden' : 'overflow-y-auto')}>
           <Suspense fallback={<LoadingState label="Загружаем раздел…" className="h-full" />}>
             <Outlet />
           </Suspense>

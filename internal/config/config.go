@@ -24,6 +24,17 @@ const (
 	DefaultAIMaxChars    = 12000
 )
 
+// Значения конфигурации AI-ассистента (RFC 10).
+const (
+	DefaultAssistantTimeout = 60 * time.Second
+	// MaxAssistantTimeout — верхняя граница ASSISTANT_TIMEOUT, как у AI_TIMEOUT.
+	MaxAssistantTimeout                = 5 * time.Minute
+	DefaultAssistantMaxSteps           = 5
+	MaxAssistantSteps                  = 10
+	DefaultAssistantMaxHistoryMessages = 10
+	DefaultAssistantMaxHistoryChars    = 8000
+)
+
 const (
 	DefaultAlertCheckInterval      = time.Minute
 	DefaultTelegramSyncInitialDays = 30
@@ -84,6 +95,18 @@ type AIConfig struct {
 	Timeout     time.Duration
 	MaxMessages int
 	MaxChars    int
+}
+
+// AssistantConfig — настройки AI-ассистента (RFC 10). Адрес, ключ и таймаут одного
+// обращения к LLM берутся из AIConfig.
+type AssistantConfig struct {
+	// Model — ASSISTANT_MODEL, по умолчанию AI_MODEL.
+	Model string
+	// Timeout — предел на весь запрос к ассистенту, включая все обращения к LLM.
+	Timeout            time.Duration
+	MaxSteps           int
+	MaxHistoryMessages int
+	MaxHistoryChars    int
 }
 
 type AlertConfig struct {
@@ -192,6 +215,7 @@ type Config struct {
 	DB        DBConfig
 	Telegram  TelegramConfig
 	AI        AIConfig
+	Assistant AssistantConfig
 	Search    SearchConfig
 	Embedding EmbeddingConfig
 	Alerts    AlertConfig
@@ -273,6 +297,10 @@ func Load() (Config, error) {
 	if err != nil {
 		errs = append(errs, err)
 	}
+	assistant, err := loadAssistant()
+	if err != nil {
+		errs = append(errs, err)
+	}
 	embeddingDimensions, err := intRangeEnv("EMBEDDING_DIMENSIONS", DefaultEmbeddingDimensions, 1, MaxEmbeddingDimensions)
 	if err != nil {
 		errs = append(errs, err)
@@ -297,6 +325,9 @@ func Load() (Config, error) {
 		MaxMessages: maxMessages,
 		MaxChars:    maxChars,
 	}
+	if assistant.Model == "" {
+		assistant.Model = aiCfg.Model
+	}
 	return Config{
 		Addr: getEnv("HTTP_ADDR", ":8080"),
 		DB: DBConfig{
@@ -309,6 +340,7 @@ func Load() (Config, error) {
 		},
 		Telegram:  loadTelegram(),
 		AI:        aiCfg,
+		Assistant: assistant,
 		Search:    loadSearch(),
 		Embedding: loadEmbedding(aiCfg, embeddingDimensions),
 		Alerts: AlertConfig{
@@ -316,6 +348,40 @@ func Load() (Config, error) {
 		},
 		Auth:  auth,
 		Email: email,
+	}, nil
+}
+
+// loadAssistant читает ASSISTANT_*. Пустая Model означает, что модель наследуется от AI_MODEL.
+// Ошибка перечисляет все некорректные переменные.
+func loadAssistant() (AssistantConfig, error) {
+	var errs []error
+	timeout, err := positiveDurationEnv("ASSISTANT_TIMEOUT", DefaultAssistantTimeout)
+	if err != nil {
+		errs = append(errs, err)
+	} else if timeout > MaxAssistantTimeout {
+		errs = append(errs, errors.New("config: ASSISTANT_TIMEOUT must be at most 5m"))
+	}
+	maxSteps, err := intRangeEnv("ASSISTANT_MAX_STEPS", DefaultAssistantMaxSteps, 1, MaxAssistantSteps)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	maxHistoryMessages, err := positiveIntEnv("ASSISTANT_MAX_HISTORY_MESSAGES", DefaultAssistantMaxHistoryMessages)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	maxHistoryChars, err := positiveIntEnv("ASSISTANT_MAX_HISTORY_CHARS", DefaultAssistantMaxHistoryChars)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	if len(errs) > 0 {
+		return AssistantConfig{}, errors.Join(errs...)
+	}
+	return AssistantConfig{
+		Model:              strings.TrimSpace(os.Getenv("ASSISTANT_MODEL")),
+		Timeout:            timeout,
+		MaxSteps:           maxSteps,
+		MaxHistoryMessages: maxHistoryMessages,
+		MaxHistoryChars:    maxHistoryChars,
 	}, nil
 }
 

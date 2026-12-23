@@ -18,6 +18,15 @@ var aiEnvKeys = []string{
 	"AI_MAX_CHARS",
 }
 
+// assistantEnvKeys — переменные ассистента (RFC 10); ASSISTANT_MODEL наследует AI_MODEL.
+var assistantEnvKeys = []string{
+	"ASSISTANT_MODEL",
+	"ASSISTANT_TIMEOUT",
+	"ASSISTANT_MAX_STEPS",
+	"ASSISTANT_MAX_HISTORY_MESSAGES",
+	"ASSISTANT_MAX_HISTORY_CHARS",
+}
+
 // searchEnvKeys — переменные поиска (RFC 09); EMBEDDING_* наследуют AI_*.
 var searchEnvKeys = []string{
 	"OPENSEARCH_URL",
@@ -40,6 +49,88 @@ func clearAIEnv(t *testing.T) {
 	for _, k := range searchEnvKeys {
 		t.Setenv(k, "")
 	}
+	for _, k := range assistantEnvKeys {
+		t.Setenv(k, "")
+	}
+}
+
+func TestLoad_Assistant(t *testing.T) {
+	defaults := AssistantConfig{Timeout: 60 * time.Second, MaxSteps: 5, MaxHistoryMessages: 10, MaxHistoryChars: 8000}
+	inherited := defaults
+	inherited.Model = "gpt-test"
+	cases := []struct {
+		name string
+		env  map[string]string
+		want AssistantConfig
+	}{
+		{"defaults", nil, defaults},
+		{"model inherits AI_MODEL", map[string]string{"AI_MODEL": " gpt-test ", "ASSISTANT_MODEL": "  "}, inherited},
+		{"explicit values", map[string]string{
+			"AI_MODEL":                       "gpt-test",
+			"ASSISTANT_MODEL":                " gpt-tools ",
+			"ASSISTANT_TIMEOUT":              "5m",
+			"ASSISTANT_MAX_STEPS":            "10",
+			"ASSISTANT_MAX_HISTORY_MESSAGES": "1",
+			"ASSISTANT_MAX_HISTORY_CHARS":    " 500 ",
+		}, AssistantConfig{Model: "gpt-tools", Timeout: 5 * time.Minute, MaxSteps: 10, MaxHistoryMessages: 1, MaxHistoryChars: 500}},
+		{"lower step bound", map[string]string{"ASSISTANT_MAX_STEPS": "1"},
+			AssistantConfig{Timeout: 60 * time.Second, MaxSteps: 1, MaxHistoryMessages: 10, MaxHistoryChars: 8000}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearAIEnv(t)
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if cfg.Assistant != tc.want {
+				t.Fatalf("Assistant = %+v, want %+v", cfg.Assistant, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoad_AssistantInvalidValues(t *testing.T) {
+	cases := map[string][]string{
+		"ASSISTANT_TIMEOUT":              {"abc-value", "60", "0s", "-5s", "5m1s"},
+		"ASSISTANT_MAX_STEPS":            {"abc-value", "0", "11", "-1", "1.5"},
+		"ASSISTANT_MAX_HISTORY_MESSAGES": {"abc-value", "0", "-1"},
+		"ASSISTANT_MAX_HISTORY_CHARS":    {"abc-value", "0", "-1"},
+	}
+	for key, values := range cases {
+		for _, value := range values {
+			t.Run(key+"="+value, func(t *testing.T) {
+				clearAIEnv(t)
+				t.Setenv(key, value)
+				_, err := Load()
+				if err == nil {
+					t.Fatal("Load() error = nil")
+				}
+				if !strings.Contains(err.Error(), key) || strings.Contains(err.Error(), "abc-value") {
+					t.Fatalf("error must name the variable and not its value: %v", err)
+				}
+			})
+		}
+	}
+
+	t.Run("all errors are reported", func(t *testing.T) {
+		clearAIEnv(t)
+		for key := range cases {
+			t.Setenv(key, "bad")
+		}
+		_, err := Load()
+		if err == nil {
+			t.Fatal("Load() error = nil")
+		}
+		for key := range cases {
+			if !strings.Contains(err.Error(), key) {
+				t.Errorf("error does not name %s: %v", key, err)
+			}
+		}
+	})
 }
 
 func TestLoad_AIDefaults(t *testing.T) {
