@@ -290,3 +290,60 @@ type RecentMessageRepository interface {
 	// Последние limit сообщений чата компании в хронологическом порядке (ASC).
 	ListLatestByChat(ctx context.Context, companyID, chatID int64, limit int) ([]domain.Message, error)
 }
+
+// SearchRepository — PostgreSQL-часть поиска по сообщениям (RFC 09): очередь
+// индексации search_index_outbox и чтение выдачи. PostgreSQL остаётся
+// источником истины для выдачи.
+type SearchRepository interface {
+	// ClaimOutboxBatch арендует до limit готовых событий на lease: новые
+	// (attempts = 0) раньше повторов, результат отсортирован по id. limit <= 0
+	// или lease <= 0 → ErrValidation. Внутренний вызов воркера без claims.
+	ClaimOutboxBatch(ctx context.Context, limit int, lease time.Duration) ([]domain.SearchOutboxEvent, error)
+	// LoadSearchDocuments читает документы для индексации; удалённых сообщений
+	// в результате нет. Внутренний вызов воркера без claims.
+	LoadSearchDocuments(ctx context.Context, messageIDs []int64) ([]domain.SearchDocument, error)
+	// CompleteOutbox удаляет обработанные события.
+	CompleteOutbox(ctx context.Context, ids []int64) error
+	// FailOutbox увеличивает attempts, сохраняет reason и откладывает повтор с backoff.
+	FailOutbox(ctx context.Context, ids []int64, reason string) error
+	// EnqueueCompanyMessages ставит все сообщения компании в очередь; только owner
+	// (или внутренний вызов без claims). Возвращает число поставленных событий.
+	EnqueueCompanyMessages(ctx context.Context, companyID int64) (int64, error)
+	// LoadMessagesForSearch повторно загружает кандидатов с ограничением компанией
+	// и, для менеджера, его текущими аккаунтами; недоступные ID отбрасываются,
+	// порядок результата произвольный, Snippet содержит полный текст.
+	LoadMessagesForSearch(ctx context.Context, companyID int64, messageIDs []int64) ([]domain.MessageSearchItem, error)
+	// SearchMessagesFallback — поиск подстроки в PostgreSQL при недоступном индексе
+	// с теми же ограничениями доступа; порядок — sent_at DESC, id DESC.
+	SearchMessagesFallback(ctx context.Context, companyID int64, q domain.MessageSearchQuery) ([]domain.MessageSearchItem, error)
+}
+
+// SearchAccessLogRepository записывает в журнал доступа чаты, сообщения которых
+// попали в выдачу поиска: по одной записи на уникальный chat_id, все или ни одной.
+type SearchAccessLogRepository interface {
+	RecordMessageSearch(ctx context.Context, companyID, userID int64, chatIDs []int64) error
+}
+
+// MessageSearchIndex — поисковый индекс сообщений (OpenSearch). Фильтр
+// domain.MessageSearchFilter применяется до отбора топ-k. Отключённый,
+// недоступный бэкенд, отсутствующий индекс или таймаут → ErrUnavailable;
+// невалидный ответ → ErrBadGateway.
+type MessageSearchIndex interface {
+	// EnsureIndex создаёт индекс, если его нет; вызывается перед каждой пачкой и перед самим bulk-запросом.
+	EnsureIndex(ctx context.Context) error
+	// IndexDocuments выполняет bulk upsert с _id = MessageID; ошибка — если хотя
+	// бы один документ не принят.
+	IndexDocuments(ctx context.Context, docs []domain.SearchDocument) error
+	// SearchFulltext возвращает до k кандидатов по убыванию релевантности.
+	SearchFulltext(ctx context.Context, query string, f domain.MessageSearchFilter, k int) ([]domain.SearchHit, error)
+	// SearchVector возвращает до k ближайших соседей по убыванию близости.
+	SearchVector(ctx context.Context, vector []float32, f domain.MessageSearchFilter, k int) ([]domain.SearchHit, error)
+}
+
+// EmbeddingClient строит эмбеддинги текстов. Результат содержит ровно
+// len(texts) векторов настроенной размерности в порядке входа, иначе
+// ErrBadGateway. Отклонённый провайдером запрос (в том числе из-за одного
+// текста) → ErrBadGateway; отказ или таймаут провайдера → ErrUnavailable.
+type EmbeddingClient interface {
+	Embed(ctx context.Context, texts []string) ([][]float32, error)
+}

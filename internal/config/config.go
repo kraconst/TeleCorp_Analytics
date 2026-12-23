@@ -31,6 +31,16 @@ const (
 	DefaultCORSOrigin              = "http://localhost:5173"
 )
 
+// Значения конфигурации поиска по сообщениям (RFC 09).
+const (
+	DefaultOpenSearchIndex     = "telecorp_messages"
+	DefaultEmbeddingModel      = "text-embedding-3-small"
+	DefaultEmbeddingDimensions = 1536
+	MaxEmbeddingDimensions     = 4096
+	// EmbeddingModelDisabled — значение EMBEDDING_MODEL (без учёта регистра), отключающее эмбеддинги.
+	EmbeddingModelDisabled = "none"
+)
+
 type DBConfig struct {
 	Host     string
 	Port     string
@@ -121,14 +131,72 @@ func (c AIConfig) maskedKey() string {
 	return "[EMPTY]"
 }
 
+// SearchConfig — подключение к OpenSearch (RFC 09). Пустой URL означает, что
+// полнотекстовый и векторный поиск выключены и поиск идёт через PostgreSQL.
+// Password не выводится через fmt (см. String/GoString).
+type SearchConfig struct {
+	URL      string
+	Username string
+	Password string
+	// Index — префикс имени индекса (OPENSEARCH_INDEX).
+	Index string
+}
+
+// Enabled сообщает, задан ли адрес OpenSearch.
+func (c SearchConfig) Enabled() bool {
+	return strings.TrimSpace(c.URL) != ""
+}
+
+// String возвращает представление без пароля и учётных данных в URL.
+func (c SearchConfig) String() string {
+	return fmt.Sprintf("{URL:%s Username:%s Password:%s Index:%s}",
+		maskProxyURL(c.URL), c.Username, maskSecret(c.Password), c.Index)
+}
+
+// GoString возвращает представление для %#v без пароля и учётных данных в URL.
+func (c SearchConfig) GoString() string {
+	return fmt.Sprintf("config.SearchConfig{URL:%q, Username:%q, Password:%q, Index:%q}",
+		maskProxyURL(c.URL), c.Username, maskSecret(c.Password), c.Index)
+}
+
+// EmbeddingConfig — OpenAI-совместимый провайдер эмбеддингов (RFC 09).
+// BaseURL и APIKey по умолчанию наследуются от AI_*. Пустой APIKey или
+// Model = "none" отключают эмбеддинги. APIKey не выводится через fmt.
+type EmbeddingConfig struct {
+	BaseURL    string
+	APIKey     string
+	Model      string
+	Dimensions int
+}
+
+// Enabled сообщает, заданы ли ключ и модель, отличная от "none".
+func (c EmbeddingConfig) Enabled() bool {
+	model := strings.TrimSpace(c.Model)
+	return strings.TrimSpace(c.APIKey) != "" && model != "" && !strings.EqualFold(model, EmbeddingModelDisabled)
+}
+
+// String возвращает представление без API-ключа и учётных данных в URL.
+func (c EmbeddingConfig) String() string {
+	return fmt.Sprintf("{BaseURL:%s APIKey:%s Model:%s Dimensions:%d}",
+		maskProxyURL(c.BaseURL), maskSecret(c.APIKey), c.Model, c.Dimensions)
+}
+
+// GoString возвращает представление для %#v без API-ключа и учётных данных в URL.
+func (c EmbeddingConfig) GoString() string {
+	return fmt.Sprintf("config.EmbeddingConfig{BaseURL:%q, APIKey:%q, Model:%q, Dimensions:%d}",
+		maskProxyURL(c.BaseURL), maskSecret(c.APIKey), c.Model, c.Dimensions)
+}
+
 type Config struct {
-	Addr     string
-	DB       DBConfig
-	Telegram TelegramConfig
-	AI       AIConfig
-	Alerts   AlertConfig
-	Auth     AuthConfig
-	Email    EmailConfig
+	Addr      string
+	DB        DBConfig
+	Telegram  TelegramConfig
+	AI        AIConfig
+	Search    SearchConfig
+	Embedding EmbeddingConfig
+	Alerts    AlertConfig
+	Auth      AuthConfig
+	Email     EmailConfig
 }
 
 type TelegramConfig struct {
@@ -205,6 +273,10 @@ func Load() (Config, error) {
 	if err != nil {
 		errs = append(errs, err)
 	}
+	embeddingDimensions, err := intRangeEnv("EMBEDDING_DIMENSIONS", DefaultEmbeddingDimensions, 1, MaxEmbeddingDimensions)
+	if err != nil {
+		errs = append(errs, err)
+	}
 	auth, err := loadAuth()
 	if err != nil {
 		errs = append(errs, err)
@@ -217,6 +289,14 @@ func Load() (Config, error) {
 		return Config{}, errors.Join(errs...)
 	}
 
+	aiCfg := AIConfig{
+		BaseURL:     strings.TrimSpace(getEnv("AI_API_BASE_URL", DefaultAIBaseURL)),
+		APIKey:      strings.TrimSpace(os.Getenv("AI_API_KEY")),
+		Model:       strings.TrimSpace(os.Getenv("AI_MODEL")),
+		Timeout:     timeout,
+		MaxMessages: maxMessages,
+		MaxChars:    maxChars,
+	}
 	return Config{
 		Addr: getEnv("HTTP_ADDR", ":8080"),
 		DB: DBConfig{
@@ -227,21 +307,59 @@ func Load() (Config, error) {
 			Name:     getEnv("DB_NAME", "telecorp_db"),
 			SSLMode:  getEnv("DB_SSLMODE", "disable"),
 		},
-		Telegram: loadTelegram(),
-		AI: AIConfig{
-			BaseURL:     strings.TrimSpace(getEnv("AI_API_BASE_URL", DefaultAIBaseURL)),
-			APIKey:      strings.TrimSpace(os.Getenv("AI_API_KEY")),
-			Model:       strings.TrimSpace(os.Getenv("AI_MODEL")),
-			Timeout:     timeout,
-			MaxMessages: maxMessages,
-			MaxChars:    maxChars,
-		},
+		Telegram:  loadTelegram(),
+		AI:        aiCfg,
+		Search:    loadSearch(),
+		Embedding: loadEmbedding(aiCfg, embeddingDimensions),
 		Alerts: AlertConfig{
 			CheckInterval: getDurationEnvFirst(DefaultAlertCheckInterval, "NO_REPLY_CHECK_INTERVAL", "ALERT_CHECK_INTERVAL"),
 		},
 		Auth:  auth,
 		Email: email,
 	}, nil
+}
+
+// loadSearch читает OPENSEARCH_*. Пароль не обрезается: он передаётся как есть.
+func loadSearch() SearchConfig {
+	index := strings.TrimSpace(os.Getenv("OPENSEARCH_INDEX"))
+	if index == "" {
+		index = DefaultOpenSearchIndex
+	}
+	return SearchConfig{
+		URL:      strings.TrimSpace(os.Getenv("OPENSEARCH_URL")),
+		Username: strings.TrimSpace(os.Getenv("OPENSEARCH_USERNAME")),
+		Password: os.Getenv("OPENSEARCH_PASSWORD"),
+		Index:    index,
+	}
+}
+
+// loadEmbedding читает EMBEDDING_*: адрес и ключ по умолчанию берутся из итоговой
+// AI-конфигурации, а при пустом адресе — DefaultAIBaseURL (RFC 09, решение 2).
+func loadEmbedding(aiCfg AIConfig, dimensions int) EmbeddingConfig {
+	baseURL := strings.TrimSpace(os.Getenv("EMBEDDING_API_BASE_URL"))
+	if baseURL == "" {
+		baseURL = aiCfg.BaseURL
+	}
+	if baseURL == "" {
+		baseURL = DefaultAIBaseURL
+	}
+	apiKey := strings.TrimSpace(os.Getenv("EMBEDDING_API_KEY"))
+	if apiKey == "" {
+		apiKey = aiCfg.APIKey
+	}
+	model := strings.TrimSpace(os.Getenv("EMBEDDING_MODEL"))
+	switch {
+	case model == "":
+		model = DefaultEmbeddingModel
+	case strings.EqualFold(model, EmbeddingModelDisabled):
+		model = EmbeddingModelDisabled
+	}
+	return EmbeddingConfig{
+		BaseURL:    baseURL,
+		APIKey:     apiKey,
+		Model:      model,
+		Dimensions: dimensions,
+	}
 }
 
 // Must загружает конфигурацию и завершает процесс при ошибке.
@@ -366,6 +484,19 @@ func positiveIntEnv(key string, fallback int) (int, error) {
 	n, err := strconv.Atoi(raw)
 	if err != nil || n <= 0 {
 		return 0, fmt.Errorf("config: %s must be a positive integer", key)
+	}
+	return n, nil
+}
+
+// intRangeEnv: пусто → fallback; иначе целое в диапазоне [lo, hi].
+func intRangeEnv(key string, fallback, lo, hi int) (int, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < lo || n > hi {
+		return 0, fmt.Errorf("config: %s must be an integer between %d and %d", key, lo, hi)
 	}
 	return n, nil
 }
