@@ -90,7 +90,7 @@ paths:
   /auth/register:
     post:
       tags: [Auth]
-      summary: Register a new company and owner account
+      summary: Start registration and send a code to the owner's email
       security: []
       requestBody:
         required: true
@@ -99,8 +99,36 @@ paths:
             schema:
               $ref: '#/components/schemas/RegisterRequest'
       responses:
+        '202':
+          $ref: '#/components/responses/EmailVerificationAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/EmailSendRateLimited'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /auth/register/confirm:
+    post:
+      tags: [Auth]
+      summary: Confirm the email and create the company and owner account
+      description: The code is single-use, valid for 10 minutes, and limited to five attempts.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfirmRegistrationEmailRequest'
+      responses:
         '201':
-          description: Company and owner registered
+          description: Company and owner registered and JWT issued
           headers:
             X-Request-ID:
               $ref: '#/components/headers/X-Request-ID'
@@ -112,6 +140,71 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RegisterResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /auth/register/resend:
+    post:
+      tags: [Auth]
+      summary: Send a replacement code, optionally to a corrected email
+      description: The previous code expires when a replacement is issued. Sending is subject to a 60-second cooldown.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResendRegistrationEmailRequest'
+      responses:
+        '202':
+          $ref: '#/components/responses/EmailVerificationAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/EmailSendRateLimited'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /auth/invite/accept:
+    post:
+      tags: [Auth]
+      summary: Accept an email invitation and set the manager password
+      description: The invitation is single-use and expires after 24 hours.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AcceptEmailInvitationRequest'
+      responses:
+        '200':
+          description: Manager account created and JWT issued
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '409':
@@ -391,6 +484,67 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SyncPartialErrorResponse'
+
+  /accounts/{id}/first-import:
+    get:
+      tags: [Accounts]
+      summary: Get the initial Telegram import status (owner only)
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+      responses:
+        '200':
+          description: Saved status and committed numbers of new chats and messages
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FirstImport'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /accounts/{id}/first-import/retry:
+    post:
+      tags: [Accounts]
+      summary: Retry a failed initial Telegram import (owner only)
+      description: An already queued or running job is returned with its current state.
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+      responses:
+        '202':
+          description: Current import status after the retry request
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FirstImport'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /accounts/{id}/connect:
     post:
@@ -978,7 +1132,9 @@ paths:
           $ref: '#/components/responses/InternalServerError'
     post:
       tags: [Users]
-      summary: Create a user with password (owner only)
+      summary: Legacy direct user creation (owner only)
+      description: The application with email verification returns 403. Send an invitation with `POST /users/invite`.
+      deprecated: true
       requestBody:
         required: true
         content:
@@ -1040,6 +1196,7 @@ paths:
     post:
       tags: [Users]
       summary: Invite a manager linked to an active employee (owner only)
+      description: The employee receives a link and chooses a password on acceptance.
       requestBody:
         required: true
         content:
@@ -1047,8 +1204,8 @@ paths:
             schema:
               $ref: '#/components/schemas/InviteManagerRequest'
       responses:
-        '201':
-          description: Manager invited
+        '202':
+          description: Invitation email sent
           headers:
             X-Request-ID:
               $ref: '#/components/headers/X-Request-ID'
@@ -1068,8 +1225,12 @@ paths:
           $ref: '#/components/responses/Conflict'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/EmailSendRateLimited'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /tags:
     parameters:
@@ -1944,6 +2105,28 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+    EmailSendRateLimited:
+      description: The email sending cooldown is still active
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    EmailVerificationAccepted:
+      description: Verification challenge issued. Check `delivery_failed` before prompting for the code.
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+        Cache-Control:
+          schema:
+            type: string
+            example: no-store
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/EmailVerification'
     InternalServerError:
       description: Internal server error
       headers:
@@ -2138,6 +2321,56 @@ components:
         company:
           $ref: '#/components/schemas/Company'
 
+    EmailVerification:
+      type: object
+      required: [verification_token, masked_email, expires_at, resend_at]
+      properties:
+        verification_token:
+          type: string
+          description: Opaque credential for the pending registration session.
+        masked_email:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        resend_at:
+          type: string
+          format: date-time
+        delivery_failed:
+          type: boolean
+          description: The challenge was saved, but the email could not be sent. It may be resent after `resend_at`.
+
+    ConfirmRegistrationEmailRequest:
+      type: object
+      required: [verification_token, code]
+      properties:
+        verification_token:
+          type: string
+        code:
+          type: string
+          pattern: '^[0-9]{6}$'
+
+    ResendRegistrationEmailRequest:
+      type: object
+      required: [verification_token]
+      properties:
+        verification_token:
+          type: string
+        email:
+          type: string
+          format: email
+          description: Replacement address. Omit to send to the current address.
+
+    AcceptEmailInvitationRequest:
+      type: object
+      required: [token, password]
+      properties:
+        token:
+          type: string
+        password:
+          type: string
+          format: password
+
     LoginRequest:
       type: object
       required: [email, password]
@@ -2202,14 +2435,11 @@ components:
 
     InviteManagerRequest:
       type: object
-      required: [email, password, employee_id]
+      required: [email, employee_id]
       properties:
         email:
           type: string
           format: email
-        password:
-          type: string
-          format: password
         employee_id:
           type: integer
           format: int64
@@ -2217,20 +2447,11 @@ components:
 
     InviteManagerResponse:
       type: object
-      required: [id, email, role, employee_id]
+      required: [sent]
       properties:
-        id:
-          type: integer
-          format: int64
-        email:
-          type: string
-          format: email
-        role:
-          $ref: '#/components/schemas/UserRole'
-        employee_id:
-          type: integer
-          format: int64
-          nullable: true
+        sent:
+          type: boolean
+          enum: [true]
 
     Employee:
       type: object
@@ -2372,14 +2593,44 @@ components:
 
     SyncResult:
       type: object
-      required: [chats_processed, new_messages]
+      required: [chats_processed, new_chats, new_messages]
       properties:
         chats_processed:
           type: integer
+        new_chats:
+          type: integer
+          minimum: 0
+          description: Dialogs inserted during this sync.
         new_messages:
           type: integer
         notifications_dropped:
           type: integer
+
+    FirstImport:
+      type: object
+      required: [company_id, account_id, status, new_chats, new_messages, updated_at]
+      properties:
+        company_id:
+          type: integer
+          format: int64
+        account_id:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum: [queued, running, succeeded, failed]
+        new_chats:
+          type: integer
+          minimum: 0
+        new_messages:
+          type: integer
+          minimum: 0
+        error:
+          type: string
+          description: Failure code, present if the initial import failed.
+        updated_at:
+          type: string
+          format: date-time
 
     SyncPartialErrorResponse:
       type: object

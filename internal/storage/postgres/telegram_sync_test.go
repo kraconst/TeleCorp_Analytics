@@ -201,6 +201,7 @@ func newTelegramSyncTestDB(t *testing.T) (context.Context, *sqlx.DB) {
 		"000005_create_alerts.up.sql",
 		"000009_unique_active_alerts.up.sql",
 		"000015_client_reply_wait_boundary.up.sql",
+		"000018_account_first_imports.up.sql",
 	} {
 		content, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", migration))
 		if err != nil {

@@ -176,6 +176,9 @@ func run(ctx context.Context, args []string) error {
 		userUsecase,
 	)
 	h.SetAuth(authUsecase, cfg.Auth.Required, cfg.Auth.CORSAllowedOrigins)
+	if authUsecase != nil {
+		h.SetEmailVerification(usecase.NewEmailVerificationUsecase(authUsecase, userRepo, newSMTPEmailSender(cfg.Email)))
+	}
 	h.SetHealthChecker(healthChecker(db, healthCheckTimeout))
 	// appCtx отделён от сигнального ctx, чтобы srv.Shutdown успел завершить in-flight HTTP-запросы
 	// в пределах requestBudget, и только потом cancelApp() останавливал фоновые воркеры.
@@ -200,15 +203,20 @@ func run(ctx context.Context, args []string) error {
 	}
 	h.SetAccountConnect(usecase.NewAccountConnectUsecase(accountRepo, connector, locks))
 	client, err := telegram.NewSyncClient(cfg.Telegram, accountRepo)
+	syncer := usecase.NewSyncUsecase(postgres.NewTelegramSyncStorage(db), client, usecase.SyncOptions{
+		OnChatUpdated: summaryUsecase.Enqueue,
+		Locks:         locks,
+	})
+	h.SetAccountSync(syncer)
 	if err != nil {
 		slog.Warn("Telegram sync disabled", "error", err)
 	} else {
-		syncer := usecase.NewSyncUsecase(postgres.NewTelegramSyncStorage(db), client, usecase.SyncOptions{
-			OnChatUpdated: summaryUsecase.Enqueue,
-			Locks:         locks,
-		})
-		h.SetAccountSync(syncer)
 		workers.Go(func() { syncer.RunNotifications(appCtx) })
+		workers.Go(func() {
+			syncer.RunFirstImports(appCtx, func(account usecase.SyncAccountRef, result usecase.SyncResult, err error) {
+				reportTelegramSync(h.Metrics(), account, result, err)
+			})
+		})
 		if cfg.Telegram.SyncEnabled {
 			workers.Go(func() {
 				syncer.RunWorker(appCtx, cfg.Telegram.SyncInterval, func(account usecase.SyncAccountRef, result usecase.SyncResult, err error) {

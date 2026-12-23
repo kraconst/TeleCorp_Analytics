@@ -25,7 +25,6 @@ type EmployeeFormValues = z.infer<typeof employeeSchema>;
 
 const inviteSchema = z.object({
   email: z.string().trim().email('Введите корректный email').max(255),
-  password: z.string().min(8, 'Минимум 8 символов').max(72, 'Максимум 72 символа'),
 });
 type InviteFormValues = z.infer<typeof inviteSchema>;
 
@@ -43,13 +42,13 @@ function InviteManagerDialog({
   const { showToast } = useToast();
   const { register, handleSubmit, formState: { errors } } = useForm<InviteFormValues>({
     resolver: zodResolver(inviteSchema),
-    defaultValues: { email: '', password: '' },
+    defaultValues: { email: '' },
   });
   const mutation = useMutation({
     mutationFn: (values: InviteFormValues) =>
-      inviteManager({ email: values.email, password: values.password, employee_id: employee.id }),
-    onSuccess: (created) => {
-      showToast(`Доступ для менеджера создан (${created.email})`);
+      inviteManager({ email: values.email, employee_id: employee.id }),
+    onSuccess: () => {
+      showToast('Приглашение отправлено');
       onClose();
     },
   });
@@ -59,13 +58,13 @@ function InviteManagerDialog({
       onOpenChange={(open) => {
         if (!open && !mutation.isPending) onClose();
       }}
-      title={`Выдать доступ: ${employee.name}`}
-      description="Создаст учётную запись менеджера с доступом только к его аккаунтам и чатам"
+      title={`Пригласить сотрудника: ${employee.name}`}
+      description="Сотрудник получит ссылку на почту и сам задаст пароль."
     >
       {!isAuthenticated ? (
         <div className="space-y-4 p-5">
           <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900">
-            Создание учётной записи менеджера (POST /users/invite) требует JWT-авторизации владельца. Войдите под учётной записью владельца, чтобы выдать доступ.
+            Войдите под учётной записью владельца, чтобы отправить приглашение.
           </p>
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={onClose}>Закрыть</Button>
@@ -79,16 +78,11 @@ function InviteManagerDialog({
             <Input className="mt-2" type="email" placeholder="manager@company.ru" {...register('email')} />
             {errors.email && <span className="mt-1 block text-red-600">{errors.email.message}</span>}
           </label>
-          <label className="block text-xs font-medium text-stone-600">
-            Временный пароль <span className="font-normal text-stone-500">(от 8 символов)</span>
-            <Input className="mt-2" type="password" placeholder="Минимум 8 символов" {...register('password')} />
-            {errors.password && <span className="mt-1 block text-red-600">{errors.password.message}</span>}
-          </label>
           {mutation.isError && <ErrorState description={mutation.error.message} />}
           <div className="flex justify-end gap-2 border-t border-stone-200 pt-4">
             <Button variant="ghost" onClick={onClose} disabled={mutation.isPending}>Отмена</Button>
             <Button type="submit" disabled={mutation.isPending}>
-              {mutation.isPending ? 'Создаём…' : 'Выдать доступ'}
+              {mutation.isPending ? 'Отправляем…' : 'Отправить приглашение'}
             </Button>
           </div>
         </form>

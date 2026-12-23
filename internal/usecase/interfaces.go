@@ -114,6 +114,7 @@ type SyncAccountRef struct {
 
 type SyncDialogResult struct {
 	ChatID      int64
+	NewChat     bool
 	NewMessages int
 }
 
@@ -124,6 +125,15 @@ type SyncRepository interface {
 	SyncAccountStatus(ctx context.Context, companyID, accountID int64) (domain.AccountStatus, error)
 	DialogCheckpoint(ctx context.Context, companyID, accountID, telegramUserID int64) (int64, error)
 	ImportDialog(ctx context.Context, companyID, accountID int64, dialog TelegramDialog, messages []domain.Message) (SyncDialogResult, error)
+}
+
+// FirstImportRepository persists the initial import independently of any
+// browser session. A lease limits how long one worker owns a claimed job.
+type FirstImportRepository interface {
+	ClaimFirstImport(ctx context.Context, leaseToken string, leaseDuration time.Duration) (*domain.FirstImport, error)
+	FinishFirstImport(ctx context.Context, companyID, accountID int64, leaseToken, failure string) error
+	GetFirstImport(ctx context.Context, companyID, accountID int64) (domain.FirstImport, error)
+	RetryFirstImport(ctx context.Context, companyID, accountID int64) (domain.FirstImport, error)
 }
 
 // EmployeeRepository определяет контракт доступа к данным сотрудников.
