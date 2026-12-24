@@ -5,7 +5,7 @@ import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import { ErrorState, Skeleton } from '@/components/ui/States';
 import { useSharedNow } from '@/context/NowContext';
-import { contactDisplayName } from '@/lib/chatFilters';
+import { contactDisplayName, isConfirmedPersonalChat } from '@/lib/chatFilters';
 import type { ParsedChatUrl } from '@/lib/chatSearchParams';
 import { displayUsername, formatRelativeTime, formatWaitingTime } from '@/lib/formatters';
 import { chatStatusConfig, chatStatusOrder, getStatusMeta, priorityConfig } from '@/lib/statusConfig';
@@ -186,7 +186,7 @@ export function ChatListColumn({
                       {chat.unread_count > 0 && <span className="rounded-md bg-blue-600 px-2 py-0.5 text-xs font-medium tabular-nums text-white">{chat.unread_count}</span>}
                     </div>
                     <ChatTagBadges tags={chat.tags} />
-                    {chat.awaiting_reply_since && (
+                    {chat.awaiting_reply_since && !isConfirmedPersonalChat(chat) && (
                       <p className={cn('mt-2 flex items-center gap-1 text-xs tabular-nums text-stone-500', isOverdue && 'font-medium text-red-700')}>
                         <Timer className="size-4 shrink-0" /> Клиент ждёт ответа {formatWaitingTime(chat.awaiting_reply_since, now)}
                       </p>

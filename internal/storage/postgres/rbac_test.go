@@ -20,6 +20,9 @@ func TestStorageRBACPostgres(t *testing.T) {
 		"000008_account_constraints_and_assignments.up.sql",
 		"000009_unique_active_alerts.up.sql",
 		"000014_chat_summary_manual_fields.up.sql",
+		"000016_chat_tags.up.sql",
+		"000017_custom_alert_rules.up.sql",
+		"000019_confirmed_personal_chats.up.sql",
 	} {
 		content, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", migration))
 		if err != nil {

@@ -44,6 +44,8 @@ type summaryJob struct {
 
 type ChatSummaryUsecase struct {
 	summaries ChatSummaryRepository
+	rules     ActiveAlertRuleRepository
+	autoTags  AutoTagRepository
 	chats     ChatRepository
 	accounts  AccountRepository
 
@@ -89,8 +91,18 @@ func NewChatSummaryUsecaseWithAI(
 	if isNilDependency(analysis) {
 		analysis = nil
 	}
+	rules, _ := summaries.(ActiveAlertRuleRepository)
+	if isNilDependency(rules) {
+		rules = nil
+	}
+	autoTags, _ := chats.(AutoTagRepository)
+	if isNilDependency(autoTags) {
+		autoTags = nil
+	}
 	return &ChatSummaryUsecase{
 		summaries:   summaries,
+		rules:       rules,
+		autoTags:    autoTags,
 		chats:       chats,
 		accounts:    accounts,
 		messages:    messages,
@@ -177,9 +189,12 @@ func (u *ChatSummaryUsecase) ApplyAnalysisResult(ctx context.Context, companyID,
 	}
 	handler := u.getAnalysisHandler()
 	if handler == nil {
-		return nil
+		return requireWorkingChat(ctx, u.chats, companyID, chatID)
 	}
 	if _, err := chatForCompany(ctx, u.chats, u.accounts, companyID, chatID); err != nil {
+		return err
+	}
+	if err := requireWorkingChat(ctx, u.chats, companyID, chatID); err != nil {
 		return err
 	}
 	return handler.HandleAnalysis(ctx, companyID, chatID, *result)
@@ -217,6 +232,9 @@ func (u *ChatSummaryUsecase) Upsert(ctx context.Context, companyID int64, summar
 	if _, err := chatForCompany(ctx, u.chats, u.accounts, companyID, summary.ChatID); err != nil {
 		return err
 	}
+	if err := requireWorkingChat(ctx, u.chats, companyID, summary.ChatID); err != nil {
+		return err
+	}
 	return u.summaries.Upsert(ctx, companyID, summary)
 }
 
@@ -224,11 +242,17 @@ func (u *ChatSummaryUsecase) GetByChatID(ctx context.Context, companyID, chatID 
 	if _, err := chatForCompany(ctx, u.chats, u.accounts, companyID, chatID); err != nil {
 		return nil, err
 	}
+	if err := requireVisibleChatSummary(ctx, u.chats, companyID, chatID); err != nil {
+		return nil, err
+	}
 	summary, err := u.getStoredSummary(ctx, companyID, chatID)
 	if err != nil {
 		return nil, err
 	}
 	if err := recheckManagerChatAccess(ctx, u.chats, u.accounts, companyID, chatID); err != nil {
+		return nil, err
+	}
+	if err := requireVisibleChatSummary(ctx, u.chats, companyID, chatID); err != nil {
 		return nil, err
 	}
 	return summary, nil
@@ -269,6 +293,9 @@ func (u *ChatSummaryUsecase) Generate(ctx context.Context, companyID, chatID int
 	if _, err := chatForCompany(ctx, u.chats, u.accounts, companyID, chatID); err != nil {
 		return nil, err
 	}
+	if err := requireWorkingChat(ctx, u.chats, companyID, chatID); err != nil {
+		return nil, err
+	}
 
 	// 3. AI отключён — всегда 503, даже при актуальном кэше (Q5).
 	if !u.aiEnabled() {
@@ -303,6 +330,9 @@ func (u *ChatSummaryUsecase) Generate(ctx context.Context, companyID, chatID int
 		return nil, err
 	}
 	if !force && previous != nil && previous.LastMessageID == lastMessageID {
+		if err := requireWorkingChat(ctx, u.chats, companyID, chatID); err != nil {
+			return nil, err
+		}
 		return previous, nil
 	}
 
@@ -317,9 +347,25 @@ func (u *ChatSummaryUsecase) Generate(ctx context.Context, companyID, chatID int
 		return cmp.Compare(a.TelegramMessageID, b.TelegramMessageID)
 	})
 	analyzedMessageID := aiMessages[len(aiMessages)-1].ID
-	res, err := u.summarizer.AnalyzeChat(ctx, AnalyzeChatInput{Messages: aiMessages, Previous: previous})
+	rules, err := u.activeRulesForAnalysis(ctx, companyID, chatID)
+	if err != nil {
+		return nil, err
+	}
+	tags, err := u.autoTagsForAnalysis(ctx, companyID, chatID)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireWorkingChat(ctx, u.chats, companyID, chatID); err != nil {
+		return nil, err
+	}
+	res, err := u.summarizer.AnalyzeChat(ctx, AnalyzeChatInput{
+		Messages: aiMessages, Previous: previous, CustomRules: rules, AvailableTags: slices.Clone(tags),
+	})
 	if accessErr := recheckManagerChatAccess(ctx, u.chats, u.accounts, companyID, chatID); accessErr != nil {
 		return nil, accessErr
+	}
+	if privacyErr := requireWorkingChat(ctx, u.chats, companyID, chatID); privacyErr != nil {
+		return nil, privacyErr
 	}
 	if err != nil {
 		return nil, fmt.Errorf("analyze chat: %w", err)
@@ -352,9 +398,12 @@ func (u *ChatSummaryUsecase) Generate(ctx context.Context, companyID, chatID int
 	}
 
 	// 9. Применение анализа: частичный успех маркируется только в логе (Q11).
+	u.applyAutoTagSuggestions(ctx, companyID, chatID, analyzedMessageID, tags, res.SuggestedTagIDs)
 	if handler := u.getAnalysisHandler(); handler != nil {
 		analysis := *res
 		analysis.AnalyzedMessageID = analyzedMessageID
+		analysis.CustomMatches = validatedCustomAlertMatches(res.CustomMatches, rules, aiMessages)
+		analysis.SuggestedTagIDs = nil
 		if err := handler.HandleAnalysis(ctx, companyID, chatID, analysis); err != nil {
 			log.Printf("chat summary: analysis handler failed (summary saved): company_id=%d chat_id=%d err=%v", companyID, chatID, err)
 		}
@@ -365,10 +414,69 @@ func (u *ChatSummaryUsecase) Generate(ctx context.Context, companyID, chatID int
 	if accessErr := recheckManagerChatAccess(ctx, u.chats, u.accounts, companyID, chatID); accessErr != nil {
 		return nil, accessErr
 	}
+	if privacyErr := requireWorkingChat(ctx, u.chats, companyID, chatID); privacyErr != nil {
+		return nil, privacyErr
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read saved chat summary: %w", err)
 	}
 	return saved, nil
+}
+
+func (u *ChatSummaryUsecase) activeRulesForAnalysis(ctx context.Context, companyID, chatID int64) ([]domain.AlertRule, error) {
+	if u.rules == nil {
+		return nil, nil
+	}
+	rules, err := u.rules.ListActiveAlertRules(ctx, companyID)
+	if accessErr := recheckManagerChatAccess(ctx, u.chats, u.accounts, companyID, chatID); accessErr != nil {
+		return nil, accessErr
+	}
+	if err != nil {
+		if errors.Is(err, domain.ErrForbidden) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("load active alert rules: %w", err)
+		}
+		// Preserve the summary and built-in analysis even if the rules are temporarily unavailable.
+		// Do not log repository errors that might contain rule details.
+		log.Printf("chat summary: custom alert rules unavailable; proceeding with built-in analysis: company_id=%d chat_id=%d", companyID, chatID)
+		return nil, nil
+	}
+	return slices.DeleteFunc(slices.Clone(rules), func(rule domain.AlertRule) bool {
+		return rule.CompanyID != companyID || !rule.IsActive || rule.ID <= 0 || rule.Revision <= 0
+	}), nil
+}
+
+func validatedCustomAlertMatches(matches []domain.CustomAlertMatch, rules []domain.AlertRule, messages []domain.Message) []domain.CustomAlertMatch {
+	if len(matches) == 0 || len(rules) == 0 {
+		return nil
+	}
+	revisions := make(map[int64]int64, len(rules))
+	for _, rule := range rules {
+		revisions[rule.ID] = rule.Revision
+	}
+	messageOrder := make(map[int64]int, len(messages))
+	for i, message := range messages {
+		messageOrder[message.ID] = i + 1
+	}
+
+	validated := make([]domain.CustomAlertMatch, 0, len(rules))
+	rulePositions := make(map[int64]int, len(rules))
+	for _, match := range matches {
+		revision := revisions[match.RuleID]
+		order := messageOrder[match.MessageID]
+		if match.MessageID <= 0 || order == 0 || revision <= 0 {
+			continue
+		}
+		match.RuleRevision = revision
+		if previous, exists := rulePositions[match.RuleID]; exists {
+			if order > messageOrder[validated[previous].MessageID] {
+				validated[previous] = match
+			}
+			continue
+		}
+		rulePositions[match.RuleID] = len(validated)
+		validated = append(validated, match)
+	}
+	return validated
 }
 
 // Enqueue ставит фоновую генерацию саммари в очередь. Сигнатура совпадает с OnChatUpdated.
@@ -426,7 +534,7 @@ func (u *ChatSummaryUsecase) Run(ctx context.Context) {
 // processJob выполняет генерацию с force=false и ровно одним повтором для retryable-ошибок AI (D6, Q7).
 func (u *ChatSummaryUsecase) processJob(ctx context.Context, job summaryJob) {
 	_, err := u.Generate(ctx, job.companyID, job.chatID, false)
-	if err == nil {
+	if err == nil || errors.Is(err, errConfirmedPersonalChat) {
 		return
 	}
 	if isRetryableAIError(err) {
@@ -439,7 +547,7 @@ func (u *ChatSummaryUsecase) processJob(ctx context.Context, job summaryJob) {
 		case <-timer.C:
 		}
 		_, err = u.Generate(ctx, job.companyID, job.chatID, false)
-		if err == nil {
+		if err == nil || errors.Is(err, errConfirmedPersonalChat) {
 			return
 		}
 	}

@@ -1,0 +1,123 @@
+package handler_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/kraconst/GO_server/internal/domain"
+	"github.com/kraconst/GO_server/internal/handler"
+	"github.com/kraconst/GO_server/internal/usecase"
+)
+
+const metricPreviewPath = "/analytics/metrics/query"
+
+func metricPreviewTestHandler(stats *usecase.AccountDailyStatsUsecase) *handler.Handler {
+	gin.SetMode(gin.TestMode)
+	h := handler.New(nil, nil, nil, nil, nil, stats, nil, nil, nil, nil)
+	h.SetLogger(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return h
+}
+
+func TestMetricPreviewHTTPRequiresOwnerAndUsesClaimsTenant(t *testing.T) {
+	var calls int
+	repo := &mockDailyStatsRepoForHandler{getDashboardFunc: func(_ context.Context, companyID int64, from, to time.Time) (*domain.DashboardStats, error) {
+		calls++
+		if companyID != authCompanyID || from.Format(time.DateOnly) != "2026-11-01" || to.Format(time.DateOnly) != "2026-11-30" {
+			t.Fatalf("dashboard called with company %d and period %s through %s", companyID, from, to)
+		}
+		return &domain.DashboardStats{MessagesIn: 4, MessagesOut: 6}, nil
+	}}
+	h := metricPreviewTestHandler(usecase.NewAccountDailyStatsUsecase(repo, nil))
+	authRepo := authTestUsers(t)
+	jwt, err := usecase.NewJWT(authTestSecret, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.SetAuth(usecase.NewAuthUsecase(authRepo, httpAuthCompanyRepo{auth: authRepo}, jwt), true, nil)
+	router := h.InitRoutes()
+
+	const request = `{"from":"2026-11-01","to":"2026-11-30","group_by":"none","formula":{"op":"div","left":{"metric":"messages_out"},"right":{"metric":"messages_in"}},"threshold":{"op":"gte","value":1.5}}`
+	const path = metricPreviewPath + "?company_id=999"
+	assertAuthStatus(t, authHTTPRequest(router, http.MethodPost, path, request, ""), http.StatusUnauthorized)
+	manager := authTestLogin(t, router, authRepo.manager.Email)
+	assertAuthStatus(t, authHTTPRequest(router, http.MethodPost, path, request, "", "Bearer "+manager), http.StatusForbidden)
+	if calls != 0 {
+		t.Fatalf("dashboard called %d times without owner authorization", calls)
+	}
+
+	owner := authTestLogin(t, router, authRepo.owner.Email)
+	response := authHTTPRequest(router, http.MethodPost, path, request+"\n", "", "Bearer "+owner)
+	assertAuthStatus(t, response, http.StatusOK)
+	preview := decodeAuthResponse[domain.MetricPreview](t, response)
+	if calls != 1 || preview.Total == nil || *preview.Total != 1.5 || preview.Unit != "number" || preview.Series == nil || len(preview.Series) != 0 || preview.ThresholdTriggered == nil || !*preview.ThresholdTriggered {
+		t.Fatalf("unexpected formula preview: %s (dashboard calls: %d)", response.Body.String(), calls)
+	}
+}
+
+func TestMetricPreviewHTTPValidatesRequest(t *testing.T) {
+	repo := &mockDailyStatsRepoForHandler{getDashboardFunc: func(context.Context, int64, time.Time, time.Time) (*domain.DashboardStats, error) {
+		t.Fatal("invalid request reached dashboard repository")
+		return nil, nil
+	}}
+	router := metricPreviewTestHandler(usecase.NewAccountDailyStatsUsecase(repo, nil)).InitRoutes()
+	const base = `{"from":"2026-11-01","to":"2026-11-30","metric":"messages_in"`
+	for _, tc := range []struct {
+		name string
+		body string
+		want int
+	}{
+		{"malformed JSON", base, http.StatusBadRequest},
+		{"null root", `null`, http.StatusBadRequest},
+		{"missing from", `{"to":"2026-11-30","metric":"messages_in"}`, http.StatusBadRequest},
+		{"missing to", `{"from":"2026-11-01","metric":"messages_in"}`, http.StatusBadRequest},
+		{"invalid date", `{"from":"2026-11-31","to":"2026-11-30","metric":"messages_in"}`, http.StatusBadRequest},
+		{"unknown top-level field", base + `,"filters":{}}`, http.StatusBadRequest},
+		{"unknown formula field", `{"from":"2026-11-01","to":"2026-11-30","formula":{"op":"add","left":{"value":1,"extra":true},"right":{"value":2}}}`, http.StatusBadRequest},
+		{"unknown threshold field", base + `,"threshold":{"op":"gte","value":0,"extra":true}}`, http.StatusBadRequest},
+		{"missing threshold value", base + `,"threshold":{"op":"gte"}}`, http.StatusBadRequest},
+		{"null threshold value", base + `,"threshold":{"op":"gte","value":null}}`, http.StatusBadRequest},
+		{"extra JSON object", base + `} {}`, http.StatusBadRequest},
+		{"trailing data", base + `}!`, http.StatusBadRequest},
+		{"unsupported grouping", base + `,"group_by":"day"}`, http.StatusBadRequest},
+		{"metric and formula", base + `,"formula":{"value":1}}`, http.StatusBadRequest},
+		{"oversized body", base + `}` + strings.Repeat(" ", 1<<20), http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := authHTTPRequest(router, http.MethodPost, metricPreviewPath, tc.body, "")
+			assertAuthStatus(t, response, tc.want)
+			if decodeAuthResponse[map[string]string](t, response)["error"] == "" {
+				t.Fatalf("missing error in response: %s", response.Body.String())
+			}
+		})
+	}
+}
+
+func TestMetricPreviewHTTPMissingTotalAndBackendFailure(t *testing.T) {
+	const request = `{"from":"2026-11-01","to":"2026-11-30","formula":{"op":"div","left":{"metric":"messages_out"},"right":{"metric":"messages_in"}},"threshold":{"op":"gte","value":0}}`
+	repo := &mockDailyStatsRepoForHandler{getDashboardFunc: func(_ context.Context, companyID int64, _, _ time.Time) (*domain.DashboardStats, error) {
+		if companyID != 1 {
+			return nil, errors.New("internal storage error details")
+		}
+		return &domain.DashboardStats{}, nil
+	}}
+	router := metricPreviewTestHandler(usecase.NewAccountDailyStatsUsecase(repo, nil)).InitRoutes()
+	response := authHTTPRequest(router, http.MethodPost, metricPreviewPath, request, "")
+	assertAuthStatus(t, response, http.StatusOK)
+	preview := decodeAuthResponse[map[string]any](t, response)
+	if total, present := preview["total"]; !present || total != nil || preview["threshold_triggered"] != false {
+		t.Fatalf("expected explicit null total and a false threshold: %s", response.Body.String())
+	}
+
+	response = authHTTPRequest(router, http.MethodPost, metricPreviewPath+"?company_id=2", request, "")
+	assertAuthStatus(t, response, http.StatusInternalServerError)
+	if decodeAuthResponse[map[string]string](t, response)["error"] != "internal server error" {
+		t.Fatalf("unexpected backend error response: %s", response.Body.String())
+	}
+}

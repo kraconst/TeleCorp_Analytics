@@ -307,10 +307,15 @@ func (h *Handler) InitRoutes() *gin.Engine {
 	// Analytics
 	r.GET("/analytics/dashboard", ownerOnly, h.GetDashboard)
 	r.GET("/analytics/accounts", ownerOnly, h.GetAccountRatings)
+	r.POST("/analytics/metrics/query", ownerOnly, h.PreviewMetric)
 
 	// Alerts
 	r.GET("/alerts", h.ListAlerts)
 	r.POST("/alerts/:id/resolve", h.ResolveAlert)
+	r.GET("/alert-rules", ownerOnly, h.ListAlertRules)
+	r.POST("/alert-rules", ownerOnly, h.CreateAlertRule)
+	r.PATCH("/alert-rules/:id", ownerOnly, h.UpdateAlertRule)
+	r.DELETE("/alert-rules/:id", ownerOnly, h.DeleteAlertRule)
 
 	return r
 }

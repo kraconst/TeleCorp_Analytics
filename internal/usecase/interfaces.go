@@ -188,6 +188,12 @@ type ChatRepository interface {
 	UpdateAutoStatus(ctx context.Context, companyID, chatID int64, status domain.ChatStatus) error
 }
 
+// ConfirmedPersonalChatRepository reads chat privacy and the count needed to page its history.
+type ConfirmedPersonalChatRepository interface {
+	IsConfirmedPersonalChat(ctx context.Context, companyID, chatID int64) (bool, error)
+	CountConfirmedPersonalMessages(ctx context.Context, companyID, chatID int64) (int, error)
+}
+
 // TagRepository stores a company catalog and tag assignments on accessible chats.
 type TagRepository interface {
 	ListTags(ctx context.Context, companyID int64) ([]domain.Tag, error)
@@ -221,6 +227,26 @@ type AlertRepository interface {
 	Resolve(ctx context.Context, companyID, id int64) error
 }
 
+// AlertRuleRepository extends the alert storage with scoped rule management and custom events.
+type AlertRuleRepository interface {
+	ListAlertRules(ctx context.Context, companyID int64) ([]domain.AlertRule, error)
+	CreateAlertRule(ctx context.Context, rule domain.AlertRule) (*domain.AlertRule, error)
+	UpdateAlertRule(ctx context.Context, companyID, id int64, patch domain.AlertRulePatch) (*domain.AlertRule, error)
+	DeleteAlertRule(ctx context.Context, companyID, id int64) error
+	CreateCustomAlert(ctx context.Context, companyID, chatID int64, match domain.CustomAlertMatch) (int64, error)
+}
+
+// ActiveAlertRuleRepository supplies the current criteria for AI analysis.
+type ActiveAlertRuleRepository interface {
+	ListActiveAlertRules(ctx context.Context, companyID int64) ([]domain.AlertRule, error)
+}
+
+// AutoTagRepository supplies and applies automatic assignments for a scoped chat.
+type AutoTagRepository interface {
+	ListAutoTagCandidates(ctx context.Context, companyID, chatID int64) ([]domain.Tag, error)
+	ApplyAutoTags(ctx context.Context, companyID, chatID, analyzedMessageID int64, candidates []domain.Tag) error
+}
+
 // ChatSummaryRepository определяет контракт доступа к AI-выжимкам диалогов.
 type ChatSummaryRepository interface {
 	Upsert(ctx context.Context, companyID int64, summary domain.ChatSummary) error
@@ -229,8 +255,10 @@ type ChatSummaryRepository interface {
 
 // AnalyzeChatInput — контекст AI-анализа диалога (RFC 02, D3).
 type AnalyzeChatInput struct {
-	Messages []domain.Message    // хронологически, не более AI_MAX_MESSAGES
-	Previous *domain.ChatSummary // nil, если саммари ещё нет
+	Messages      []domain.Message    // хронологически, не более AI_MAX_MESSAGES
+	Previous      *domain.ChatSummary // nil, если саммари ещё нет
+	CustomRules   []domain.AlertRule
+	AvailableTags []domain.Tag
 }
 
 // ClientReplyState describes whether the client is still expecting an answer or action.
@@ -244,15 +272,17 @@ const (
 
 // AIAnalysisResult — провалидированный результат AI-анализа диалога.
 type AIAnalysisResult struct {
-	Topic             string             `json:"topic"`
-	Agreements        string             `json:"agreements"`
-	NextStep          string             `json:"next_step"`
-	OpenQuestions     string             `json:"open_questions"`
-	Risk              domain.RiskLevel   `json:"risk"`
-	SuggestedStatus   *domain.ChatStatus `json:"suggested_status,omitempty"` // nil — не менять статус
-	AlertTypes        []domain.AlertType `json:"alert_types,omitempty"`      // после фильтрации в internal/ai: только complaint|refusal|negative|urgent, без дублей
-	ClientReplyState  ClientReplyState   `json:"client_reply_state,omitempty"`
-	AnalyzedMessageID int64              `json:"-"` // Set by the usecase from the stored messages, never by the model.
+	Topic             string                    `json:"topic"`
+	Agreements        string                    `json:"agreements"`
+	NextStep          string                    `json:"next_step"`
+	OpenQuestions     string                    `json:"open_questions"`
+	Risk              domain.RiskLevel          `json:"risk"`
+	SuggestedStatus   *domain.ChatStatus        `json:"suggested_status,omitempty"` // nil — не менять статус
+	AlertTypes        []domain.AlertType        `json:"alert_types,omitempty"`      // после фильтрации в internal/ai: только complaint|refusal|negative|urgent, без дублей
+	ClientReplyState  ClientReplyState          `json:"client_reply_state,omitempty"`
+	AnalyzedMessageID int64                     `json:"-"` // Set by the usecase from the stored messages, never by the model.
+	CustomMatches     []domain.CustomAlertMatch `json:"-"`
+	SuggestedTagIDs   []int64                   `json:"-"`
 }
 
 // ChatSummarizer строит AI-выжимку диалога. Реализуется internal/ai.

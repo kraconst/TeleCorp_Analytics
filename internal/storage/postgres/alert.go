@@ -16,20 +16,33 @@ type AlertStorage struct {
 	db *sqlx.DB
 }
 
+const alertColumns = `al.id, al.company_id, al.chat_id, al.type, al.created_at, al.resolved_at,
+	al.rule_id, COALESCE(al.rule_name_snapshot, '') AS rule_name_snapshot,
+	COALESCE(al.rule_condition_snapshot, '') AS rule_condition_snapshot`
+
 func NewAlertStorage(db *sqlx.DB) *AlertStorage {
 	return &AlertStorage{db: db}
 }
 
 func (s *AlertStorage) Create(ctx context.Context, alert domain.Alert) (int64, error) {
+	if alert.Type == domain.AlertTypePersonalChat {
+		return 0, domain.ErrValidation
+	}
 	if alert.CreatedAt.IsZero() {
 		alert.CreatedAt = time.Now().UTC()
 	}
 	var id int64
 	err := withChatAccess(ctx, s.db, alert.CompanyID, alert.ChatID, func(tx *sqlx.Tx) error {
+		if err := lockAlertChat(ctx, tx, alert.ChatID); err != nil {
+			return err
+		}
 		const query = `
 			INSERT INTO alerts (company_id, chat_id, type, created_at)
-			VALUES ($1, $2, $3, $4)
-			ON CONFLICT (chat_id, type) WHERE resolved_at IS NULL DO NOTHING
+			SELECT $1, $2, $3, $4
+			WHERE NOT EXISTS (
+				SELECT 1 FROM confirmed_personal_chats WHERE company_id = $1 AND chat_id = $2
+			)
+			ON CONFLICT (chat_id, type) WHERE resolved_at IS NULL AND type <> 'custom' DO NOTHING
 			RETURNING id
 		`
 		err := tx.GetContext(ctx, &id, query, alert.CompanyID, alert.ChatID, alert.Type, alert.CreatedAt)
@@ -59,7 +72,7 @@ func (s *AlertStorage) ExistsActive(ctx context.Context, companyID, chatID int64
 			JOIN chats c ON c.id = al.chat_id
 			JOIN accounts a ON a.id = c.account_id AND a.company_id = al.company_id
 			WHERE al.company_id = $1 AND al.chat_id = $2 AND al.type = $3 AND al.resolved_at IS NULL
-			  AND ($4::bigint IS NULL OR a.employee_id = $4)
+			  AND ($4::bigint IS NULL OR (a.employee_id = $4 AND al.type <> 'personal_chat'))
 		)
 	`
 	var exists bool
@@ -78,6 +91,9 @@ func (s *AlertStorage) FindExpiredNoReplyChats(ctx context.Context) ([]domain.No
 		WHERE c.awaiting_reply_since IS NOT NULL
 		  AND comp.no_reply_threshold >= 0
 		  AND NOW() - c.awaiting_reply_since > (comp.no_reply_threshold / 1000000000.0) * INTERVAL '1 second'
+		  AND NOT EXISTS (
+		      SELECT 1 FROM confirmed_personal_chats p WHERE p.company_id = a.company_id AND p.chat_id = c.id
+		  )
 		  AND NOT EXISTS (
 		      SELECT 1
 		      FROM alerts al
@@ -101,7 +117,7 @@ func (s *AlertStorage) CreateExpiredNoReply(ctx context.Context, companyID, chat
 	}
 	var id int64
 	err := withChatAccess(ctx, s.db, companyID, chatID, func(tx *sqlx.Tx) error {
-		if err := lockReplyWaitChat(ctx, tx, chatID); err != nil {
+		if err := lockAlertChat(ctx, tx, chatID); err != nil {
 			return err
 		}
 		const query = `
@@ -114,7 +130,10 @@ func (s *AlertStorage) CreateExpiredNoReply(ctx context.Context, companyID, chat
 			  AND c.awaiting_reply_since IS NOT NULL
 			  AND comp.no_reply_threshold >= 0
 			  AND statement_timestamp() - c.awaiting_reply_since > (comp.no_reply_threshold / 1000000000.0) * INTERVAL '1 second'
-			ON CONFLICT (chat_id, type) WHERE resolved_at IS NULL DO NOTHING
+			  AND NOT EXISTS (
+			      SELECT 1 FROM confirmed_personal_chats p WHERE p.company_id = a.company_id AND p.chat_id = c.id
+			  )
+			ON CONFLICT (chat_id, type) WHERE resolved_at IS NULL AND type <> 'custom' DO NOTHING
 			RETURNING id
 		`
 		err := tx.GetContext(ctx, &id, query, companyID, chatID, domain.AlertTypeNoReply, createdAt)
@@ -136,7 +155,7 @@ func (s *AlertStorage) CreateExpiredNoReply(ctx context.Context, companyID, chat
 // after acquiring the chat lock shared with imports and no_reply creation.
 func (s *AlertStorage) CloseClientReplyWait(ctx context.Context, companyID, chatID, analyzedMessageID int64) error {
 	return withChatAccess(ctx, s.db, companyID, chatID, func(tx *sqlx.Tx) error {
-		if err := lockReplyWaitChat(ctx, tx, chatID); err != nil {
+		if err := lockAlertChat(ctx, tx, chatID); err != nil {
 			return err
 		}
 		const query = `
@@ -152,6 +171,9 @@ func (s *AlertStorage) CloseClientReplyWait(ctx context.Context, companyID, chat
 				    reply_wait_closed_through_telegram_id = newest.telegram_message_id
 				FROM accounts a, newest
 				WHERE c.id = $2 AND c.account_id = a.id AND a.company_id = $1 AND newest.id = $3
+				  AND NOT EXISTS (
+				      SELECT 1 FROM confirmed_personal_chats p WHERE p.company_id = a.company_id AND p.chat_id = c.id
+				  )
 				RETURNING c.id
 			)
 			UPDATE alerts al
@@ -169,10 +191,10 @@ func (s *AlertStorage) CloseClientReplyWait(ctx context.Context, companyID, chat
 
 // Run dependent reads in a separate statement so that a lock wait cannot leave
 // them using a READ COMMITTED snapshot from before the concurrent import.
-func lockReplyWaitChat(ctx context.Context, tx *sqlx.Tx, chatID int64) error {
+func lockAlertChat(ctx context.Context, tx *sqlx.Tx, chatID int64) error {
 	var lockedID int64
 	if err := tx.GetContext(ctx, &lockedID, `SELECT id FROM chats WHERE id = $1 FOR UPDATE`, chatID); err != nil {
-		return mapPgError(fmt.Errorf("lock client reply wait: %w", err))
+		return mapPgError(fmt.Errorf("lock chat for alert: %w", err))
 	}
 	return nil
 }
@@ -183,12 +205,15 @@ func (s *AlertStorage) ListActiveByCompany(ctx context.Context, companyID int64)
 		return nil, err
 	}
 	const query = `
-		SELECT al.id, al.company_id, al.chat_id, al.type, al.created_at, al.resolved_at
+		SELECT ` + alertColumns + `
 		FROM alerts al
 		JOIN chats c ON c.id = al.chat_id
 		JOIN accounts a ON a.id = c.account_id AND a.company_id = al.company_id
 		WHERE al.company_id = $1 AND al.resolved_at IS NULL
-		  AND ($2::bigint IS NULL OR a.employee_id = $2)
+		  AND ($2::bigint IS NULL OR (a.employee_id = $2 AND al.type <> 'personal_chat'))
+		  AND (al.type = 'personal_chat' OR NOT EXISTS (
+		      SELECT 1 FROM confirmed_personal_chats p WHERE p.company_id = al.company_id AND p.chat_id = al.chat_id
+		  ))
 		ORDER BY al.created_at DESC, al.id DESC
 	`
 	alerts := make([]domain.Alert, 0)
@@ -220,18 +245,25 @@ func (s *AlertStorage) ListByCompany(ctx context.Context, companyID int64, filte
 	}
 
 	var qb strings.Builder
-	qb.WriteString(`SELECT al.id, al.company_id, al.chat_id, al.type, al.created_at, al.resolved_at
+	qb.WriteString(`SELECT ` + alertColumns + `
 FROM alerts al
 JOIN chats c ON c.id = al.chat_id
 JOIN accounts a ON a.id = c.account_id AND a.company_id = al.company_id
 WHERE al.company_id = $1
-  AND ($2::bigint IS NULL OR a.employee_id = $2)`)
+  AND ($2::bigint IS NULL OR (a.employee_id = $2 AND al.type <> 'personal_chat'))
+  AND (al.type = 'personal_chat' OR NOT EXISTS (
+      SELECT 1 FROM confirmed_personal_chats p WHERE p.company_id = al.company_id AND p.chat_id = al.chat_id
+  ))`)
 	qb.WriteString(resolvedClause)
 
 	args := []any{companyID, managerID}
 	if filter.Type != nil {
 		args = append(args, string(*filter.Type))
 		fmt.Fprintf(&qb, " AND al.type = $%d", len(args))
+	}
+	if filter.RuleID != nil {
+		args = append(args, *filter.RuleID)
+		fmt.Fprintf(&qb, " AND al.rule_id = $%d", len(args))
 	}
 	qb.WriteString(orderClause)
 
@@ -253,22 +285,31 @@ func (s *AlertStorage) Resolve(ctx context.Context, companyID, id int64) error {
 	}
 	defer tx.Rollback()
 
-	var chatID int64
-	const findChat = `SELECT chat_id FROM alerts WHERE company_id = $1 AND id = $2`
-	if err := tx.GetContext(ctx, &chatID, findChat, companyID, id); err != nil {
+	var alert struct {
+		ChatID int64            `db:"chat_id"`
+		Type   domain.AlertType `db:"type"`
+	}
+	const findChat = `SELECT chat_id, type FROM alerts
+		WHERE company_id = $1 AND id = $2 AND ($3::bigint IS NULL OR type <> 'personal_chat')`
+	if err := tx.GetContext(ctx, &alert, findChat, companyID, id, managerID); err != nil {
 		return mapPgError(fmt.Errorf("find alert chat: %w", err))
 	}
-	if err := lockChatAccount(ctx, tx, companyID, chatID, managerID); err != nil {
+	if err := lockChatAccount(ctx, tx, companyID, alert.ChatID, managerID); err != nil {
 		return err
+	}
+	if alert.Type == domain.AlertTypeCustom {
+		if err := lockAlertChat(ctx, tx, alert.ChatID); err != nil {
+			return err
+		}
 	}
 	const query = `
 		UPDATE alerts
-		SET resolved_at = COALESCE(resolved_at, NOW())
+		SET resolved_at = COALESCE(resolved_at, CASE WHEN type = 'custom' THEN statement_timestamp() ELSE NOW() END)
 		WHERE company_id = $1 AND id = $2 AND chat_id = $3
 		RETURNING id
 	`
 	var resolvedID int64
-	if err := tx.GetContext(ctx, &resolvedID, query, companyID, id, chatID); err != nil {
+	if err := tx.GetContext(ctx, &resolvedID, query, companyID, id, alert.ChatID); err != nil {
 		return mapPgError(fmt.Errorf("resolve alert: %w", err))
 	}
 	if err := tx.Commit(); err != nil {

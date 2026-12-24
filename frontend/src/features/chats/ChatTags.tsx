@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Plus, Tag, X } from 'lucide-react';
+import { Check, Plus, Tag, X } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { useTags } from '@/api/hooks';
 import { queryKeys } from '@/api/queryKeys';
@@ -10,6 +10,7 @@ import { Dialog } from '@/components/ui/Dialog';
 import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import { ErrorState, LoadingState } from '@/components/ui/States';
+import { personalChatTagSlug } from '@/lib/chatFilters';
 import type { ChatTag, TagColor } from '@/types/api';
 
 const colorOptions = {
@@ -22,8 +23,23 @@ const colorOptions = {
   orange: { name: 'Оранжевый', style: 'border-orange-200 bg-orange-50 text-orange-800' },
 } satisfies Record<TagColor, { name: string; style: string }>;
 
+function personalTagMetricKeys(companyId: number) {
+  return [
+    queryKeys.alertsAll(companyId),
+    queryKeys.dashboardRanges(companyId),
+    queryKeys.accountRatingRanges(companyId),
+    queryKeys.accounts(companyId),
+  ];
+}
+
 function TagBadge({ tag }: { tag: ChatTag }) {
-  return <Badge className={colorOptions[tag.color]?.style ?? colorOptions.slate.style}><span className="truncate">{tag.name}</span></Badge>;
+  const origin = tag.state === 'suggested' ? 'Предложение AI' : tag.source === 'auto' ? 'AI' : undefined;
+  return (
+    <Badge className={colorOptions[tag.color]?.style ?? colorOptions.slate.style}>
+      <span className="truncate">{tag.name}</span>
+      {origin && <span className="shrink-0 border-l border-current/20 pl-1 opacity-80">{origin}</span>}
+    </Badge>
+  );
 }
 
 export function ChatTagBadges({ tags }: { tags?: ChatTag[] }) {
@@ -86,11 +102,17 @@ export function ChatTagEditor({ companyId, chatId, assigned }: { companyId: numb
   const queryClient = useQueryClient();
   const change = useMutation({
     mutationFn: ({ tagId, attached }: { tagId: number; attached: boolean }) => setChatTag(companyId, chatId, tagId, attached),
-    onSuccess: async () => {
+    onSuccess: async (_, { tagId }) => {
       setAdding(false);
+      const changed = assigned.find((item) => item.id === tagId) ?? tags.data?.find((item) => item.id === tagId);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.chat(companyId, chatId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.chatLists(companyId) }),
+        ...(changed?.slug === personalChatTagSlug ? [
+          queryKeys.summary(companyId, chatId),
+          queryKeys.chatAnalytics(companyId, chatId),
+          ...personalTagMetricKeys(companyId),
+        ].map((queryKey) => queryClient.invalidateQueries({ queryKey })) : []),
       ]);
     },
   });
@@ -108,7 +130,24 @@ export function ChatTagEditor({ companyId, chatId, assigned }: { companyId: numb
         {assigned.map((tag) => (
           <div key={tag.id} className="flex min-w-0 max-w-full items-center gap-0.5">
             <TagBadge tag={tag} />
-            <button type="button" className="shrink-0 rounded p-1 text-stone-500 hover:bg-stone-100 disabled:opacity-50" aria-label={`Снять тег «${tag.name}»`} disabled={change.isPending} onClick={() => change.mutate({ tagId: tag.id, attached: false })}>
+            {tag.state === 'suggested' && tag.slug === personalChatTagSlug && (
+              <button
+                type="button"
+                className="shrink-0 rounded p-1 text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
+                aria-label={`Подтвердить тег «${tag.name}»`}
+                disabled={change.isPending}
+                onClick={() => change.mutate({ tagId: tag.id, attached: true })}
+              >
+                <Check className="size-3.5" aria-hidden="true" />
+              </button>
+            )}
+            <button
+              type="button"
+              className="shrink-0 rounded p-1 text-stone-500 hover:bg-stone-100 disabled:opacity-50"
+              aria-label={tag.state === 'suggested' ? `Отклонить предложение «${tag.name}»` : `Снять тег «${tag.name}»`}
+              disabled={change.isPending}
+              onClick={() => change.mutate({ tagId: tag.id, attached: false })}
+            >
               <X className="size-3.5" aria-hidden="true" />
             </button>
           </div>
@@ -163,8 +202,8 @@ function CatalogContents({ companyId }: { companyId: number }) {
   const [confirmDelete, setConfirmDelete] = useState<ChatTag>();
   const [formRevision, setFormRevision] = useState(0);
   const change = useMutation({
-    mutationFn: (action: { type: 'delete'; id: number } | { type: 'save'; tag: ChatTag | undefined; values: TagFormValues }) =>
-      action.type === 'delete' ? deleteTag(companyId, action.id).then(() => undefined)
+    mutationFn: (action: { type: 'delete'; tag: ChatTag } | { type: 'save'; tag: ChatTag | undefined; values: TagFormValues }) =>
+      action.type === 'delete' ? deleteTag(companyId, action.tag.id).then(() => undefined)
         : action.tag ? updateTag(companyId, action.tag.id, action.values).then(() => undefined)
           : createTag(companyId, action.values).then(() => undefined),
     onSuccess: async (_, action) => {
@@ -175,11 +214,16 @@ function CatalogContents({ companyId }: { companyId: number }) {
         queryClient.invalidateQueries({ queryKey: queryKeys.tags(companyId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.chatLists(companyId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.chatDetails(companyId) }),
+        ...(action.type === 'delete' && action.tag.slug === personalChatTagSlug ? [
+          queryKeys.allChatSummaries(companyId),
+          queryKeys.allChatAnalytics(companyId),
+          ...personalTagMetricKeys(companyId),
+        ].map((queryKey) => queryClient.invalidateQueries({ queryKey })) : []),
       ]);
     },
   });
   const action = change.variables;
-  const errorTagId = action?.type === 'delete' ? action.id : action?.tag?.id;
+  const errorTagId = action?.tag?.id;
 
   return (
     <div className="space-y-3 p-4">
@@ -199,7 +243,7 @@ function CatalogContents({ companyId }: { companyId: number }) {
                 <p className="break-words text-sm text-red-800">Тег «{tag.name}» будет снят со всех чатов компании.</p>
                 <div className="flex justify-end gap-2">
                   <Button variant="ghost" size="sm" disabled={change.isPending} onClick={() => { setConfirmDelete(undefined); change.reset(); }}>Отмена</Button>
-                  <Button variant="danger" size="sm" disabled={change.isPending} onClick={() => change.mutate({ type: 'delete', id: tag.id })}>Удалить тег</Button>
+                  <Button variant="danger" size="sm" disabled={change.isPending} onClick={() => change.mutate({ type: 'delete', tag })}>Удалить тег</Button>
                 </div>
               </div>}
               {change.isError && errorTagId === tag.id && <ErrorState description={change.error.message} />}

@@ -66,6 +66,16 @@ func (s *ChatSummaryStorage) Upsert(ctx context.Context, companyID int64, summar
 	}
 
 	return withChatAccess(ctx, s.db, companyID, summary.ChatID, func(tx *sqlx.Tx) error {
+		if err := lockAlertChat(ctx, tx, summary.ChatID); err != nil {
+			return err
+		}
+		personal, err := isPersonalChatLocked(ctx, tx, companyID, summary.ChatID)
+		if err != nil {
+			return err
+		}
+		if personal {
+			return domain.ErrForbidden
+		}
 		result, err := tx.ExecContext(ctx, query,
 			summary.ChatID,
 			summary.Topic,
@@ -107,6 +117,9 @@ func (s *ChatSummaryStorage) GetByChatID(ctx context.Context, companyID, chatID 
 		JOIN accounts a ON a.id = c.account_id
 		WHERE s.chat_id = $1 AND a.company_id = $2
 		  AND ($3::bigint IS NULL OR a.employee_id = $3)
+		  AND NOT EXISTS (
+		      SELECT 1 FROM confirmed_personal_chats p WHERE p.company_id = a.company_id AND p.chat_id = c.id
+		  )
 	`
 	var summary domain.ChatSummary
 	err = s.db.GetContext(ctx, &summary, query, chatID, companyID, managerID)

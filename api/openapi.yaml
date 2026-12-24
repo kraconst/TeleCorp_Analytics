@@ -1591,6 +1591,8 @@ paths:
       description: >-
         Returns message totals (including `total_messages` for frontend
         pagination), response times in seconds, and daily activity breakdown.
+        Confirmed personal chats return the message count for pagination with
+        working metrics empty.
       parameters:
         - $ref: '#/components/parameters/PathID'
         - $ref: '#/components/parameters/CompanyIDQuery'
@@ -1702,6 +1704,40 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /analytics/metrics/query:
+    post:
+      tags: [Analytics]
+      summary: Preview a company metric or formula (owner only)
+      description: >-
+        The date range is inclusive and limited to 366 calendar days.
+        This preview uses dashboard metrics. `unanswered_chats` is a live count.
+        Average response time operands are measured in seconds.
+      parameters:
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MetricPreviewRequest'
+      responses:
+        '200':
+          description: Total and optional threshold result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetricPreview'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
   /analytics/accounts:
     get:
       tags: [Analytics]
@@ -1734,6 +1770,130 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /alert-rules:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIDQuery'
+    get:
+      tags: [Alerts]
+      summary: List company alert rules (owner only)
+      responses:
+        '200':
+          description: Alert rules. An empty list is an empty array.
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AlertRule'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    post:
+      tags: [Alerts]
+      summary: Create a custom alert rule (owner only)
+      description: Rules are active by default. A company can have up to 50 active rules.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAlertRuleRequest'
+      responses:
+        '201':
+          description: Created alert rule
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlertRule'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /alert-rules/{id}:
+    parameters:
+      - $ref: '#/components/parameters/PathID'
+      - $ref: '#/components/parameters/CompanyIDQuery'
+    patch:
+      tags: [Alerts]
+      summary: Update or enable/disable a custom alert rule (owner only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateAlertRuleRequest'
+      responses:
+        '200':
+          description: Updated alert rule
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlertRule'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    delete:
+      tags: [Alerts]
+      summary: Delete a custom alert rule (owner only)
+      description: Alerts already created by the rule retain their names and conditions.
+      responses:
+        '200':
+          description: Deleted alert rule
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusResponse'
+              example: { status: deleted }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
   /alerts:
     get:
       tags: [Alerts]
@@ -1760,6 +1920,14 @@ paths:
           description: Optional alert type filter.
           schema:
             $ref: '#/components/schemas/AlertType'
+        - name: rule_id
+          in: query
+          required: false
+          description: Match alerts associated with an existing custom alert rule.
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
       responses:
         '200':
           description: List of alerts
@@ -2499,6 +2667,14 @@ components:
         created_at:
           type: string
           format: date-time
+        source:
+          type: string
+          enum: [manual, auto]
+          description: Assignment source in a chat response.
+        state:
+          type: string
+          enum: [active, suggested]
+          description: Chat association state. A suggestion is visible on the chat but does not match active tag filters.
 
     CreateTagRequest:
       type: object
@@ -2785,6 +2961,105 @@ components:
         unanswered_chats:
           type: integer
 
+    MetricKey:
+      type: string
+      enum: [messages_in, messages_out, total_messages, active_chats, new_contacts, avg_response_time, unanswered_chats]
+
+    MetricFormula:
+      description: An arithmetic expression up to 8 levels and 31 nodes.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [metric]
+          properties:
+            metric:
+              $ref: '#/components/schemas/MetricKey'
+        - type: object
+          additionalProperties: false
+          required: [value]
+          properties:
+            value:
+              type: number
+              format: double
+        - type: object
+          additionalProperties: false
+          required: [op, left, right]
+          properties:
+            op:
+              type: string
+              enum: [add, sub, mul, div]
+            left:
+              $ref: '#/components/schemas/MetricFormula'
+            right:
+              $ref: '#/components/schemas/MetricFormula'
+
+    MetricPreviewRequest:
+      type: object
+      additionalProperties: false
+      required: [from, to]
+      oneOf:
+        - required: [metric]
+        - required: [formula]
+      properties:
+        from:
+          type: string
+          format: date
+        to:
+          type: string
+          format: date
+        group_by:
+          type: string
+          enum: [none]
+          default: none
+        metric:
+          $ref: '#/components/schemas/MetricKey'
+        formula:
+          $ref: '#/components/schemas/MetricFormula'
+        threshold:
+          type: object
+          additionalProperties: false
+          required: [op, value]
+          properties:
+            op:
+              type: string
+              enum: [lt, lte, gt, gte]
+            value:
+              type: number
+              format: double
+
+    MetricPreview:
+      type: object
+      required: [unit, total, series]
+      properties:
+        metric:
+          $ref: '#/components/schemas/MetricKey'
+        unit:
+          type: string
+          enum: [count, seconds, number]
+        total:
+          type: number
+          format: double
+          nullable: true
+          description: Null when arithmetic produces no finite result.
+        series:
+          type: array
+          maxItems: 0
+          description: Always empty in the ungrouped preview.
+          items:
+            type: object
+            required: [key, label, value]
+            properties:
+              key:
+                type: string
+              label:
+                type: string
+              value:
+                type: number
+                format: double
+        threshold_triggered:
+          type: boolean
+          description: Present when a threshold is supplied. A null total yields false.
+
     AccountRating:
       type: object
       required:
@@ -2822,7 +3097,7 @@ components:
 
     AlertType:
       type: string
-      enum: [no_reply, complaint, refusal, negative, urgent]
+      enum: [no_reply, complaint, refusal, negative, urgent, custom, personal_chat]
 
     Alert:
       type: object
@@ -2846,3 +3121,71 @@ components:
           type: string
           format: date-time
           nullable: true
+        rule_id:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Custom alert rule ID. Omitted if the rule was deleted.
+        rule_name:
+          type: string
+          description: Custom rule name at the time the alert was raised.
+        rule_condition:
+          type: string
+          description: Custom rule condition at the time the alert was raised.
+
+    AlertRule:
+      type: object
+      required: [id, company_id, name, condition, is_active, created_at, updated_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        company_id:
+          type: integer
+          format: int64
+        name:
+          type: string
+          maxLength: 80
+        condition:
+          type: string
+          maxLength: 500
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    CreateAlertRuleRequest:
+      type: object
+      required: [name, condition]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        condition:
+          type: string
+          minLength: 5
+          maxLength: 500
+        is_active:
+          type: boolean
+          default: true
+
+    UpdateAlertRuleRequest:
+      type: object
+      description: At least one of the listed fields is required.
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        condition:
+          type: string
+          minLength: 5
+          maxLength: 500
+        is_active:
+          type: boolean

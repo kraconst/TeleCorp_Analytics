@@ -211,6 +211,9 @@ LEFT JOIN LATERAL (
 	if filter.UnansweredOnly {
 		qb.WriteString(" AND c.awaiting_reply_since IS NOT NULL AND comp.no_reply_threshold >= 0 AND NOW() - c.awaiting_reply_since > (comp.no_reply_threshold / 1000000000.0) * INTERVAL '1 second'")
 	}
+	if filter.UnansweredOnly || filter.ProblematicOnly {
+		qb.WriteString(" AND NOT EXISTS (SELECT 1 FROM confirmed_personal_chats p WHERE p.company_id = a.company_id AND p.chat_id = c.id)")
+	}
 	if filter.From != nil {
 		args = append(args, utcDayStart(*filter.From))
 		fmt.Fprintf(&qb, " AND c.last_message_at >= $%d", len(args))
@@ -222,7 +225,7 @@ LEFT JOIN LATERAL (
 		fmt.Fprintf(&qb, " AND c.last_message_at < $%d", len(args))
 	}
 	if filter.ProblematicOnly {
-		qb.WriteString(" AND (EXISTS (SELECT 1 FROM alerts al WHERE al.chat_id = c.id AND al.company_id = a.company_id AND al.resolved_at IS NULL) OR c.status IN ('unhappy', 'lost', 'action_required') OR EXISTS (SELECT 1 FROM chat_summaries cs WHERE cs.chat_id = c.id AND cs.risk = 'high'))")
+		qb.WriteString(" AND (EXISTS (SELECT 1 FROM alerts al WHERE al.chat_id = c.id AND al.company_id = a.company_id AND al.type <> 'personal_chat' AND al.resolved_at IS NULL) OR c.status IN ('unhappy', 'lost', 'action_required') OR EXISTS (SELECT 1 FROM chat_summaries cs WHERE cs.chat_id = c.id AND cs.risk = 'high'))")
 	}
 	if q := strings.TrimSpace(filter.Query); q != "" {
 		pattern := "%" + likeEscaper.Replace(q) + "%"
@@ -236,7 +239,9 @@ LEFT JOIN LATERAL (
 
 	switch filter.SortBy {
 	case domain.ChatSortAwaitingReply:
-		qb.WriteString(" ORDER BY c.awaiting_reply_since ASC NULLS LAST, c.id DESC")
+		qb.WriteString(` ORDER BY CASE WHEN EXISTS (
+			SELECT 1 FROM confirmed_personal_chats p WHERE p.company_id = a.company_id AND p.chat_id = c.id
+		) THEN NULL ELSE c.awaiting_reply_since END ASC NULLS LAST, c.id DESC`)
 	default:
 		qb.WriteString(" ORDER BY c.last_message_at DESC, c.id DESC")
 	}
@@ -290,6 +295,9 @@ func (s *ChatStorage) UpdateStatus(ctx context.Context, companyID, id int64, sta
 // UpdateAutoStatus leaves a manually assigned status intact for an authorized chat.
 func (s *ChatStorage) UpdateAutoStatus(ctx context.Context, companyID, chatID int64, status domain.ChatStatus) error {
 	return withChatAccess(ctx, s.db, companyID, chatID, func(tx *sqlx.Tx) error {
+		if err := lockAlertChat(ctx, tx, chatID); err != nil {
+			return err
+		}
 		const query = `
 			UPDATE chats c
 			SET status = $1, status_source = 'auto'
@@ -298,6 +306,9 @@ func (s *ChatStorage) UpdateAutoStatus(ctx context.Context, companyID, chatID in
 			  AND c.account_id = a.id
 			  AND a.company_id = $3
 			  AND c.status_source != 'manual'
+			  AND NOT EXISTS (
+			      SELECT 1 FROM confirmed_personal_chats p WHERE p.company_id = a.company_id AND p.chat_id = c.id
+			  )
 		`
 		if _, err := tx.ExecContext(ctx, query, status, chatID, companyID); err != nil {
 			return mapPgError(fmt.Errorf("update auto chat status: %w", err))

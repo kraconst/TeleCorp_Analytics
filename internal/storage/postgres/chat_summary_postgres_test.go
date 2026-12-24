@@ -26,6 +26,9 @@ func TestChatSummaryManualFieldsPostgres(t *testing.T) {
 	applyMigration("000002_create_messages.up.sql")
 	applyMigration("000005_create_alerts.up.sql")
 	applyMigration("000006_create_chat_summaries_and_fks.up.sql")
+	applyMigration("000016_chat_tags.up.sql")
+	applyMigration("000017_custom_alert_rules.up.sql")
+	applyMigration("000019_confirmed_personal_chats.up.sql")
 	const fixtures = `
 		INSERT INTO companies (id, name) VALUES (1, 'Company');
 		INSERT INTO employees (id, company_id, name) VALUES (10, 1, 'Owner');

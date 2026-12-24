@@ -3,7 +3,7 @@ import { CSS } from '@dnd-kit/utilities';
 import { ArrowUpRight, GripVertical, Timer } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { useSharedNow } from '@/context/NowContext';
-import { contactDisplayName } from '@/lib/chatFilters';
+import { contactDisplayName, isConfirmedPersonalChat } from '@/lib/chatFilters';
 import { displayUsername, formatRelativeTime, formatWaitingTime } from '@/lib/formatters';
 import { chatStatusConfig, chatStatusOrder, getStatusMeta, priorityConfig } from '@/lib/statusConfig';
 import { cn } from '@/lib/utils';
@@ -39,7 +39,7 @@ function KanbanCard({ chat, onOpen }: { chat: ChatListItem; onOpen: () => void }
         <span className="ml-auto text-xs tabular-nums text-stone-500">{formatRelativeTime(chat.last_message_at, now)}</span>
       </div>
       <ChatTagBadges tags={chat.tags} />
-      {chat.awaiting_reply_since && <p className="mt-2 flex items-center gap-1 text-xs tabular-nums text-amber-700"><Timer className="size-4" /> Клиент ждёт {formatWaitingTime(chat.awaiting_reply_since, now)}</p>}
+      {chat.awaiting_reply_since && !isConfirmedPersonalChat(chat) && <p className="mt-2 flex items-center gap-1 text-xs tabular-nums text-amber-700"><Timer className="size-4" /> Клиент ждёт {formatWaitingTime(chat.awaiting_reply_since, now)}</p>}
     </article>
   );
 }

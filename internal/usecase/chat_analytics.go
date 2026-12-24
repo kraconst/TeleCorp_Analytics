@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/kraconst/GO_server/internal/domain"
@@ -12,6 +13,12 @@ import (
 func (u *MessageUsecase) Analytics(ctx context.Context, companyID, chatID int64) (*domain.ChatAnalytics, error) {
 	if _, err := chatForCompany(ctx, u.chats, u.accounts, companyID, chatID); err != nil {
 		return nil, err
+	}
+	if privacyErr := requireWorkingChat(ctx, u.chats, companyID, chatID); privacyErr != nil {
+		if errors.Is(privacyErr, errConfirmedPersonalChat) {
+			return u.personalChatAnalytics(ctx, companyID, chatID)
+		}
+		return nil, privacyErr
 	}
 	if isNilDependency(u.messages) {
 		return nil, errors.New("message repository is not configured")
@@ -38,7 +45,27 @@ func (u *MessageUsecase) Analytics(ctx context.Context, companyID, chatID int64)
 	if err := recheckManagerChatAccess(ctx, u.chats, u.accounts, companyID, chatID); err != nil {
 		return nil, err
 	}
+	if privacyErr := requireWorkingChat(ctx, u.chats, companyID, chatID); privacyErr != nil {
+		if errors.Is(privacyErr, errConfirmedPersonalChat) {
+			return u.personalChatAnalytics(ctx, companyID, chatID)
+		}
+		return nil, privacyErr
+	}
 	return a, nil
+}
+
+// personalChatAnalytics provides only the count used to page visible history.
+func (u *MessageUsecase) personalChatAnalytics(ctx context.Context, companyID, chatID int64) (*domain.ChatAnalytics, error) {
+	count, err := personalChatRepository(u.chats).CountConfirmedPersonalMessages(ctx, companyID, chatID)
+	if err != nil {
+		return nil, fmt.Errorf("count personal chat messages: %w", err)
+	}
+	if err := recheckManagerChatAccess(ctx, u.chats, u.accounts, companyID, chatID); err != nil {
+		return nil, err
+	}
+	result := newChatAnalytics(chatID)
+	result.TotalMessages = count
+	return result, nil
 }
 
 func newChatAnalytics(chatID int64) *domain.ChatAnalytics {

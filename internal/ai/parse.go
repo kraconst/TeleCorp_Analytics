@@ -20,7 +20,7 @@ type chatCompletionResponse struct {
 }
 
 // parseCompletion разбирает ответ chat completions. Текст ошибок не содержит тело ответа.
-func parseCompletion(body []byte) (*usecase.AIAnalysisResult, error) {
+func parseCompletion(body []byte, prompt analysisPromptContext) (*usecase.AIAnalysisResult, error) {
 	var resp chatCompletionResponse
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("%w: ai response is not a valid chat completion", domain.ErrBadGateway)
@@ -32,14 +32,14 @@ func parseCompletion(body []byte) (*usecase.AIAnalysisResult, error) {
 	if content == nil || strings.TrimSpace(*content) == "" {
 		return nil, fmt.Errorf("%w: ai response content is empty", domain.ErrBadGateway)
 	}
-	return parseAnalysis(*content)
+	return parseAnalysis(*content, prompt)
 }
 
 // parseAnalysis разбирает JSON-анализ модели (Q10, 2A-8, 2A-8a, 2A-9).
 // Строго (ErrBadGateway): не JSON-объект, отсутствующие/null/нестроковые topic, agreements,
 // next_step, open_questions, risk и недопустимый risk. Значение risk по умолчанию не подставляется.
-// Терпимо: suggested_status, alert_types и client_reply_state.
-func parseAnalysis(content string) (*usecase.AIAnalysisResult, error) {
+// Терпимо: suggested_status, alert_types, client_reply_state, matched_rules и suggested_tags.
+func parseAnalysis(content string, prompt analysisPromptContext) (*usecase.AIAnalysisResult, error) {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(stripCodeFence(content)), &obj); err != nil || obj == nil {
 		return nil, fmt.Errorf("%w: ai analysis is not a JSON object", domain.ErrBadGateway)
@@ -79,7 +79,83 @@ func parseAnalysis(content string) (*usecase.AIAnalysisResult, error) {
 	aRaw, aPresent := obj["alert_types"]
 	res.AlertTypes = parseAlertTypes(aRaw, aPresent)
 	res.ClientReplyState = parseClientReplyState(obj["client_reply_state"])
+	res.CustomMatches = parseCustomMatches(obj["matched_rules"], prompt)
+	res.SuggestedTagIDs = parseSuggestedTags(obj["suggested_tags"], prompt)
 	return &res, nil
+}
+
+func parseCustomMatches(raw json.RawMessage, prompt analysisPromptContext) []domain.CustomAlertMatch {
+	if len(prompt.ruleRevisions) == 0 || len(raw) == 0 {
+		return nil
+	}
+	var entries []json.RawMessage
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return nil
+	}
+	var matches []domain.CustomAlertMatch
+	type matchPosition struct {
+		resultIndex  int
+		messageIndex int
+	}
+	positions := make(map[int64]matchPosition)
+	for _, entry := range entries {
+		var item struct {
+			RuleID       int64 `json:"rule_id"`
+			MessageIndex int   `json:"message_index"`
+		}
+		if err := json.Unmarshal(entry, &item); err != nil {
+			continue
+		}
+		revision, allowed := prompt.ruleRevisions[item.RuleID]
+		if !allowed || item.MessageIndex <= 0 || item.MessageIndex > len(prompt.messageIDs) {
+			continue
+		}
+		messageID := prompt.messageIDs[item.MessageIndex-1]
+		if messageID <= 0 {
+			continue
+		}
+		match := domain.CustomAlertMatch{RuleID: item.RuleID, RuleRevision: revision, MessageID: messageID}
+		if position, found := positions[item.RuleID]; found {
+			if item.MessageIndex > position.messageIndex {
+				positions[item.RuleID] = matchPosition{position.resultIndex, item.MessageIndex}
+				matches[position.resultIndex] = match
+			}
+			continue
+		}
+		positions[item.RuleID] = matchPosition{len(matches), item.MessageIndex}
+		matches = append(matches, match)
+	}
+	return matches
+}
+
+func parseSuggestedTags(raw json.RawMessage, prompt analysisPromptContext) []int64 {
+	if len(prompt.tagIDs) == 0 || len(raw) == 0 {
+		return nil
+	}
+	var entries []json.RawMessage
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return nil
+	}
+	var tags []int64
+	seen := make(map[int64]struct{}, len(prompt.tagIDs))
+	for _, entry := range entries {
+		var item struct {
+			TagID        int64 `json:"tag_id"`
+			MessageIndex int   `json:"message_index"`
+		}
+		if err := json.Unmarshal(entry, &item); err != nil {
+			continue
+		}
+		_, offered := prompt.tagIDs[item.TagID]
+		_, duplicate := seen[item.TagID]
+		if !offered || duplicate || item.MessageIndex <= 0 || item.MessageIndex > len(prompt.messageIDs) ||
+			prompt.messageIDs[item.MessageIndex-1] <= 0 {
+			continue
+		}
+		seen[item.TagID] = struct{}{}
+		tags = append(tags, item.TagID)
+	}
+	return tags
 }
 
 // Only an explicit valid decision may close the current wait. Older model

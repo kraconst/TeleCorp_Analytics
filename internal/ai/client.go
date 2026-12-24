@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net"
 	"net/http"
@@ -138,19 +139,46 @@ func (c *Client) AnalyzeChat(ctx context.Context, in usecase.AnalyzeChatInput) (
 	if err != nil {
 		return nil, fmt.Errorf("%w: ai: cannot prepare protected request", domain.ErrUnavailable)
 	}
-	userContent, err := buildUserContent(ctx, in, c.maxChars, pseudonyms)
-	if err != nil {
-		if errors.Is(err, errPseudonymisationLimit) {
+	hadTags, hadRules := len(in.AvailableTags) != 0, len(in.CustomRules) != 0
+	userContent, prompt, err := buildUserContent(ctx, in, c.maxChars, pseudonyms)
+	for errors.Is(err, errPseudonymisationLimit) {
+		// Optional catalogues must not interrupt analysis of a usable transcript.
+		// Restart with an empty dictionary so discarded entries have no influence.
+		switch {
+		case len(in.AvailableTags) != 0:
+			in.AvailableTags = nil
+		case len(in.CustomRules) != 0:
+			in.CustomRules = nil
+		default:
 			return nil, fmt.Errorf("%w: %w", domain.ErrUnavailable, err)
 		}
+		pseudonyms, err = newPseudonymiser()
+		if err != nil {
+			return nil, fmt.Errorf("%w: ai: cannot prepare protected request", domain.ErrUnavailable)
+		}
+		userContent, prompt, err = buildUserContent(ctx, in, c.maxChars, pseudonyms)
+	}
+	if err != nil {
 		return nil, classifyTransportError(ctx, err)
 	}
-	pseudonyms.onlySent(userContent)
+	if hadTags && len(in.AvailableTags) == 0 {
+		log.Print("ai: tag suggestions skipped because the pseudonymisation limit was exceeded")
+	}
+	if hadRules && len(in.CustomRules) == 0 {
+		log.Print("ai: custom alert evaluation skipped because the pseudonymisation limit was exceeded")
+	}
+	system := systemPrompt
+	if len(prompt.ruleRevisions) != 0 {
+		system += customAlertInstructions
+	}
+	if len(prompt.tagIDs) != 0 {
+		system += suggestedTagInstructions
+	}
 
 	payload, err := json.Marshal(chatCompletionRequest{
 		Model: c.model,
 		Messages: []chatMessage{
-			{Role: "system", Content: systemPrompt},
+			{Role: "system", Content: system},
 			{Role: "user", Content: userContent},
 		},
 		Temperature: requestTemperature,
@@ -184,7 +212,7 @@ func (c *Client) AnalyzeChat(ctx context.Context, in usecase.AnalyzeChatInput) (
 	if len(body) > maxResponseBytes {
 		return nil, fmt.Errorf("%w: ai response exceeds %d bytes", domain.ErrBadGateway, maxResponseBytes)
 	}
-	result, err := parseCompletion(body)
+	result, err := parseCompletion(body, prompt)
 	if err != nil {
 		return nil, err
 	}

@@ -12,7 +12,7 @@ export type ChatStatus =
 export type StatusSource = 'auto' | 'manual';
 export type ChatPriority = 'low' | 'normal' | 'high';
 export type RiskLevel = 'low' | 'medium' | 'high';
-export type AlertType = 'no_reply' | 'complaint' | 'refusal' | 'negative' | 'urgent';
+export type AlertType = 'no_reply' | 'complaint' | 'refusal' | 'negative' | 'urgent' | 'custom' | 'personal_chat';
 export type MessageDirection = 'in' | 'out';
 export type MediaType = 'photo' | 'document' | 'voice';
 
@@ -54,6 +54,8 @@ export interface ChatTag {
   slug: string;
   color: TagColor;
   created_at: string;
+  source?: 'manual' | 'auto';
+  state?: 'active' | 'suggested';
 }
 
 export interface Chat {
@@ -154,6 +156,19 @@ export interface Alert {
   type: AlertType;
   created_at: string;
   resolved_at: string | null;
+  rule_id?: number;
+  rule_name?: string;
+  rule_condition?: string;
+}
+
+export interface AlertRule {
+  id: number;
+  company_id: number;
+  name: string;
+  condition: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface CompanyRaw {

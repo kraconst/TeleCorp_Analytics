@@ -1,10 +1,14 @@
 # RFC 07: Теги диалогов и фильтрация по тегам
 
-- **Status:** Manual tags implemented. AI suggestions pending.
+- **Status:** Implemented
 - **Date:** 2026-12-06
 - **Owner:** TeleCorp Analytics
 
-Первый этап включает ручной справочник, назначение и снятие тегов, фильтры и интерфейс. AI-рекомендации и исключение подтверждённых личных чатов из рабочих показателей идут отдельным этапом.
+Ручные и автоматические теги используют общий каталог и интерфейс. Подтверждение личного чата включает его обработку как личной переписки.
+
+В автоматическом режиме модель выбирает ID из каталога текущей компании и указывает номер показанного сообщения, подтверждающего выбор. Приложение проверяет ID и версию контекста перед записью. Обычный AI-тег становится активным в пределах лимита чата. Для тега со стабильным slug `личный-чат` AI создаёт видимое предложение. Оно не считается активным тегом в фильтрах и не меняет метрики, алерты или саммари. Снятие автотега и отклонение предложения ставят `muted`, поэтому повторный анализ их не возвращает.
+
+Подтверждение сохраняет доступ к истории и исключает чат из рабочих показателей, обычных алертов и новых запросов AI. Хранимое саммари скрывается и снова доступно после снятия тега. Владелец получает один служебный алерт на подтверждение. Снятие тега архивирует этот алерт и подавляет повторное AI-предложение. Для пагинации истории аналитика личного чата отдаёт только количество сообщений. Исторические новые контакты в рабочих метриках определяются по первому сохранённому рабочему диалогу, а для пустых диалогов используется сохранённое время активности.
 
 ## 1. Фича
 
@@ -132,7 +136,7 @@
   - `exclude_tag`: строковый `slug`. Повторяемые параметры или значения через запятую исключают чаты, содержащие хотя бы один указанный тег. Пустое значение игнорируется, невалидное даёт `400`.
 - **Изменения Response body:** в элементах `GET /chats` и в ответе `GET /chats/:id` добавляется поле `"tags": Tag[]` (для обратной совместимости всегда возвращается массив `[]`, никогда `null`).
 - **Совместимость:** полностью обратно совместимо для существующих клиентов, игнорирующих новые поля.
-- **Внутренние Go-интерфейсы (`internal/usecase/interfaces.go`):** `TagRepository` с методами `ListTags`, `CreateTag`, `UpdateTag`, `DeleteTag`, `AttachTag`, `DetachTag` и `ListChatTags`. Передача предложений AI входит в следующий этап.
+- **Внутренние Go-интерфейсы (`internal/usecase/interfaces.go`):** `TagRepository` с методами `ListTags`, `CreateTag`, `UpdateTag`, `DeleteTag`, `AttachTag`, `DetachTag` и `ListChatTags`. AI-выбор использует каталог кандидатов текущего чата и возвращает допустимые `SuggestedTagIDs`.
 
 ## 5. Схема БД
 
@@ -143,6 +147,8 @@
 - **Новые таблицы и миграции:**
   - `migrations/000016_chat_tags.up.sql`
   - `migrations/000016_chat_tags.down.sql`
+  - `migrations/000018_suggested_chat_tags.{up,down}.sql` разрешает состояние `suggested` у связей с источником `auto`. Откат удаляет только неподтверждённые предложения.
+  - `migrations/000019_confirmed_personal_chats.{up,down}.sql` добавляет представление подтверждённых чатов и служебный тип алерта. При обновлении существующие ручные личные теги получают служебный алерт и открытые рабочие алерты архивируются. При откате история обычных алертов сохраняется.
 - **Столбцы:**
   - Таблица `tags`:
     - `id BIGSERIAL PRIMARY KEY`
@@ -155,7 +161,7 @@
     - `chat_id BIGINT NOT NULL`
     - `tag_id BIGINT NOT NULL`
     - `source VARCHAR(16) NOT NULL DEFAULT 'manual'`
-    - `state VARCHAR(16) NOT NULL DEFAULT 'active'` (`'active'` | `'muted'`)
+    - `state VARCHAR(16) NOT NULL DEFAULT 'active'` (`'active'` | `'muted'` | `'suggested'`)
     - `created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`
   - Изменения `companies`: добавление `max_tags_per_company INT NOT NULL DEFAULT 100` и `max_tags_per_chat INT NOT NULL DEFAULT 20` (редактируются через `PATCH /companies/:id`).
 - **Ключи:**
@@ -167,7 +173,7 @@
   - `UNIQUE (company_id, slug)` в `tags`
   - `CHECK (char_length(btrim(name)) BETWEEN 1 AND 64)` и `CHECK (char_length(slug) BETWEEN 1 AND 64)` в `tags`
   - `CHECK (color IN ('slate', 'blue', 'emerald', 'amber', 'red', 'violet', 'orange'))` в `tags`
-  - `CHECK (source IN ('manual', 'auto'))` и `CHECK (state IN ('active', 'muted'))` в `chat_tags`
+  - В `chat_tags` источник может быть `manual` или `auto`. Состояние `suggested` допустимо только при `source = 'auto'`. Состояния `active` и `muted` сохраняются.
   - `CHECK (max_tags_per_company BETWEEN 1 AND 500)` и `CHECK (max_tags_per_chat BETWEEN 1 AND 100)` в `companies`
 - **Индексы:**
   - `idx_tags_company_name` на `tags (company_id, name, id)` для быстрого вывода справочника компании.

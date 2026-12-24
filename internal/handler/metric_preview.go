@@ -1,0 +1,101 @@
+package handler
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/kraconst/GO_server/internal/domain"
+	"github.com/kraconst/GO_server/internal/usecase"
+)
+
+type metricPreviewRequest struct {
+	From      string                  `json:"from"`
+	To        string                  `json:"to"`
+	GroupBy   string                  `json:"group_by"`
+	Metric    domain.MetricKey        `json:"metric"`
+	Formula   *domain.MetricFormula   `json:"formula"`
+	Threshold *metricThresholdRequest `json:"threshold"`
+}
+
+type metricThresholdRequest struct {
+	Op    domain.MetricComparison `json:"op"`
+	Value *float64                `json:"value"`
+}
+
+func (h *Handler) PreviewMetric(c *gin.Context) {
+	companyID, err := h.requestCompany(c)
+	if err != nil {
+		handleUsecaseError(c, err, "")
+		return
+	}
+
+	request, err := decodeMetricPreviewRequest(c.Request.Body)
+	if err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "request body too large"})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	from, err := time.Parse(time.DateOnly, request.From)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "from is required in YYYY-MM-DD format"})
+		return
+	}
+	to, err := time.Parse(time.DateOnly, request.To)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "to is required in YYYY-MM-DD format"})
+		return
+	}
+	input := usecase.MetricPreviewInput{
+		From:    from,
+		To:      to,
+		GroupBy: request.GroupBy,
+		Metric:  request.Metric,
+		Formula: request.Formula,
+	}
+	if request.Threshold != nil {
+		if request.Threshold.Value == nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "threshold.value is required"})
+			return
+		}
+		input.Threshold = &domain.MetricThreshold{Op: request.Threshold.Op, Value: *request.Threshold.Value}
+	}
+
+	if h.accountDailyStatsUsecase == nil {
+		handleUsecaseError(c, errors.New("metrics preview usecase is not configured"), "")
+		return
+	}
+	result, err := h.accountDailyStatsUsecase.PreviewMetric(c.Request.Context(), companyID, input)
+	if err != nil {
+		handleUsecaseError(c, err, "")
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+func decodeMetricPreviewRequest(body io.Reader) (*metricPreviewRequest, error) {
+	decoder := json.NewDecoder(body)
+	decoder.DisallowUnknownFields()
+	var request *metricPreviewRequest
+	if err := decoder.Decode(&request); err != nil {
+		return nil, err
+	}
+	if request == nil {
+		return nil, errors.New("expected a JSON request object")
+	}
+	var extra json.RawMessage
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("expected one JSON request object")
+	}
+	return request, nil
+}

@@ -98,6 +98,16 @@ export const alertTypeConfig: Record<AlertType, StatusMeta> = {
     className: 'border-rose-200 bg-rose-100 text-rose-800',
     description: 'Запрос клиента отмечен как срочный',
   },
+  custom: {
+    label: 'Кастомный',
+    className: 'border-violet-200 bg-violet-50 text-violet-800',
+    description: 'Сработало правило компании',
+  },
+  personal_chat: {
+    label: 'Личный чат',
+    className: 'border-red-200 bg-red-50 text-red-800',
+    description: 'На рабочем аккаунте подтвердили личную переписку',
+  },
 };
 
 export const statusSourceConfig: Record<StatusSource, string> = {

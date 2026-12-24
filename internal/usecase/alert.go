@@ -11,13 +11,19 @@ import (
 
 type AlertUsecase struct {
 	alerts   AlertRepository
+	rules    AlertRuleRepository
 	chats    ChatRepository
 	accounts AccountRepository
 }
 
 func NewAlertUsecase(alerts AlertRepository, chats ChatRepository, accounts AccountRepository) *AlertUsecase {
+	rules, _ := alerts.(AlertRuleRepository)
+	if isNilDependency(rules) {
+		rules = nil
+	}
 	return &AlertUsecase{
 		alerts:   alerts,
+		rules:    rules,
 		chats:    chats,
 		accounts: accounts,
 	}
@@ -75,6 +81,12 @@ func (u *AlertUsecase) createAlert(ctx context.Context, alert domain.Alert, veri
 		if _, err := chatForCompany(ctx, u.chats, u.accounts, alert.CompanyID, alert.ChatID); err != nil {
 			return 0, err
 		}
+		if err := requireWorkingChat(ctx, u.chats, alert.CompanyID, alert.ChatID); err != nil {
+			if errors.Is(err, errConfirmedPersonalChat) {
+				return 0, nil
+			}
+			return 0, err
+		}
 	}
 	if isNilDependency(u.alerts) {
 		return 0, errors.New("alert repository is not configured")
@@ -121,6 +133,12 @@ func (u *AlertUsecase) ApplyAIAnalysis(ctx context.Context, companyID, chatID in
 	if _, err := chatForCompany(ctx, u.chats, u.accounts, companyID, chatID); err != nil {
 		return err
 	}
+	if err := requireWorkingChat(ctx, u.chats, companyID, chatID); err != nil {
+		if errors.Is(err, errConfirmedPersonalChat) {
+			return nil
+		}
+		return err
+	}
 	closeReplyWait := result.ClientReplyState == ClientReplyClosed && result.AnalyzedMessageID > 0
 	if (len(result.AlertTypes) > 0 || closeReplyWait) && isNilDependency(u.alerts) {
 		return errors.New("alert repository is not configured")
@@ -154,6 +172,11 @@ func (u *AlertUsecase) ApplyAIAnalysis(ctx context.Context, companyID, chatID in
 			}, false); err != nil {
 				errs = append(errs, fmt.Errorf("alert type %s: %w", alertType, err))
 			}
+		}
+	}
+	if len(result.CustomMatches) > 0 {
+		if err := u.applyCustomAlertMatches(ctx, companyID, chatID, result.CustomMatches); err != nil {
+			errs = append(errs, err)
 		}
 	}
 
@@ -236,11 +259,18 @@ func (u *AlertUsecase) ListByCompany(ctx context.Context, companyID int64, filte
 	} else if !isValidAlertResolvedFilter(filter.Resolved) {
 		return nil, fmt.Errorf("%w: invalid resolved filter '%s'", domain.ErrValidation, filter.Resolved)
 	}
-	if filter.Type != nil && !isValidAlertType(*filter.Type) {
+	if filter.Type != nil && *filter.Type != domain.AlertTypeCustom && *filter.Type != domain.AlertTypePersonalChat && !isValidAlertType(*filter.Type) {
 		return nil, fmt.Errorf("%w: invalid alert type '%s'", domain.ErrValidation, *filter.Type)
 	}
-	if _, err := domain.ManagerEmployee(ctx, companyID); err != nil {
+	if filter.RuleID != nil && *filter.RuleID <= 0 {
+		return nil, fmt.Errorf("%w: invalid rule_id", domain.ErrValidation)
+	}
+	manager, err := domain.ManagerEmployee(ctx, companyID)
+	if err != nil {
 		return nil, err
+	}
+	if manager != nil && filter.Type != nil && *filter.Type == domain.AlertTypePersonalChat {
+		return nil, domain.ErrForbidden
 	}
 	if isNilDependency(u.alerts) {
 		return nil, errors.New("alert repository is not configured")

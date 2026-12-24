@@ -17,7 +17,7 @@ import { Input, Textarea } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import { ErrorState, LoadingState } from '@/components/ui/States';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs';
-import { contactDisplayName } from '@/lib/chatFilters';
+import { contactDisplayName, isConfirmedPersonalChat } from '@/lib/chatFilters';
 import { displayUsername, formatDateTime, formatDuration, formatNumber } from '@/lib/formatters';
 import { getStatusMeta, riskConfig } from '@/lib/statusConfig';
 import type { ChatDetails, ChatListItem, ChatSummary } from '@/types/api';
@@ -172,8 +172,8 @@ function SummaryTab({ companyId, chat }: { companyId: number; chat: ChatDetails 
   );
 }
 
-function ContactAnalyticsTab({ companyId, chat, allChats }: { companyId: number; chat: ChatDetails; allChats: ChatListItem[] }) {
-  const analytics = useChatAnalytics(companyId, chat.id);
+function ContactAnalyticsTab({ companyId, chat, allChats, personal }: { companyId: number; chat: ChatDetails; allChats: ChatListItem[]; personal: boolean }) {
+  const analytics = useChatAnalytics(companyId, personal ? undefined : chat.id);
   const parallelChats = allChats.filter((item) => item.contact_id === chat.contact_id && item.id !== chat.id);
   const contact = chat.contact;
   return (
@@ -196,7 +196,7 @@ function ContactAnalyticsTab({ companyId, chat, allChats }: { companyId: number;
           </div>
         </section>
       )}
-      <section>
+      {!personal && <section>
         <h3 className="mb-3 text-xs font-medium text-stone-500">Аналитика за всю историю</h3>
         {analytics.isLoading ? <LoadingState /> : analytics.isError ? <ErrorState description={analytics.error.message} onRetry={() => void analytics.refetch()} /> : analytics.data ? (
           <>
@@ -231,8 +231,8 @@ function ContactAnalyticsTab({ companyId, chat, allChats }: { companyId: number;
             </div>
           </>
         ) : null}
-      </section>
-      <p className="flex gap-2 text-xs leading-4 text-stone-500"><MessageSquare className="mt-0.5 size-4 shrink-0" /> Метрики рассчитываются только по сохранённой истории, без обращения к Telegram</p>
+      </section>}
+      {!personal && <p className="flex gap-2 text-xs leading-4 text-stone-500"><MessageSquare className="mt-0.5 size-4 shrink-0" /> Метрики рассчитываются только по сохранённой истории, без обращения к Telegram</p>}
     </div>
   );
 }
@@ -248,12 +248,13 @@ export function ChatRightPanel({ companyId, chatId, allChats }: { companyId: num
     return <ErrorState className="m-4" description={error?.message ?? 'Чат не найден'} onRetry={() => void chatQuery.refetch()} />;
   }
   const selectedName = chatQuery.data.contact?.name || allChats.find((item) => item.id === chatId)?.contact?.name || contactDisplayName({ contact: null, contact_id: chatQuery.data.contact_id });
+  const personal = isConfirmedPersonalChat(chatQuery.data);
   return (
-    <Tabs defaultValue="summary" className="flex h-full min-h-0 min-w-0 flex-col">
+    <Tabs key={`${chatId}-${personal}`} defaultValue={personal ? 'analytics' : 'summary'} className="flex h-full min-h-0 min-w-0 flex-col">
       <div className="shrink-0 p-3 pb-0">
         <TabsList>
-          <TabsTrigger className="min-w-0 px-2" value="summary">Саммари</TabsTrigger>
-          <TabsTrigger className="min-w-0 px-2" value="analytics">Контакт и аналитика</TabsTrigger>
+          {!personal && <TabsTrigger className="min-w-0 px-2" value="summary">Саммари</TabsTrigger>}
+          <TabsTrigger className="min-w-0 px-2" value="analytics">{personal ? 'Контакт' : 'Контакт и аналитика'}</TabsTrigger>
         </TabsList>
       </div>
       <div className="sr-only" aria-live="polite">Детали чата: {selectedName}</div>
@@ -262,8 +263,8 @@ export function ChatRightPanel({ companyId, chatId, allChats }: { companyId: num
           <ErrorState className="mb-4" title="Не удалось обновить данные чата" description={error.message} onRetry={() => void chatQuery.refetch()} />
         )}
         <ChatTagEditor key={chatId} companyId={companyId} chatId={chatId} assigned={chatQuery.data.tags ?? []} />
-        <TabsContent value="summary"><SummaryTab companyId={companyId} chat={chatQuery.data} /></TabsContent>
-        <TabsContent value="analytics"><ContactAnalyticsTab companyId={companyId} chat={chatQuery.data} allChats={allChats} /></TabsContent>
+        {!personal && <TabsContent value="summary"><SummaryTab companyId={companyId} chat={chatQuery.data} /></TabsContent>}
+        <TabsContent value="analytics"><ContactAnalyticsTab companyId={companyId} chat={chatQuery.data} allChats={allChats} personal={personal} /></TabsContent>
       </div>
     </Tabs>
   );

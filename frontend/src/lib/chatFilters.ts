@@ -31,12 +31,18 @@ export function filterChats(chats: ChatListItem[], filters: ChatFilters, now = n
       if (!haystack.includes(query)) return false;
     }
     if (filters.unanswered) {
-      if (filters.noReplyThresholdMinutes === undefined || !chat.awaiting_reply_since) return false;
+      if (filters.noReplyThresholdMinutes === undefined || !chat.awaiting_reply_since || isConfirmedPersonalChat(chat)) return false;
       const waitingMs = now.getTime() - new Date(chat.awaiting_reply_since).getTime();
       if (waitingMs <= filters.noReplyThresholdMinutes * 60_000) return false;
     }
     return true;
   });
+}
+
+export const personalChatTagSlug = 'личный-чат';
+
+export function isConfirmedPersonalChat(chat: Pick<Chat, 'tags'>): boolean {
+  return chat.tags?.some((tag) => tag.slug === personalChatTagSlug && tag.source === 'manual' && tag.state === 'active') ?? false;
 }
 
 export function contactDisplayName(chat: Pick<ChatListItem, 'contact' | 'contact_id'>): string {

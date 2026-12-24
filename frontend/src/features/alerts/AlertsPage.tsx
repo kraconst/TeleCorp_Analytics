@@ -15,6 +15,7 @@ import { enrichChats, contactDisplayName } from '@/lib/chatFilters';
 import { displayUsername, formatRelativeTime } from '@/lib/formatters';
 import { alertTypeConfig, chatStatusConfig, getStatusMeta, isAlertType } from '@/lib/statusConfig';
 import type { Alert, AlertType, ChatListItem } from '@/types/api';
+import { AlertRulesDialog } from './AlertRulesDialog';
 
 function AlertCard({
   alert,
@@ -39,7 +40,7 @@ function AlertCard({
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge className={type.className}>{type.label}</Badge>
+            <Badge className={type.className}><span className="break-words [overflow-wrap:anywhere]">{alert.rule_name || type.label}</span></Badge>
             <span className="text-xs tabular-nums text-stone-500">Алерт #{alert.id}</span>
             {resolvedAt && (
               <Badge className="border-emerald-200 bg-emerald-50 text-emerald-700">
@@ -50,7 +51,7 @@ function AlertCard({
           <h2 className="mt-2 text-sm font-medium text-stone-900">
             {chat ? contactDisplayName(chat) : `Чат #${alert.chat_id}`}
           </h2>
-          <p className="mt-1 text-xs leading-5 text-stone-500">{type.description}</p>
+          <p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-stone-500 [overflow-wrap:anywhere]">{alert.rule_condition || type.description}</p>
           <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-stone-500">
             <span className="flex items-center gap-1">
               <Clock3 className="size-4" /> {formatRelativeTime(resolvedAt ?? alert.created_at, now)}
@@ -73,13 +74,11 @@ function AlertCard({
           </div>
         </div>
         <div className="flex shrink-0 gap-2 sm:self-center">
-          {chat && (
-            <Button asChild variant="secondary" size="sm">
-              <Link to={`/chats?view=split&chat_id=${chat.id}`}>
-                Открыть чат <ArrowRight className="size-4" />
-              </Link>
-            </Button>
-          )}
+          <Button asChild variant="secondary" size="sm">
+            <Link to={`/chats?view=split&chat_id=${alert.chat_id}`}>
+              Открыть чат <ArrowRight className="size-4" />
+            </Link>
+          </Button>
           {!resolvedAt && onResolve && (
             <Button variant="subtle" size="sm" onClick={onResolve} disabled={isResolving}>
               <Check className="size-4" /> {isResolving ? 'Закрываем…' : 'Обработано'}
@@ -99,6 +98,7 @@ export function AlertsPage() {
   const employeeId = session.role === 'manager' ? (session.employeeId ?? undefined) : undefined;
   const selectedTypeValue = searchParams.get('type');
   const selectedType: AlertType | undefined = isAlertType(selectedTypeValue)
+    && (selectedTypeValue !== 'personal_chat' || session.role === 'owner')
     ? selectedTypeValue
     : undefined;
   const tab = searchParams.get('tab') === 'resolved' ? 'resolved' : 'active';
@@ -129,7 +129,11 @@ export function AlertsPage() {
   const filterForRole = (items: Alert[] | undefined) =>
     (items ?? []).filter((alert) => {
       if (alert.company_id !== session.companyId) return false;
-      if (session.role === 'manager' && !chatMap.has(alert.chat_id)) return false;
+      if (session.role === 'manager') {
+        if (!employeeId || alert.type === 'personal_chat') return false;
+        // The API scopes custom alerts to the manager, including chats outside this page.
+        if (alert.type !== 'custom' && !chatMap.has(alert.chat_id)) return false;
+      }
       return !selectedType || alert.type === selectedType;
     });
 
@@ -177,18 +181,21 @@ export function AlertsPage() {
             Не журнал событий, а конкретные диалоги, которым нужно внимание
           </p>
         </div>
-        <Select
-          aria-label="Фильтр по типу алерта"
-          value={selectedType ?? ''}
-          onChange={(event) => setParam('type', event.target.value || undefined)}
-        >
-          <option value="">Все типы</option>
-          {Object.entries(alertTypeConfig).map(([type, config]) => (
-            <option key={type} value={type}>
-              {config.label}
-            </option>
-          ))}
-        </Select>
+        <div className="flex flex-wrap items-center gap-2">
+          {session.role === 'owner' && <AlertRulesDialog key={session.companyId} companyId={session.companyId} />}
+          <Select
+            aria-label="Фильтр по типу алерта"
+            value={selectedType ?? ''}
+            onChange={(event) => setParam('type', event.target.value || undefined)}
+          >
+            <option value="">Все типы</option>
+            {Object.entries(alertTypeConfig).filter(([type]) => type !== 'personal_chat' || session.role === 'owner').map(([type, config]) => (
+              <option key={type} value={type}>
+                {config.label}
+              </option>
+            ))}
+          </Select>
+        </div>
       </section>
       <div className="flex items-center gap-1 border-b border-stone-200">
         <button

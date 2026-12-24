@@ -3,7 +3,7 @@ import { ApiError } from './client';
 import { queryKeys } from './queryKeys';
 import { getAccountRatings, getDashboard } from './analytics';
 import { getAccount, listAccounts } from './accounts';
-import { listAlerts, type AlertQueryFilters } from './alerts';
+import { listAlertRules, listAlerts, type AlertQueryFilters } from './alerts';
 import { getCompany } from './company';
 import { listContacts } from './contacts';
 import { listEmployees } from './employees';
@@ -109,6 +109,15 @@ export function useAlerts(companyId: number, filters: AlertQueryFilters = {}, en
     queryKey: queryKeys.alerts(companyId, filters),
     queryFn: ({ signal }) => listAlerts(companyId, filters, signal),
     enabled: enabled && companyId > 0,
+    retry: retryQuery,
+  });
+}
+
+export function useAlertRules(companyId: number) {
+  return useQuery({
+    queryKey: queryKeys.alertRules(companyId),
+    queryFn: ({ signal }) => listAlertRules(companyId, signal),
+    enabled: companyId > 0,
     retry: retryQuery,
   });
 }

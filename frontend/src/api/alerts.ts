@@ -1,9 +1,10 @@
 import { apiRequest, withCompany } from './client';
-import type { Alert, AlertResolvedFilter, AlertType } from '@/types/api';
+import type { Alert, AlertResolvedFilter, AlertRule, AlertType } from '@/types/api';
 
 export interface AlertQueryFilters {
   resolved?: AlertResolvedFilter;
   type?: AlertType;
+  ruleId?: number;
 }
 
 export const listAlerts = (
@@ -15,6 +16,7 @@ export const listAlerts = (
     withCompany('/alerts', companyId, {
       resolved: filters.resolved,
       type: filters.type,
+      rule_id: filters.ruleId,
     }),
     { signal },
   ).then((data) => data ?? []);
@@ -24,3 +26,17 @@ export const resolveAlert = (companyId: number, alertId: number, signal?: AbortS
     method: 'POST',
     signal,
   });
+
+export type AlertRuleFields = Pick<AlertRule, 'name' | 'condition' | 'is_active'>;
+
+export const listAlertRules = (companyId: number, signal?: AbortSignal) =>
+  apiRequest<AlertRule[]>(withCompany('/alert-rules', companyId), { signal });
+
+export const createAlertRule = (companyId: number, body: AlertRuleFields) =>
+  apiRequest<AlertRule>(withCompany('/alert-rules', companyId), { method: 'POST', body });
+
+export const updateAlertRule = (companyId: number, ruleId: number, body: Partial<AlertRuleFields>) =>
+  apiRequest<AlertRule>(withCompany(`/alert-rules/${ruleId}`, companyId), { method: 'PATCH', body });
+
+export const deleteAlertRule = (companyId: number, ruleId: number) =>
+  apiRequest<{ status: 'deleted' }>(withCompany(`/alert-rules/${ruleId}`, companyId), { method: 'DELETE' });

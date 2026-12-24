@@ -54,12 +54,26 @@ func (h *Handler) ListAlerts(c *gin.Context) {
 			domain.AlertTypeComplaint,
 			domain.AlertTypeRefusal,
 			domain.AlertTypeNegative,
-			domain.AlertTypeUrgent:
+			domain.AlertTypeUrgent,
+			domain.AlertTypeCustom,
+			domain.AlertTypePersonalChat:
 			filter.Type = &alertType
 		default:
 			handleUsecaseError(c, fmt.Errorf("%w: invalid alert type", domain.ErrValidation), "")
 			return
 		}
+	}
+	if values, present := c.GetQueryArray("rule_id"); present {
+		var raw string
+		if len(values) == 1 {
+			raw = values[0]
+		}
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			handleUsecaseError(c, fmt.Errorf("%w: rule_id must be a positive number", domain.ErrValidation), "")
+			return
+		}
+		filter.RuleID = &id
 	}
 
 	service := h.alerts(c)
@@ -166,6 +180,9 @@ func (s *demoAlertStore) ListByCompany(_ context.Context, companyID int64, filte
 			return nil, fmt.Errorf("%w: resolved must be true, false, or all", domain.ErrValidation)
 		}
 		if filter.Type != nil && alert.Type != *filter.Type {
+			continue
+		}
+		if filter.RuleID != nil && (alert.RuleID == nil || *alert.RuleID != *filter.RuleID) {
 			continue
 		}
 		alerts = append(alerts, alert)

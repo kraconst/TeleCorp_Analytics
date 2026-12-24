@@ -12,14 +12,16 @@ import (
 const tagColumns = "id, company_id, name, slug, color, created_at"
 
 // The enclosing query scopes c and a to the caller's company and chat access.
+// Include pending suggestions in display data. Filters still use active tags only.
 const activeChatTagsJSON = `(
 	SELECT COALESCE(jsonb_agg(jsonb_build_object(
 		'id', t.id, 'company_id', t.company_id, 'name', t.name,
-		'slug', t.slug, 'color', t.color, 'created_at', t.created_at
+		'slug', t.slug, 'color', t.color, 'created_at', t.created_at,
+		'source', ctg.source, 'state', ctg.state
 	) ORDER BY t.name, t.id), '[]'::jsonb)
 	FROM chat_tags ctg
 	JOIN tags t ON ctg.tag_id = t.id AND t.company_id = a.company_id
-	WHERE ctg.chat_id = c.id AND ctg.state = 'active'
+	WHERE ctg.chat_id = c.id AND ctg.state IN ('active', 'suggested')
 )`
 
 func decodeChatTags(raw []byte) ([]domain.Tag, error) {
@@ -113,18 +115,41 @@ func (s *ChatStorage) DeleteTag(ctx context.Context, companyID, id int64) error 
 	if err := requireOwnerScope(ctx, companyID); err != nil {
 		return err
 	}
-	var deletedID int64
-	if err := s.db.GetContext(ctx, &deletedID, `
-		DELETE FROM tags WHERE company_id = $1 AND id = $2 RETURNING id
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin tag deletion: %w", err)
+	}
+	defer tx.Rollback()
+	var slug string
+	if err := tx.GetContext(ctx, &slug, `
+		SELECT slug FROM tags WHERE company_id = $1 AND id = $2 FOR UPDATE
 	`, companyID, id); err != nil {
+		return mapPgError(fmt.Errorf("lock tag for deletion: %w", err))
+	}
+	if slug == domain.PersonalChatTagSlug {
+		// The catalogue lock prevents concurrent confirmation while the existing
+		// service alerts are archived before the associations cascade.
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE alerts al SET resolved_at = statement_timestamp()
+			FROM confirmed_personal_chats p
+			WHERE al.company_id = $1 AND al.company_id = p.company_id AND al.chat_id = p.chat_id
+			  AND al.type = 'personal_chat' AND al.resolved_at IS NULL
+		`, companyID); err != nil {
+			return mapPgError(fmt.Errorf("archive alerts before deleting personal tag: %w", err))
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM tags WHERE company_id = $1 AND id = $2`, companyID, id); err != nil {
 		return mapPgError(fmt.Errorf("delete company tag: %w", err))
+	}
+	if err := tx.Commit(); err != nil {
+		return mapPgError(fmt.Errorf("commit tag deletion: %w", err))
 	}
 	return nil
 }
 
-// lockTagForChatWrite runs after withChatAccess has locked the account. The chat
+// lockChatTagLimit runs after withChatAccess has locked the account. The chat
 // lock serializes all assignments competing for its tag limit.
-func lockTagForChatWrite(ctx context.Context, tx *sqlx.Tx, companyID, chatID, tagID int64) (int, error) {
+func lockChatTagLimit(ctx context.Context, tx *sqlx.Tx, companyID, chatID int64) (int, error) {
 	var limit int
 	if err := tx.GetContext(ctx, &limit, `
 		SELECT comp.max_tags_per_chat
@@ -136,18 +161,26 @@ func lockTagForChatWrite(ctx context.Context, tx *sqlx.Tx, companyID, chatID, ta
 	`, chatID, companyID); err != nil {
 		return 0, mapPgError(fmt.Errorf("lock chat tag limit: %w", err))
 	}
-	var id int64
-	if err := tx.GetContext(ctx, &id, `
-		SELECT id FROM tags WHERE company_id = $1 AND id = $2 FOR KEY SHARE
-	`, companyID, tagID); err != nil {
-		return 0, mapPgError(fmt.Errorf("lock company tag: %w", err))
-	}
 	return limit, nil
+}
+
+func lockTagForChatWrite(ctx context.Context, tx *sqlx.Tx, companyID, chatID, tagID int64) (int, string, error) {
+	limit, err := lockChatTagLimit(ctx, tx, companyID, chatID)
+	if err != nil {
+		return 0, "", err
+	}
+	var slug string
+	if err := tx.GetContext(ctx, &slug, `
+		SELECT slug FROM tags WHERE company_id = $1 AND id = $2 FOR KEY SHARE
+	`, companyID, tagID); err != nil {
+		return 0, "", mapPgError(fmt.Errorf("lock company tag: %w", err))
+	}
+	return limit, slug, nil
 }
 
 func (s *ChatStorage) AttachTag(ctx context.Context, companyID, chatID, tagID int64) error {
 	return withChatAccess(ctx, s.db, companyID, chatID, func(tx *sqlx.Tx) error {
-		limit, err := lockTagForChatWrite(ctx, tx, companyID, chatID, tagID)
+		limit, slug, err := lockTagForChatWrite(ctx, tx, companyID, chatID, tagID)
 		if err != nil {
 			return err
 		}
@@ -166,13 +199,23 @@ func (s *ChatStorage) AttachTag(ctx context.Context, companyID, chatID, tagID in
 		if !usage.Already && usage.Count >= limit {
 			return fmt.Errorf("%w: chat tag limit reached", domain.ErrValidation)
 		}
-		if _, err := tx.ExecContext(ctx, `
+		result, err := tx.ExecContext(ctx, `
 			INSERT INTO chat_tags (chat_id, tag_id, source, state)
 			VALUES ($1, $2, 'manual', 'active')
 			ON CONFLICT (chat_id, tag_id) DO UPDATE SET source = 'manual', state = 'active'
 			WHERE chat_tags.source <> 'manual' OR chat_tags.state <> 'active'
-		`, chatID, tagID); err != nil {
+		`, chatID, tagID)
+		if err != nil {
 			return mapPgError(fmt.Errorf("attach company tag to chat: %w", err))
+		}
+		if slug == domain.PersonalChatTagSlug {
+			changed, err := result.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("check personal tag transition: %w", err)
+			}
+			if changed != 0 {
+				return confirmPersonalChatAlerts(ctx, tx, companyID, chatID)
+			}
 		}
 		return nil
 	})
@@ -180,8 +223,18 @@ func (s *ChatStorage) AttachTag(ctx context.Context, companyID, chatID, tagID in
 
 func (s *ChatStorage) DetachTag(ctx context.Context, companyID, chatID, tagID int64) error {
 	return withChatAccess(ctx, s.db, companyID, chatID, func(tx *sqlx.Tx) error {
-		if _, err := lockTagForChatWrite(ctx, tx, companyID, chatID, tagID); err != nil {
+		_, slug, err := lockTagForChatWrite(ctx, tx, companyID, chatID, tagID)
+		if err != nil {
 			return err
+		}
+		if slug == domain.PersonalChatTagSlug {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE chat_tags SET state = 'muted'
+				WHERE chat_id = $1 AND tag_id = $2 AND state IN ('active', 'suggested')
+			`, chatID, tagID); err != nil {
+				return mapPgError(fmt.Errorf("detach personal tag from chat: %w", err))
+			}
+			return archivePersonalChatAlert(ctx, tx, companyID, chatID)
 		}
 		// A manual removal records a suppression for a pre-existing automatic tag.
 		if _, err := tx.ExecContext(ctx, `
@@ -189,7 +242,7 @@ func (s *ChatStorage) DetachTag(ctx context.Context, companyID, chatID, tagID in
 				DELETE FROM chat_tags WHERE chat_id = $1 AND tag_id = $2 AND source = 'manual'
 			)
 			UPDATE chat_tags SET state = 'muted'
-			WHERE chat_id = $1 AND tag_id = $2 AND source = 'auto' AND state = 'active'
+			WHERE chat_id = $1 AND tag_id = $2 AND source = 'auto' AND state IN ('active', 'suggested')
 		`, chatID, tagID); err != nil {
 			return mapPgError(fmt.Errorf("detach company tag from chat: %w", err))
 		}

@@ -74,39 +74,35 @@ func incrementAccountDailyStats(ctx context.Context, db sqlx.ExecerContext, acco
 }
 
 func (s *AccountDailyStatsStorage) GetByAccountAndDateRange(ctx context.Context, companyID, accountID int64, from, to time.Time) ([]domain.AccountDailyStats, error) {
-	query := `
+	query := effectiveAccountDailyStatsCTE + `
 		SELECT s.account_id, s.day, s.messages_in, s.messages_out, s.active_chats, s.new_contacts, s.avg_response_time
-		FROM account_daily_stats s
-		JOIN accounts a ON a.id = s.account_id
-		WHERE s.account_id = $1 AND a.company_id = $2 AND s.day >= $3 AND s.day <= $4
+		FROM effective_account_daily_stats s
 		ORDER BY s.day ASC
 	`
 	stats := make([]domain.AccountDailyStats, 0)
-	err := s.db.SelectContext(ctx, &stats, query, accountID, companyID, from.Format("2006-01-02"), to.Format("2006-01-02"))
+	err := s.db.SelectContext(ctx, &stats, query, companyID, from.Format(time.DateOnly), to.Format(time.DateOnly), accountID)
 	if err != nil {
-		return nil, fmt.Errorf("get account daily stats by account and range: %w", err)
+		return nil, mapPgError(fmt.Errorf("get account daily stats by account and range: %w", err))
 	}
 	return stats, nil
 }
 
 func (s *AccountDailyStatsStorage) GetByCompanyAndDateRange(ctx context.Context, companyID int64, from, to time.Time) ([]domain.AccountDailyStats, error) {
-	query := `
+	query := effectiveAccountDailyStatsCTE + `
 		SELECT s.account_id, s.day, s.messages_in, s.messages_out, s.active_chats, s.new_contacts, s.avg_response_time
-		FROM account_daily_stats s
-		JOIN accounts a ON a.id = s.account_id
-		WHERE a.company_id = $1 AND s.day >= $2 AND s.day <= $3
+		FROM effective_account_daily_stats s
 		ORDER BY s.day ASC, s.account_id ASC
 	`
 	stats := make([]domain.AccountDailyStats, 0)
-	err := s.db.SelectContext(ctx, &stats, query, companyID, from.Format("2006-01-02"), to.Format("2006-01-02"))
+	err := s.db.SelectContext(ctx, &stats, query, companyID, from.Format(time.DateOnly), to.Format(time.DateOnly), nil)
 	if err != nil {
-		return nil, fmt.Errorf("get account daily stats by company and range: %w", err)
+		return nil, mapPgError(fmt.Errorf("get account daily stats by company and range: %w", err))
 	}
 	return stats, nil
 }
 
 func (s *AccountDailyStatsStorage) GetDashboard(ctx context.Context, companyID int64, from, to time.Time) (*domain.DashboardStats, error) {
-	query := `
+	query := effectiveAccountDailyStatsCTE + `
 		SELECT
 			COALESCE(SUM(s.messages_in), 0) AS messages_in,
 			COALESCE(SUM(s.messages_out), 0) AS messages_out,
@@ -114,9 +110,7 @@ func (s *AccountDailyStatsStorage) GetDashboard(ctx context.Context, companyID i
 				SELECT MAX(day_active)
 				FROM (
 					SELECT SUM(sub_s.active_chats) AS day_active
-					FROM account_daily_stats sub_s
-					JOIN accounts sub_a ON sub_a.id = sub_s.account_id
-					WHERE sub_a.company_id = $1 AND sub_s.day >= $2 AND sub_s.day <= $3
+					FROM effective_account_daily_stats sub_s
 					GROUP BY sub_s.day
 				) daily_totals
 			), 0) AS active_chats,
@@ -134,25 +128,26 @@ func (s *AccountDailyStatsStorage) GetDashboard(ctx context.Context, companyID i
 				JOIN companies comp ON comp.id = acc.company_id
 				WHERE acc.company_id = $1
 				  AND c.awaiting_reply_since IS NOT NULL
+				  AND NOT EXISTS (
+				      SELECT 1 FROM confirmed_personal_chats p WHERE p.chat_id = c.id AND p.company_id = acc.company_id
+				  )
 				  AND NOW() - c.awaiting_reply_since > (comp.no_reply_threshold / 1000000000.0) * INTERVAL '1 second'
 			) AS unanswered_chats
-		FROM account_daily_stats s
-		JOIN accounts a ON a.id = s.account_id
-		WHERE a.company_id = $1 AND s.day >= $2 AND s.day <= $3
+		FROM effective_account_daily_stats s
 	`
 	var res domain.DashboardStats
-	err := s.db.GetContext(ctx, &res, query, companyID, from.Format("2006-01-02"), to.Format("2006-01-02"))
+	err := s.db.GetContext(ctx, &res, query, companyID, from.Format(time.DateOnly), to.Format(time.DateOnly), nil)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return &domain.DashboardStats{}, nil
 		}
-		return nil, fmt.Errorf("get dashboard stats: %w", err)
+		return nil, mapPgError(fmt.Errorf("get dashboard stats: %w", err))
 	}
 	return &res, nil
 }
 
 func (s *AccountDailyStatsStorage) GetAccountRatings(ctx context.Context, companyID int64, from, to time.Time) ([]domain.AccountRating, error) {
-	query := `
+	query := effectiveAccountDailyStatsCTE + `
 		SELECT
 			a.id AS account_id,
 			a.username,
@@ -170,15 +165,15 @@ func (s *AccountDailyStatsStorage) GetAccountRatings(ctx context.Context, compan
 				END, 0)::BIGINT AS avg_response_time
 		FROM accounts a
 		LEFT JOIN employees e ON a.employee_id = e.id AND e.company_id = a.company_id
-		LEFT JOIN account_daily_stats s ON s.account_id = a.id AND s.day >= $2 AND s.day <= $3
+		LEFT JOIN effective_account_daily_stats s ON s.account_id = a.id
 		WHERE a.company_id = $1
 		GROUP BY a.id, a.username, e.name
 		ORDER BY total_messages DESC, a.id ASC
 	`
 	ratings := make([]domain.AccountRating, 0)
-	err := s.db.SelectContext(ctx, &ratings, query, companyID, from.Format("2006-01-02"), to.Format("2006-01-02"))
+	err := s.db.SelectContext(ctx, &ratings, query, companyID, from.Format(time.DateOnly), to.Format(time.DateOnly), nil)
 	if err != nil {
-		return nil, fmt.Errorf("get account ratings: %w", err)
+		return nil, mapPgError(fmt.Errorf("get account ratings: %w", err))
 	}
 	return ratings, nil
 }

@@ -27,7 +27,6 @@ func applyTagMigration(t *testing.T, ctx context.Context, db *sqlx.DB, direction
 func newTagTestDB(t *testing.T) (context.Context, *sqlx.DB) {
 	t.Helper()
 	ctx, db := newTelegramSyncTestDB(t)
-	applyTagMigration(t, ctx, db, "up")
 	const fixture = `
 		INSERT INTO employees (id, company_id, name, is_active) VALUES (3, 1, 'Another manager', true);
 		INSERT INTO accounts (id, company_id, employee_id, phone, status) VALUES (15, 1, 3, '+10000000015', 'active');
@@ -208,6 +207,7 @@ func TestTagStorageConcurrentLimitsPostgres(t *testing.T) {
 
 func TestTagMigrationDownUpPostgres(t *testing.T) {
 	ctx, db := newTagTestDB(t)
+	applyPersonalChatMigration(t, ctx, db, "down")
 	applyTagMigration(t, ctx, db, "down")
 	var remaining int
 	if err := db.GetContext(ctx, &remaining, `

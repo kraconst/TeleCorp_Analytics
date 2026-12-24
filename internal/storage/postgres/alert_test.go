@@ -66,6 +66,9 @@ func TestAlertPostgresLifecycle(t *testing.T) {
 	// Reapplying the up migration must also be safe for initialized databases.
 	apply("000005_create_alerts.up.sql")
 	apply("000009_unique_active_alerts.up.sql")
+	apply("000016_chat_tags.up.sql")
+	apply("000017_custom_alert_rules.up.sql")
+	apply("000019_confirmed_personal_chats.up.sql")
 	const fixtures = `
 		INSERT INTO companies (id, name) VALUES (1, 'First'), (2, 'Second');
 		INSERT INTO employees (id, company_id, name) VALUES (1, 1, 'First'), (2, 2, 'Second');
@@ -166,6 +169,8 @@ func TestAlertPostgresLifecycle(t *testing.T) {
 	if _, err := db.ExecContext(ctx, "INSERT INTO alerts (company_id, chat_id, type) VALUES (1, 0, 'urgent')"); err == nil {
 		t.Fatal("database accepted a non-positive chat ID")
 	}
+	apply("000019_confirmed_personal_chats.down.sql")
+	apply("000017_custom_alert_rules.down.sql")
 	apply("000005_create_alerts.down.sql")
 	var remainingTables int
 	if err := db.GetContext(ctx, &remainingTables, "SELECT count(*) FROM information_schema.tables WHERE table_schema = $1 AND table_name = 'alerts'", schema); err != nil || remainingTables != 0 {
@@ -188,6 +193,9 @@ func TestAlertStorage_DeduplicationAndNoReplyQueries(t *testing.T) {
 				}
 				return &mockRows{cols: []string{"employee_id"}, vals: [][]driver.Value{{int64(1)}}}, nil
 			}
+			if strings.Contains(query, "FOR UPDATE") {
+				return &mockRows{cols: []string{"id"}, vals: [][]driver.Value{{int64(10)}}}, nil
+			}
 			capturedQuery = query
 			return &mockRows{cols: []string{"id"}, vals: [][]driver.Value{}}, nil
 		}
@@ -206,7 +214,7 @@ func TestAlertStorage_DeduplicationAndNoReplyQueries(t *testing.T) {
 		}
 
 		cleanQ := strings.ToLower(strings.Join(strings.Fields(capturedQuery), " "))
-		if !strings.Contains(cleanQ, "on conflict (chat_id, type) where resolved_at is null do nothing") {
+		if !strings.Contains(cleanQ, "on conflict (chat_id, type) where resolved_at is null and type <> 'custom' do nothing") {
 			t.Errorf("Create query missing active deduplication check: %s", capturedQuery)
 		}
 	})
@@ -288,6 +296,9 @@ func TestAlertStorage_DeduplicationAndNoReplyQueries(t *testing.T) {
 			if strings.Contains(query, "FOR SHARE OF a") {
 				return &mockRows{cols: []string{"employee_id"}, vals: [][]driver.Value{{int64(1)}}}, nil
 			}
+			if strings.Contains(query, "FOR UPDATE") {
+				return &mockRows{cols: []string{"id"}, vals: [][]driver.Value{{int64(10)}}}, nil
+			}
 			insertedArgs = args
 			return &mockRows{cols: []string{"id"}, vals: [][]driver.Value{{int64(77)}}}, nil
 		}
@@ -346,7 +357,7 @@ func TestAlertStorage_ListByCompany(t *testing.T) {
 		cleanQ := strings.ToLower(strings.Join(strings.Fields(capturedQuery), " "))
 		for _, clause := range []string{
 			"from alerts al join chats c on c.id = al.chat_id join accounts a on a.id = c.account_id and a.company_id = al.company_id",
-			"where al.company_id = $1 and ($2::bigint is null or a.employee_id = $2)",
+			"where al.company_id = $1 and ($2::bigint is null or (a.employee_id = $2 and al.type <> 'personal_chat'))",
 			"and al.resolved_at is null",
 			"order by al.created_at desc, al.id desc",
 		} {

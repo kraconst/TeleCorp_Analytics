@@ -33,16 +33,20 @@ export const queryKeys = {
   chat: (companyId: number, chatId: number) => ['chats', 'detail', companyId, chatId] as const,
   chatAnalytics: (companyId: number, chatId: number) =>
     ['chats', 'analytics', companyId, chatId] as const,
+  allChatAnalytics: (companyId: number) => ['chats', 'analytics', companyId] as const,
   messages: (companyId: number, chatId: number, total: number) =>
     ['chats', 'messages', companyId, chatId, total] as const,
   summary: (companyId: number, chatId: number) => ['chats', 'summary', companyId, chatId] as const,
+  allChatSummaries: (companyId: number) => ['chats', 'summary', companyId] as const,
   alertsAll: (companyId: number) => ['alerts', companyId] as const,
   alerts: (companyId: number, filters: AlertQueryFilters = {}) =>
-    ['alerts', companyId, { resolved: filters.resolved ?? 'false', type: filters.type }] as const,
+    ['alerts', companyId, { resolved: filters.resolved ?? 'false', type: filters.type, ruleId: filters.ruleId }] as const,
+  alertRules: (companyId: number) => ['alert-rules', companyId] as const,
   company: (companyId: number) => ['company', companyId] as const,
   dashboardRanges: (companyId: number) => ['analytics', 'dashboard', companyId] as const,
   dashboard: (companyId: number, from: string, to: string) =>
     ['analytics', 'dashboard', companyId, from, to] as const,
   accountRatings: (companyId: number, from: string, to: string) =>
     ['analytics', 'accounts', companyId, from, to] as const,
+  accountRatingRanges: (companyId: number) => ['analytics', 'accounts', companyId] as const,
 };

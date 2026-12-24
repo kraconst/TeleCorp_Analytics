@@ -1,0 +1,189 @@
+package domain
+
+import (
+	"fmt"
+	"math"
+)
+
+type MetricKey string
+
+const (
+	MetricMessagesIn      MetricKey = "messages_in"
+	MetricMessagesOut     MetricKey = "messages_out"
+	MetricTotalMessages   MetricKey = "total_messages"
+	MetricActiveChats     MetricKey = "active_chats"
+	MetricNewContacts     MetricKey = "new_contacts"
+	MetricAvgResponseTime MetricKey = "avg_response_time"
+	MetricUnansweredChats MetricKey = "unanswered_chats"
+)
+
+func (key MetricKey) IsValid() bool {
+	switch key {
+	case MetricMessagesIn, MetricMessagesOut, MetricTotalMessages, MetricActiveChats,
+		MetricNewContacts, MetricAvgResponseTime, MetricUnansweredChats:
+		return true
+	default:
+		return false
+	}
+}
+
+type MetricOperator string
+
+const (
+	MetricAdd      MetricOperator = "add"
+	MetricSubtract MetricOperator = "sub"
+	MetricMultiply MetricOperator = "mul"
+	MetricDivide   MetricOperator = "div"
+)
+
+const (
+	metricFormulaMaxDepth = 8
+	metricFormulaMaxNodes = 31
+)
+
+type MetricFormula struct {
+	Metric MetricKey      `json:"metric,omitempty"`
+	Value  *float64       `json:"value,omitempty"`
+	Op     MetricOperator `json:"op,omitempty"`
+	Left   *MetricFormula `json:"left,omitempty"`
+	Right  *MetricFormula `json:"right,omitempty"`
+}
+
+func (f *MetricFormula) Validate() error {
+	nodes := 0
+	return f.validate(1, &nodes)
+}
+
+func (f *MetricFormula) validate(depth int, nodes *int) error {
+	if f == nil {
+		return fmt.Errorf("%w: formula node is required", ErrValidation)
+	}
+	*nodes = *nodes + 1
+	if depth > metricFormulaMaxDepth || *nodes > metricFormulaMaxNodes {
+		return fmt.Errorf("%w: formula exceeds %d levels or %d nodes", ErrValidation, metricFormulaMaxDepth, metricFormulaMaxNodes)
+	}
+	if f.Op == "" {
+		if f.Left != nil || f.Right != nil {
+			return fmt.Errorf("%w: only binary formula nodes can have operands", ErrValidation)
+		}
+		validMetric := f.Metric.IsValid() && f.Value == nil
+		validConstant := f.Metric == "" && f.Value != nil && isFiniteMetricValue(*f.Value)
+		if validMetric || validConstant {
+			return nil
+		}
+		return fmt.Errorf("%w: formula leaf requires a supported metric or a finite constant", ErrValidation)
+	}
+	if f.Metric != "" || f.Value != nil {
+		return fmt.Errorf("%w: binary formula node cannot specify a metric or constant", ErrValidation)
+	}
+	switch f.Op {
+	case MetricAdd, MetricSubtract, MetricMultiply, MetricDivide:
+	default:
+		return fmt.Errorf("%w: unsupported formula operator %q", ErrValidation, f.Op)
+	}
+	if err := f.Left.validate(depth+1, nodes); err != nil {
+		return err
+	}
+	return f.Right.validate(depth+1, nodes)
+}
+
+// Evaluate returns an absent result when a metric or finite arithmetic result is unavailable.
+func (f *MetricFormula) Evaluate(values map[MetricKey]float64) (*float64, error) {
+	if err := f.Validate(); err != nil {
+		return nil, err
+	}
+	result, ok := f.evaluate(values)
+	if !ok {
+		return nil, nil
+	}
+	return &result, nil
+}
+
+func (f *MetricFormula) evaluate(values map[MetricKey]float64) (float64, bool) {
+	if f.Metric != "" {
+		value, ok := values[f.Metric]
+		return value, ok && isFiniteMetricValue(value)
+	}
+	if f.Value != nil {
+		return *f.Value, true
+	}
+	left, leftOK := f.Left.evaluate(values)
+	right, rightOK := f.Right.evaluate(values)
+	if !leftOK || !rightOK || f.Op == MetricDivide && right == 0 {
+		return 0, false
+	}
+	var result float64
+	switch f.Op {
+	case MetricAdd:
+		result = left + right
+	case MetricSubtract:
+		result = left - right
+	case MetricMultiply:
+		result = left * right
+	case MetricDivide:
+		result = left / right
+	}
+	return result, isFiniteMetricValue(result)
+}
+
+func isFiniteMetricValue(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0)
+}
+
+type MetricComparison string
+
+const (
+	MetricLessThan       MetricComparison = "lt"
+	MetricLessOrEqual    MetricComparison = "lte"
+	MetricGreaterThan    MetricComparison = "gt"
+	MetricGreaterOrEqual MetricComparison = "gte"
+)
+
+type MetricThreshold struct {
+	Op    MetricComparison `json:"op"`
+	Value float64          `json:"value"`
+}
+
+func (t MetricThreshold) Validate() error {
+	if !isFiniteMetricValue(t.Value) {
+		return fmt.Errorf("%w: metric threshold must be finite", ErrValidation)
+	}
+	switch t.Op {
+	case MetricLessThan, MetricLessOrEqual, MetricGreaterThan, MetricGreaterOrEqual:
+		return nil
+	default:
+		return fmt.Errorf("%w: unsupported metric threshold comparison %q", ErrValidation, t.Op)
+	}
+}
+
+func (t MetricThreshold) Matches(value *float64) bool {
+	if value == nil || !isFiniteMetricValue(*value) || !isFiniteMetricValue(t.Value) {
+		return false
+	}
+	switch t.Op {
+	case MetricLessThan:
+		return *value < t.Value
+	case MetricLessOrEqual:
+		return *value <= t.Value
+	case MetricGreaterThan:
+		return *value > t.Value
+	case MetricGreaterOrEqual:
+		return *value >= t.Value
+	default:
+		return false
+	}
+}
+
+type MetricSeriesPoint struct {
+	Key   string  `json:"key"`
+	Label string  `json:"label"`
+	Value float64 `json:"value"`
+}
+
+type MetricPreview struct {
+	Metric             MetricKey           `json:"metric,omitempty"`
+	Unit               string              `json:"unit"`
+	Total              *float64            `json:"total"`
+	Series             []MetricSeriesPoint `json:"series"`
+	ThresholdTriggered *bool               `json:"threshold_triggered,omitempty"`
+}

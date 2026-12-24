@@ -722,7 +722,7 @@ func TestChatStorage_ListByFilter(t *testing.T) {
 			"and c.priority = $5",
 			"and c.awaiting_reply_since is not null and comp.no_reply_threshold >= 0 and now() - c.awaiting_reply_since > (comp.no_reply_threshold / 1000000000.0) * interval '1 second'",
 			`and (ct.name ilike $6 escape '\' or ct.username ilike $6 escape '\' or exists (select 1 from messages m where m.chat_id = c.id and m.text ilike $6 escape '\'))`,
-			"order by c.awaiting_reply_since asc nulls last, c.id desc",
+			"order by case when exists ( select 1 from confirmed_personal_chats p where p.company_id = a.company_id and p.chat_id = c.id ) then null else c.awaiting_reply_since end asc nulls last, c.id desc",
 			"limit $7",
 			"offset $8",
 		}
@@ -790,7 +790,7 @@ func TestChatStorage_ListByFilter(t *testing.T) {
 		expectedClauses := []string{
 			"and c.last_message_at >= $2",
 			"and c.last_message_at < $3",
-			"exists (select 1 from alerts al where al.chat_id = c.id and al.company_id = a.company_id and al.resolved_at is null)",
+			"exists (select 1 from alerts al where al.chat_id = c.id and al.company_id = a.company_id and al.type <> 'personal_chat' and al.resolved_at is null)",
 			"c.status in ('unhappy', 'lost', 'action_required')",
 			"exists (select 1 from chat_summaries cs where cs.chat_id = c.id and cs.risk = 'high')",
 		}
@@ -904,6 +904,9 @@ func TestChatStorage_UpdateAutoStatus(t *testing.T) {
 	storage := postgres.NewChatStorage(db)
 	ctx := context.Background()
 	mock.queryHandler = func(query string, args []driver.Value) (driver.Rows, error) {
+		if strings.Contains(query, "FOR UPDATE") {
+			return &mockRows{cols: []string{"id"}, vals: [][]driver.Value{{args[0]}}}, nil
+		}
 		return &mockRows{cols: []string{"employee_id"}, vals: [][]driver.Value{{int64(12)}}}, nil
 	}
 
