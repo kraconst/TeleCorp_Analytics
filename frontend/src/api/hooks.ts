@@ -9,6 +9,8 @@ import { listContacts } from './contacts';
 import { listEmployees } from './employees';
 import { getChat, getChatAnalytics, listChats, type ServerChatFilters } from './chats';
 import { listTags } from './tags';
+import { listTokens } from './tokens';
+import { listUsers } from './users';
 import type { DateRange } from '@/types/api';
 
 function retryQuery(failureCount: number, error: Error) {
@@ -82,6 +84,26 @@ export function useTags(companyId: number, enabled = true) {
     queryFn: ({ signal }) => listTags(companyId, signal),
     enabled: enabled && companyId > 0,
     staleTime: 60_000,
+    retry: retryQuery,
+  });
+}
+
+export function useUsers(companyId: number, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.users(companyId),
+    queryFn: ({ signal }) => listUsers(companyId, signal),
+    enabled: enabled && companyId > 0,
+    staleTime: 60_000,
+    retry: retryQuery,
+  });
+}
+
+export function useTokens(companyId: number, userId: number) {
+  return useQuery({
+    queryKey: queryKeys.tokens(companyId, userId),
+    queryFn: ({ signal }) => listTokens(signal),
+    // The last use changes outside this app, so every visit reloads the list.
+    staleTime: 0,
     retry: retryQuery,
   });
 }

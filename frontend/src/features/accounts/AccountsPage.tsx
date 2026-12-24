@@ -12,9 +12,9 @@ import {
   UserRoundCog,
   WalletCards,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { z } from 'zod';
 import {
   assignAccount,
@@ -33,6 +33,7 @@ import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import { EmptyState, ErrorState, Skeleton } from '@/components/ui/States';
 import { useDevSession } from '@/context/DevSessionContext';
+import { FirstImportStep, firstImportQuery, useFirstImport } from '@/features/onboarding/firstImport';
 import { displayUsername, formatRelativeTime } from '@/lib/formatters';
 import { accountStatusConfig, getStatusMeta } from '@/lib/statusConfig';
 import type { Account, Employee, SyncResult } from '@/types/api';
@@ -280,6 +281,7 @@ function DisconnectDialog({
 
 export function AccountsPage() {
   const { session, isAuthenticated } = useDevSession();
+  const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { showToast } = useToast();
   const accountsQuery = useAccounts(session.companyId);
@@ -292,12 +294,41 @@ export function AccountsPage() {
   const [metricsAccount, setMetricsAccount] = useState<Account | undefined>();
   const [reassign, setReassign] = useState<Account | undefined>();
   const [syncingId, setSyncingId] = useState<number | undefined>();
+  const showFirstImport = isAuthenticated && session.role === 'owner';
+  const requestedAccountId = Number(searchParams.get('first_import'));
+  const firstImportAccountId = showFirstImport && accountsQuery.data?.some((account) => account.id === requestedAccountId)
+    ? requestedAccountId
+    : null;
+  const firstImport = useFirstImport(session.companyId, firstImportAccountId);
+
+  useEffect(() => {
+    if (firstImportAccountId !== null) {
+      document.getElementById(`first-import-${firstImportAccountId}`)?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [firstImportAccountId]);
+
+  function selectFirstImport(accountId: number | null) {
+    const next = new URLSearchParams(searchParams);
+    if (accountId === null) next.delete('first_import');
+    else next.set('first_import', String(accountId));
+    setSearchParams(next, { replace: true });
+  }
 
   const syncMutation = useMutation({
-    mutationFn: (account: Account) => syncAccount(session.companyId, account.id),
+    mutationFn: async (account: Account) => {
+      if (showFirstImport) {
+        const first = await queryClient.fetchQuery(firstImportQuery(session.companyId, account.id));
+        if (first?.status === 'queued' || first?.status === 'running' || first?.status === 'failed') {
+          selectFirstImport(account.id);
+          return;
+        }
+      }
+      return syncAccount(session.companyId, account.id);
+    },
     onMutate: (account) => setSyncingId(account.id),
     onSettled: () => setSyncingId(undefined),
     onSuccess: async (result) => {
+      if (!result) return;
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.accounts(session.companyId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.chatLists(session.companyId) }),
@@ -442,8 +473,19 @@ export function AccountsPage() {
                         className={`size-4 ${syncMutation.isPending && syncingId === account.id ? 'animate-spin' : ''}`}
                       />
                       {syncMutation.isPending && syncingId === account.id
-                        ? 'Синхронизация…'
-                        : 'Синхронизировать'}
+                        ? 'Импортируем…'
+                        : 'Импортировать'}
+                    </Button>
+                  )}
+                  {showFirstImport && (account.status === 'active' || account.status === 'disconnected') && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-expanded={firstImportAccountId === account.id}
+                      aria-controls={firstImportAccountId === account.id ? `first-import-${account.id}` : undefined}
+                      onClick={() => selectFirstImport(firstImportAccountId === account.id ? null : account.id)}
+                    >
+                      Первый импорт
                     </Button>
                   )}
                   <Button
@@ -475,6 +517,12 @@ export function AccountsPage() {
                     </Link>
                   </Button>
                 </div>
+                {showFirstImport && firstImportAccountId === account.id && (
+                  <section id={`first-import-${account.id}`} className="rounded-lg border border-stone-200 bg-stone-50 p-4 lg:col-span-5">
+                    <FirstImportStep companyId={session.companyId} accountId={account.id} query={firstImport}
+                      accountActive={account.status === 'active'} onReconnect={() => setConnecting(account)} />
+                  </section>
+                )}
               </li>
             ))}
           </ul>
@@ -492,8 +540,11 @@ export function AccountsPage() {
         key={`connect-${connecting?.id ?? 'closed'}`}
         companyId={session.companyId}
         account={connecting}
-        onClose={() => setConnecting(undefined)}
-        onSyncNow={(account) => syncMutation.mutate(account)}
+        onClose={() => {
+          setConnecting(undefined);
+          void queryClient.invalidateQueries({ queryKey: queryKeys.firstImports(session.companyId) });
+        }}
+        onViewImport={showFirstImport ? (account) => selectFirstImport(account.id) : undefined}
       />
       <DisconnectDialog
         key={`disconnect-${disconnecting?.id ?? 'closed'}`}

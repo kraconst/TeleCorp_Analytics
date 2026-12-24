@@ -237,7 +237,7 @@ func TestCustomAlertMigrationDownUpPostgres(t *testing.T) {
 
 func applyCustomAlertMigration(t *testing.T, ctx context.Context, db *sqlx.DB, direction string) {
 	t.Helper()
-	path := filepath.Join("..", "..", "..", "migrations", fmt.Sprintf("000017_custom_alert_rules.%s.sql", direction))
+	path := filepath.Join("..", "..", "..", "migrations", fmt.Sprintf("000021_custom_alert_rules.%s.sql", direction))
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

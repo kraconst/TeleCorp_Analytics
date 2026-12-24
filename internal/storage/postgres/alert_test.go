@@ -67,8 +67,8 @@ func TestAlertPostgresLifecycle(t *testing.T) {
 	apply("000005_create_alerts.up.sql")
 	apply("000009_unique_active_alerts.up.sql")
 	apply("000016_chat_tags.up.sql")
-	apply("000017_custom_alert_rules.up.sql")
-	apply("000019_confirmed_personal_chats.up.sql")
+	apply("000021_custom_alert_rules.up.sql")
+	apply("000023_confirmed_personal_chats.up.sql")
 	const fixtures = `
 		INSERT INTO companies (id, name) VALUES (1, 'First'), (2, 'Second');
 		INSERT INTO employees (id, company_id, name) VALUES (1, 1, 'First'), (2, 2, 'Second');
@@ -169,8 +169,8 @@ func TestAlertPostgresLifecycle(t *testing.T) {
 	if _, err := db.ExecContext(ctx, "INSERT INTO alerts (company_id, chat_id, type) VALUES (1, 0, 'urgent')"); err == nil {
 		t.Fatal("database accepted a non-positive chat ID")
 	}
-	apply("000019_confirmed_personal_chats.down.sql")
-	apply("000017_custom_alert_rules.down.sql")
+	apply("000023_confirmed_personal_chats.down.sql")
+	apply("000021_custom_alert_rules.down.sql")
 	apply("000005_create_alerts.down.sql")
 	var remainingTables int
 	if err := db.GetContext(ctx, &remainingTables, "SELECT count(*) FROM information_schema.tables WHERE table_schema = $1 AND table_name = 'alerts'", schema); err != nil || remainingTables != 0 {

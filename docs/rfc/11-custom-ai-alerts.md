@@ -44,7 +44,7 @@
   - `AlertStorage.CreateCustomAlert` проверяет чат, сообщение и правило в рамках компании. Составной внешний ключ дублирует проверку компании для связи с правилом.
 - **Затрагиваемые слои (Zone Impact Map):**
   - **In-Scope Zones (порядок выполнения):**
-    1. `zone-domain-migrations`: миграция `000017_custom_alert_rules.{up,down}.sql`, правила компании, тип `custom` и снимок правила в алерте.
+    1. `zone-domain-migrations`: миграция `000021_custom_alert_rules.{up,down}.sql`, правила компании, тип `custom` и снимок правила в алерте.
     2. `zone-storage-postgres`: правила на существующем `AlertStorage`, чтение активных правил из контура саммари, атомарное создание по версии правила и сообщению, тесты.
     3. `zone-usecase`: управление правилами через `AlertUsecase`, загрузка правил и проверка сопоставлений в `ChatSummaryUsecase`, применение через существующий обработчик анализа.
     4. `zone-integrations`: псевдонимизация условий вместе с перепиской, номера сообщений в контексте и фильтрация неизвестных правил и номеров сообщений в ответе.
@@ -79,7 +79,7 @@
 ## 5. Схема БД
 
 - **Используемые существующие таблицы:** `companies`, `chats`, `accounts`, `alerts`.
-- **Новые таблицы и миграции:** `migrations/000017_custom_alert_rules.{up,down}.sql`.
+- **Новые таблицы и миграции:** `migrations/000021_custom_alert_rules.{up,down}.sql`.
 - **Столбцы:**
   - Таблица `alert_rules`: `id BIGSERIAL PRIMARY KEY`, `company_id BIGINT NOT NULL`, `name VARCHAR(80) NOT NULL`, `condition TEXT NOT NULL`, `is_active BOOLEAN NOT NULL DEFAULT TRUE`, `revision BIGINT NOT NULL DEFAULT 1`, `created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`, `updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`.
   - Изменения `alerts`: `rule_id BIGINT`, `rule_name_snapshot VARCHAR(80)`, `rule_condition_snapshot TEXT`, `custom_event_message_id BIGINT` и тип `'custom'`.

@@ -263,6 +263,12 @@ func TestAccountConnectStatusReportsIdleWithoutAttempt(t *testing.T) {
 	if err != nil || got != connector.state {
 		t.Fatalf("pending attempt: %+v, %v", got, err)
 	}
+	connector.state = domain.ConnectState{State: domain.ConnectStateActive}
+	u = usecase.NewAccountConnectUsecase(newEnrollment(domain.StatusDisconnected), connector, nil)
+	got, err = u.Status(connectOwnerCtx(), connectCompanyID, connectAccountID)
+	if err != nil || got.State != domain.ConnectStateIdle {
+		t.Fatalf("stale success after disconnection: %+v, %v", got, err)
+	}
 }
 
 func TestAccountConnectConfirmTrimsInputs(t *testing.T) {

@@ -566,8 +566,14 @@ test('session check with 401 removes the token and requires sign-in', async ({ p
   expect(backend.accountRequests).toHaveLength(0);
 });
 
-test('registration uses the server threshold and shows no Dev Session controls', async ({ page }) => {
+test('registration verifies a corrected email before issuing a session', async ({ page }) => {
   await mockBackend(page);
+  const challenge = {
+    verification_token: 'browser-verification',
+    masked_email: 'o***@example.invalid',
+    expires_at: new Date(Date.now() + 600_000).toISOString(),
+    resend_at: new Date(Date.now() - 1_000).toISOString(),
+  };
   await page.route('**/api/auth/register', (route) => {
     expect(route.request().postDataJSON()).toEqual({
       company_name: 'Тестовая компания',
@@ -576,9 +582,21 @@ test('registration uses the server threshold and shows no Dev Session controls',
       password: 'registration-test-password',
       timezone: 'Asia/Kabul',
     });
+    return fulfill(route, challenge, 202);
+  });
+  await page.route('**/api/auth/register/resend', (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      verification_token: challenge.verification_token, email: 'corrected@example.invalid',
+    });
+    return fulfill(route, { ...challenge, masked_email: 'c***@example.invalid' }, 202);
+  });
+  await page.route('**/api/auth/register/confirm', (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      verification_token: challenge.verification_token, code: '012345',
+    });
     return fulfill(route, {
       token: 'owner-token',
-      user: { id: 1, company_id: 1, role: 'owner', employee_id: 1, email: 'owner@example.invalid' },
+      user: { id: 1, company_id: 1, role: 'owner', employee_id: 1, email: 'corrected@example.invalid' },
       company: { id: 1, name: 'Тестовая компания', timezone: 'Asia/Kabul', no_reply_threshold: 7_200_000_000_000 },
     }, 201);
   });
@@ -596,10 +614,46 @@ test('registration uses the server threshold and shows no Dev Session controls',
   const timezone = auth.getByRole('combobox', { name: 'Часовой пояс' });
   await expect(timezone).toHaveValue('Europe/Moscow');
   await expect(timezone.getByRole('option', { name: 'Europe/Moscow (UTC+03:00)' })).toHaveCount(1);
-  await expect(timezone.getByRole('option', { name: 'UTC (UTC+00:00)', exact: true })).toHaveCount(1);
+  await timezone.selectOption({ label: 'UTC (UTC+00:00)' });
+  await expect(timezone).toHaveValue('UTC');
   await timezone.selectOption({ label: 'Asia/Kabul (UTC+04:30)' });
-  await auth.getByRole('button', { name: 'Создать компанию' }).click();
-  await expect(page.getByRole('banner').getByText('owner@example.invalid', { exact: true })).toBeVisible();
+  await auth.getByRole('button', { name: 'Получить код' }).click();
+  await expect(auth.getByText(/o\*\*\*@example\.invalid/)).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('telecorp.auth-token.v1'))).toBeNull();
+  await auth.getByRole('button', { name: 'Исправить email' }).click();
+  await auth.getByLabel('Новый email').fill('corrected@example.invalid');
+  await auth.getByRole('button', { name: 'Отправить на новый email' }).click();
+  await expect(auth.getByText(/c\*\*\*@example\.invalid/)).toBeVisible();
+  await page.reload();
+  await page.getByRole('button', { name: 'Войти', exact: true }).click();
+  await expect(auth.getByText(/c\*\*\*@example\.invalid/)).toBeVisible();
+  await auth.getByLabel('Код из письма').fill('012345');
+  await auth.getByRole('button', { name: 'Подтвердить email' }).click();
+  const wizard = page.getByRole('dialog', { name: 'Настройка компании' });
+  await expect(wizard).toBeVisible();
+  expect(await page.evaluate(() => sessionStorage.getItem('telecorp.pending-registration.v1'))).toBeNull();
+  await wizard.getByRole('button', { name: 'Закрыть и продолжить позже' }).click();
+  await expect(page.getByRole('banner').getByText('corrected@example.invalid', { exact: true })).toBeVisible();
+});
+
+test('invite link is cleared and a manager chooses their own password', async ({ page }) => {
+  await mockBackend(page);
+  await page.route('**/api/auth/invite/accept', (route) => {
+    expect(route.request().headers().authorization).toBeUndefined();
+    expect(route.request().postDataJSON()).toEqual({ token: 'one-time-invite', password: 'manager-test-password' });
+    return fulfill(route, {
+      token: 'manager-token',
+      user: { id: 5, company_id: 1, role: 'manager', employee_id: 2, email: 'manager@example.invalid' },
+    });
+  });
+  await page.goto('/accounts#invite=one-time-invite');
+  await expect(page).toHaveURL(/\/accounts$/);
+  await expect(page.getByRole('heading', { name: 'Приглашение в TeleCorp Analytics' })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('telecorp.auth-token.v1'))).toBeNull();
+  await page.getByLabel(/Новый пароль/).fill('manager-test-password');
+  await page.getByRole('button', { name: 'Принять приглашение' }).click();
+  await expect(page.getByRole('banner').getByText('manager@example.invalid', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Настроить компанию' })).toHaveCount(0);
 });
 
 test('debounced search keeps keyboard focus and updates the URL', async ({ page }) => {

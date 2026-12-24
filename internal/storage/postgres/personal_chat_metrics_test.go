@@ -12,7 +12,7 @@ import (
 func TestPersonalChatWorkingMetricsPostgres(t *testing.T) {
 	ctx, db := newTagTestDB(t)
 	applySuggestedTagMigration(t, ctx, db, "up")
-	migration, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", "000019_confirmed_personal_chats.up.sql"))
+	migration, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", "000023_confirmed_personal_chats.up.sql"))
 	if err != nil {
 		t.Fatal(err)
 	}

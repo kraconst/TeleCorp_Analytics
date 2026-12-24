@@ -14,7 +14,7 @@ import (
 
 func applySuggestedTagMigration(t *testing.T, ctx context.Context, db *sqlx.DB, direction string) {
 	t.Helper()
-	path := filepath.Join("..", "..", "..", "migrations", "000018_suggested_chat_tags."+direction+".sql")
+	path := filepath.Join("..", "..", "..", "migrations", "000022_suggested_chat_tags."+direction+".sql")
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

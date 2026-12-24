@@ -77,10 +77,20 @@ npm run e2e
 | `DB_SSLMODE`  | `disable`          | режим SSL для подключения к БД|
 | `AI_API_BASE_URL` | `https://api.openai.com/v1` | base URL OpenAI-совместимого API |
 | `AI_API_KEY`  | пусто              | ключ AI; пусто — AI отключён, generate отвечает `503` |
-| `AI_MODEL`    | —                  | модель AI; без неё AI отключён |
-| `AI_TIMEOUT`  | `30s`              | таймаут запроса к AI (Go duration, не больше `5m`); `WriteTimeout` и ожидание HTTP-запросов при остановке = `AI_TIMEOUT + 5s` (плюс до 5s на фоновый воркер) |
+| `AI_MODEL`    | —                  | модель AI-саммари; без неё саммари отключено, а ассистенту нужна `ASSISTANT_MODEL` |
+| `AI_TIMEOUT`  | `30s`              | таймаут запроса к AI (Go duration, не больше `5m`); `WriteTimeout` и ожидание HTTP-запросов при остановке = `max(AI_TIMEOUT, ASSISTANT_TIMEOUT) + 5s` (плюс до 5s на фоновый воркер) |
 | `AI_MAX_MESSAGES` | `50`           | максимум сообщений в контексте AI |
-| `AI_MAX_CHARS` | `12000`           | максимум символов текста сообщений в контексте AI |
+| `AI_MAX_CHARS` | `12000`           | максимум символов текста сообщений в контексте AI и в результате одного инструмента ассистента или MCP (для инструмента не меньше 2000) |
+| `ASSISTANT_MODEL` | `AI_MODEL`     | модель AI-ассистента с поддержкой function calling; адрес и ключ — из `AI_*`, без ключа или модели `POST /assistant/query` отвечает `503` |
+| `ASSISTANT_TIMEOUT` | `60s`        | предел на весь вопрос к ассистенту (Go duration, не больше `5m`) |
+| `ASSISTANT_MAX_STEPS` | `5`        | максимум шагов с инструментами на вопрос (`1..10`) |
+| `ASSISTANT_MAX_HISTORY_MESSAGES` | `10` | сколько последних реплик истории учитывается |
+| `ASSISTANT_MAX_HISTORY_CHARS` | `8000` | максимум символов истории |
+| `MCP_ENABLED` | `true`             | MCP-сервер `/mcp` для внешних AI-клиентов, работает без `AI_API_KEY`; `false` — `/mcp` отвечает `404` |
+| `MCP_ALLOWED_ORIGINS` | пусто      | допустимые значения `Origin` на `/mcp` через запятую; пусто — запросы с `Origin` отклоняются (обычные MCP-клиенты его не шлют) |
+| `API_TOKEN_MAX_TTL` | `2160h`      | наибольший срок API-токена (Go duration, не меньше `24h`; `2160h` = 90 дней) |
+
+Как выпустить API-токен и подключить Claude Code, Codex CLI, Cursor или Antigravity, описано в [docs/skills/telecorp-mcp/SKILL.md](docs/skills/telecorp-mcp/SKILL.md).
 
 ### База данных (PostgreSQL)
 

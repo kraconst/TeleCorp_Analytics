@@ -14,7 +14,7 @@ import (
 
 func applyPersonalChatMigration(t *testing.T, ctx context.Context, db *sqlx.DB, direction string) {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", "000019_confirmed_personal_chats."+direction+".sql"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", "000023_confirmed_personal_chats."+direction+".sql"))
 	if err != nil {
 		t.Fatal(err)
 	}

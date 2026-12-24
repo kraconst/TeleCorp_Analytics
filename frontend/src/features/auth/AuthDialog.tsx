@@ -4,7 +4,7 @@ import { KeyRound } from 'lucide-react';
 import { useId, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
-import { loginUser, registerCompany } from '@/api/auth';
+import { loginUser, registerCompany, type EmailVerificationChallenge } from '@/api/auth';
 import { ApiError } from '@/api/client';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { Button } from '@/components/ui/Button';
@@ -14,6 +14,7 @@ import { Select } from '@/components/ui/Select';
 import { ErrorState } from '@/components/ui/States';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs';
 import { useDevSession } from '@/context/DevSessionContext';
+import { VerifyEmailForm } from './VerifyEmailForm';
 
 const loginSchema = z.object({
   email: z.string().trim().email('Введите корректный email').max(255),
@@ -30,12 +31,35 @@ const registerSchema = z.object({
 });
 type RegisterFormValues = z.infer<typeof registerSchema>;
 
-const DEFAULT_TIMEZONE = 'Europe/Moscow';
+const defaultTimezone = 'Europe/Moscow';
+const pendingRegistrationKey = 'telecorp.pending-registration.v1';
+
+function readPendingRegistration(): EmailVerificationChallenge | undefined {
+  try {
+    const stored = sessionStorage.getItem(pendingRegistrationKey);
+    if (!stored) return;
+    const challenge = JSON.parse(stored);
+    if (typeof challenge?.verification_token === 'string' && typeof challenge.masked_email === 'string' &&
+      Number.isFinite(Date.parse(challenge.expires_at)) && Number.isFinite(Date.parse(challenge.resend_at))) {
+      return challenge;
+    }
+  } catch {
+    // Registration can continue when browser storage is unavailable.
+  }
+}
+
+function storePendingRegistration(challenge?: EmailVerificationChallenge) {
+  try {
+    if (challenge) sessionStorage.setItem(pendingRegistrationKey, JSON.stringify(challenge));
+    else sessionStorage.removeItem(pendingRegistrationKey);
+  } catch {
+    // The active form still holds the challenge in memory.
+  }
+}
 
 function getTimezoneOptions() {
-  const timezones = new Set([DEFAULT_TIMEZONE, 'UTC', ...Intl.supportedValuesOf('timeZone')]);
+  const timezones = new Set([defaultTimezone, 'UTC', ...(Intl.supportedValuesOf?.('timeZone') ?? [])]);
   const now = new Date();
-
   return Array.from(timezones, (timezone) => {
     const formatter = new Intl.DateTimeFormat('en', { timeZone: timezone, timeZoneName: 'longOffset' });
     const offset = formatter.formatToParts(now).find((part) => part.type === 'timeZoneName')?.value;
@@ -54,8 +78,10 @@ function authErrorText(error: Error): string {
 export function AuthForms({ onCancel }: { onCancel?: () => void }) {
   const { loginWithToken } = useDevSession();
   const { showToast } = useToast();
-  const timezoneId = useId();
+  const [challenge, setChallenge] = useState(readPendingRegistration);
+  const [tab, setTab] = useState(challenge ? 'register' : 'login');
   const [timezoneOptions] = useState(getTimezoneOptions);
+  const timezoneId = useId();
 
   const loginForm = useForm<LoginFormValues>({
     resolver: zodResolver(loginSchema),
@@ -69,7 +95,7 @@ export function AuthForms({ onCancel }: { onCancel?: () => void }) {
       owner_name: '',
       email: '',
       password: '',
-      timezone: DEFAULT_TIMEZONE,
+      timezone: defaultTimezone,
     },
   });
 
@@ -82,6 +108,7 @@ export function AuthForms({ onCancel }: { onCancel?: () => void }) {
   });
 
   const registerMutation = useMutation({
+    gcTime: 0,
     mutationFn: (values: RegisterFormValues) =>
       registerCompany({
         company_name: values.company_name,
@@ -91,13 +118,39 @@ export function AuthForms({ onCancel }: { onCancel?: () => void }) {
         timezone: values.timezone || undefined,
       }),
     onSuccess: (result) => {
-      loginWithToken(result.token, result.user, result.company);
-      showToast(`Компания «${result.company.name}» создана`);
+      registerForm.setValue('password', '');
+      storePendingRegistration(result);
+      setChallenge(result);
     },
   });
 
+  if (challenge) {
+    return (
+      <VerifyEmailForm
+        initial={challenge}
+        onChallengeChanged={storePendingRegistration}
+        onRestart={() => {
+          storePendingRegistration();
+          setChallenge(undefined);
+          registerMutation.reset();
+        }}
+        onVerified={(result) => {
+          storePendingRegistration();
+          try {
+            localStorage.setItem(`telecorp:onboarding:new:${result.user.company_id}:${result.user.id}`, '1');
+          } catch {
+            // The owner can open setup manually without local storage.
+          }
+          loginWithToken(result.token, result.user, result.company);
+          window.dispatchEvent(new Event('telecorp:onboarding:new'));
+          showToast(`Компания «${result.company.name}» создана`);
+        }}
+      />
+    );
+  }
+
   return (
-    <Tabs defaultValue="login" className="p-5">
+    <Tabs value={tab} onValueChange={setTab} className="p-5">
       <TabsList className="mb-4">
         <TabsTrigger value="login">Вход</TabsTrigger>
         <TabsTrigger value="register">Регистрация компании</TabsTrigger>
@@ -240,7 +293,7 @@ export function AuthForms({ onCancel }: { onCancel?: () => void }) {
               </Button>
             )}
             <Button type="submit" disabled={registerMutation.isPending}>
-              {registerMutation.isPending ? 'Регистрируем…' : 'Создать компанию'}
+              {registerMutation.isPending ? 'Отправляем…' : 'Получить код'}
             </Button>
           </div>
         </form>

@@ -68,19 +68,48 @@ func (u *MessageUsecase) Create(ctx context.Context, msg domain.Message) (int64,
 }
 
 func (u *MessageUsecase) ListByChat(ctx context.Context, companyID, chatID int64, limit, offset int) ([]domain.Message, error) {
-	if companyID <= 0 {
-		return nil, fmt.Errorf("%w: invalid company_id", domain.ErrValidation)
-	}
-	if chatID <= 0 {
-		return nil, fmt.Errorf("%w: invalid chat_id", domain.ErrValidation)
-	}
-	if limit <= 0 || limit > 100 {
-		return nil, fmt.Errorf("%w: limit must be between 1 and 100", domain.ErrValidation)
+	if err := validateHistoryRequest(companyID, chatID, limit); err != nil {
+		return nil, err
 	}
 	if offset < 0 {
 		return nil, fmt.Errorf("%w: offset must be non-negative", domain.ErrValidation)
 	}
+	return u.readHistory(ctx, companyID, chatID, func() ([]domain.Message, error) {
+		return u.messages.ListByChat(ctx, companyID, chatID, limit, offset)
+	})
+}
 
+// ListRecentByChat returns the latest limit messages in chronological order with
+// the same access checks and auditing as ListByChat.
+func (u *MessageUsecase) ListRecentByChat(ctx context.Context, companyID, chatID int64, limit int) ([]domain.Message, error) {
+	if err := validateHistoryRequest(companyID, chatID, limit); err != nil {
+		return nil, err
+	}
+	return u.readHistory(ctx, companyID, chatID, func() ([]domain.Message, error) {
+		recent, ok := u.messages.(RecentMessageRepository)
+		if !ok {
+			return nil, errors.New("message repository does not support reading recent messages")
+		}
+		return recent.ListLatestByChat(ctx, companyID, chatID, limit)
+	})
+}
+
+func validateHistoryRequest(companyID, chatID int64, limit int) error {
+	if companyID <= 0 {
+		return fmt.Errorf("%w: invalid company_id", domain.ErrValidation)
+	}
+	if chatID <= 0 {
+		return fmt.Errorf("%w: invalid chat_id", domain.ErrValidation)
+	}
+	if limit <= 0 || limit > 100 {
+		return fmt.Errorf("%w: limit must be between 1 and 100", domain.ErrValidation)
+	}
+	return nil
+}
+
+// readHistory checks access to the chat, runs read, and returns its messages only
+// after an authenticated read has been rechecked and recorded in the access log.
+func (u *MessageUsecase) readHistory(ctx context.Context, companyID, chatID int64, read func() ([]domain.Message, error)) ([]domain.Message, error) {
 	if _, err := chatForCompany(ctx, u.chats, u.accounts, companyID, chatID); err != nil {
 		return nil, err
 	}
@@ -92,7 +121,7 @@ func (u *MessageUsecase) ListByChat(ctx context.Context, companyID, chatID int64
 		return nil, errors.New("access log repository is not configured")
 	}
 
-	messages, err := u.messages.ListByChat(ctx, companyID, chatID, limit, offset)
+	messages, err := read()
 	if err != nil {
 		return nil, err
 	}

@@ -244,15 +244,11 @@ export interface MeResponse {
 
 export interface InviteManagerRequest {
   email: string;
-  password: string;
   employee_id: number;
 }
 
 export interface InviteManagerResponse {
-  id: number;
-  email: string;
-  role: ActiveUserRole;
-  employee_id: number | null;
+  sent: boolean;
 }
 
 export interface CompanyPatch {
@@ -325,4 +321,53 @@ export interface AccountDetailsRaw extends Account {
 
 export interface AccountDetails extends Account {
   metrics?: AccountMetrics;
+}
+
+export interface AssistantTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface AssistantQueryRequest {
+  question: string;
+  history?: AssistantTurn[];
+}
+
+export interface AssistantChatCard {
+  id: number;
+  contact_name: string;
+  status: ChatStatus;
+  reason: string;
+  url: string;
+}
+
+export interface AssistantAnswer {
+  answer: string;
+  chats: AssistantChatCard[];
+  tools_used: string[];
+  degraded: boolean;
+  history_truncated: boolean;
+}
+
+export interface ApiToken {
+  id: number;
+  name: string;
+  user_id: number;
+  expires_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+}
+
+export interface CreateApiTokenRequest {
+  name: string;
+  expires_in_days?: number;
+}
+
+export interface CreatedApiToken {
+  id: number;
+  name: string;
+  token: string;
+  expires_at: string;
+  created_at: string;
 }

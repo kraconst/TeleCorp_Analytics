@@ -56,7 +56,7 @@
 - **Границы расчёта:** предыдущий период заканчивается за день до начала текущего и содержит столько же календарных дней в часовом поясе компании. Нулевая база сравнения даёт абсолютное изменение без процентного. При группировке по сотрудникам данные относятся к назначению, действовавшему в момент события, по интервалу `[from_time, to_time)` из `account_assignments`. Для переназначения внутри одного дня используются времена событий, поэтому дневного агрегата аккаунта для этого разреза недостаточно.
 - **Затрагиваемые слои (Zone Impact Map):**
   - **In-Scope Zones (порядок выполнения):**
-    1. `zone-domain-migrations`: проверяемая модель арифметической формулы. Таблица `metric_widgets` добавляется отдельно миграцией `000020_custom_metrics.{up,down}.sql` на этапе сохранения виджетов.
+    1. `zone-domain-migrations`: проверяемая модель арифметической формулы. Таблица `metric_widgets` добавляется отдельно миграцией `000024_custom_metrics.{up,down}.sql` на этапе сохранения виджетов.
     2. `zone-storage-postgres`: `internal/storage/postgres/custom_metrics.go` (allowlist-генератор параметризованных SQL-запросов к `messages`, `chats`, `account_daily_stats`, `alerts` + CRUD `metric_widgets`), тесты.
     3. `zone-usecase`: `internal/usecase/interfaces.go` (`CustomMetricsRepository`), `internal/usecase/custom_metrics.go` (валидация комбинаций `metric + group_by`, проверка диапазона дат и часового пояса компании), unit-тесты.
     4. `zone-handler-api`: `internal/handler/custom_metrics.go` (`POST /analytics/metrics/query`, `GET/POST /analytics/metrics/widgets`, `PATCH/DELETE /analytics/metrics/widgets/:id`), обновление `api/openapi.yaml`, тесты.
@@ -125,7 +125,7 @@
 ## 5. Схема БД
 
 - **Используемые существующие таблицы:** `companies`, `employees`, `accounts`, `account_daily_stats`, `chats`, `messages`, `alerts`. Для истории вклада сотрудников используется связь `account_assignments.account_id → accounts.id` с границами `from_time` и `to_time`.
-- **Новые таблицы и миграции:** этап сохранения виджетов добавляет `migrations/000020_custom_metrics.{up,down}.sql`. Предпросмотр работает с текущей схемой.
+- **Новые таблицы и миграции:** этап сохранения виджетов добавляет `migrations/000024_custom_metrics.{up,down}.sql`. Предпросмотр работает с текущей схемой.
 - **Столбцы (`metric_widgets`):**
   - `id BIGSERIAL PRIMARY KEY`
   - `company_id BIGINT NOT NULL`

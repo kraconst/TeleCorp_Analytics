@@ -36,6 +36,14 @@ tags:
     description: Company tag catalog and manual chat assignments
   - name: Messages
     description: Chronological chat message history and per-chat analytics
+  - name: Search
+    description: Full-text and semantic message search with PostgreSQL fallback
+  - name: Assistant
+    description: AI assistant answering questions about company chats (read-only)
+  - name: API Tokens
+    description: Personal read-only API tokens for external MCP clients
+  - name: MCP
+    description: Model Context Protocol server for external AI clients (read-only)
   - name: Chat Summaries
     description: AI-generated and manual chat summaries
   - name: Contacts
@@ -90,7 +98,7 @@ paths:
   /auth/register:
     post:
       tags: [Auth]
-      summary: Register a new company and owner account
+      summary: Start registration and send a code to the owner's email
       security: []
       requestBody:
         required: true
@@ -99,8 +107,36 @@ paths:
             schema:
               $ref: '#/components/schemas/RegisterRequest'
       responses:
+        '202':
+          $ref: '#/components/responses/EmailVerificationAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/EmailSendRateLimited'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /auth/register/confirm:
+    post:
+      tags: [Auth]
+      summary: Confirm the email and create the company and owner account
+      description: The code is single-use, valid for 10 minutes, and limited to five attempts.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfirmRegistrationEmailRequest'
+      responses:
         '201':
-          description: Company and owner registered
+          description: Company and owner registered and JWT issued
           headers:
             X-Request-ID:
               $ref: '#/components/headers/X-Request-ID'
@@ -112,6 +148,71 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RegisterResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /auth/register/resend:
+    post:
+      tags: [Auth]
+      summary: Send a replacement code, optionally to a corrected email
+      description: The previous code expires when a replacement is issued. Sending is subject to a 60-second cooldown.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResendRegistrationEmailRequest'
+      responses:
+        '202':
+          $ref: '#/components/responses/EmailVerificationAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/EmailSendRateLimited'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /auth/invite/accept:
+    post:
+      tags: [Auth]
+      summary: Accept an email invitation and set the manager password
+      description: The invitation is single-use and expires after 24 hours.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AcceptEmailInvitationRequest'
+      responses:
+        '200':
+          description: Manager account created and JWT issued
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '409':
@@ -391,6 +492,67 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SyncPartialErrorResponse'
+
+  /accounts/{id}/first-import:
+    get:
+      tags: [Accounts]
+      summary: Get the initial Telegram import status (owner only)
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+      responses:
+        '200':
+          description: Saved status and committed numbers of new chats and messages
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FirstImport'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /accounts/{id}/first-import/retry:
+    post:
+      tags: [Accounts]
+      summary: Retry a failed initial Telegram import (owner only)
+      description: An already queued or running job is returned with its current state.
+      parameters:
+        - $ref: '#/components/parameters/PathID'
+      responses:
+        '202':
+          description: Current import status after the retry request
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FirstImport'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /accounts/{id}/connect:
     post:
@@ -978,7 +1140,9 @@ paths:
           $ref: '#/components/responses/InternalServerError'
     post:
       tags: [Users]
-      summary: Create a user with password (owner only)
+      summary: Legacy direct user creation (owner only)
+      description: The application with email verification returns 403. Send an invitation with `POST /users/invite`.
+      deprecated: true
       requestBody:
         required: true
         content:
@@ -1040,6 +1204,7 @@ paths:
     post:
       tags: [Users]
       summary: Invite a manager linked to an active employee (owner only)
+      description: The employee receives a link and chooses a password on acceptance.
       requestBody:
         required: true
         content:
@@ -1047,8 +1212,8 @@ paths:
             schema:
               $ref: '#/components/schemas/InviteManagerRequest'
       responses:
-        '201':
-          description: Manager invited
+        '202':
+          description: Invitation email sent
           headers:
             X-Request-ID:
               $ref: '#/components/headers/X-Request-ID'
@@ -1068,8 +1233,12 @@ paths:
           $ref: '#/components/responses/Conflict'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/EmailSendRateLimited'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /tags:
     parameters:
@@ -1619,6 +1788,467 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
+  /search/messages:
+    get:
+      tags: [Search]
+      summary: Search messages by words or meaning
+      description: >-
+        Searches messages of the caller's company; a manager sees only chats of
+        the accounts currently assigned to them. Filters narrow results inside
+        the caller's access and never widen it. `mode=auto` uses `hybrid`
+        (full-text and vector) when OpenSearch and embeddings are available,
+        otherwise falls back to `fulltext`, then to PostgreSQL, and reports the
+        fallback with `degraded: true` and the actual `mode_used`. Explicit
+        `hybrid`, `fulltext`, or `vector` modes return `503` when a required
+        backend is disabled or unavailable and `502` when it returns an invalid
+        response. `items` is always an array, never JSON `null`.
+      parameters:
+        - $ref: '#/components/parameters/CompanyIDQuery'
+        - name: q
+          in: query
+          required: true
+          description: Search text, 1 to 500 characters after trimming whitespace.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 500
+        - name: mode
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [auto, hybrid, fulltext, vector]
+            default: auto
+        - name: account_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: employee_id
+          in: query
+          required: false
+          description: Filter by employee ID (overridden by caller's employee ID for managers).
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: chat_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: from
+          in: query
+          required: false
+          description: Filter `sent_at >= from 00:00:00Z` (strict `YYYY-MM-DD`).
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          required: false
+          description: Filter `sent_at < (to + 1 day) 00:00:00Z` (strict `YYYY-MM-DD`, must be `>= from`).
+          schema:
+            type: string
+            format: date
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+      responses:
+        '200':
+          description: Matching messages ordered by relevance
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageSearchResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /search/reindex:
+    post:
+      tags: [Search]
+      summary: Queue all company messages for search reindexing (owner only)
+      description: >-
+        Puts every message of the caller's company into the search indexing
+        queue and returns without waiting for indexing. Repeated calls do not
+        create duplicate queue entries. Request body is ignored. Returns `503`
+        when OpenSearch is not configured.
+      parameters:
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      responses:
+        '202':
+          description: Company messages queued for reindexing
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReindexResult'
+              example:
+                queued: 1250
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /assistant/query:
+    post:
+      tags: [Assistant]
+      summary: Ask the AI assistant about company chats
+      description: >-
+        Answers a natural-language question using read-only tools with the
+        caller's access rights: an owner sees the whole company, a manager only
+        chats of the accounts currently assigned to them. The assistant keeps no
+        server-side history: the client sends previous turns in `history`, and
+        the server drops the oldest ones over its limits and reports it with
+        `history_truncated: true`. `chats` contains only chats found by tools
+        during this request. `chats` and `tools_used` are always arrays, never
+        JSON `null`. The request is synchronous and may take as long as
+        `ASSISTANT_TIMEOUT` (60 seconds by default). Returns `503` when AI is
+        not configured, `502` when the AI provider fails, and `504` when it does
+        not answer in time.
+      parameters:
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssistantQueryRequest'
+      responses:
+        '200':
+          description: Assistant answer with cards of the chats it found
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantAnswer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
+  /tokens:
+    get:
+      tags: [API Tokens]
+      summary: List API tokens without their secrets
+      description: >-
+        An owner sees the tokens of the whole company, a manager only their own.
+        Revoked and expired tokens are included. Requires a JWT user in every
+        mode, so a development-mode request without a JWT gets `401`. API tokens
+        are not accepted here.
+      responses:
+        '200':
+          description: API tokens, newest first. An empty list is an empty array.
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/APIToken'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    post:
+      tags: [API Tokens]
+      summary: Issue an API token for the current user
+      description: >-
+        The secret is returned only in this response and cannot be retrieved
+        again. A user can have at most 10 active tokens; the next one returns
+        `409`. Requires a JWT user in every mode; API tokens are not accepted
+        here.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAPITokenRequest'
+      responses:
+        '201':
+          description: Token issued
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedAPIToken'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /tokens/{id}:
+    parameters:
+      - $ref: '#/components/parameters/PathID'
+    delete:
+      tags: [API Tokens]
+      summary: Revoke an API token
+      description: >-
+        The token stops working immediately. Revoking it again also returns
+        `204` and keeps the original `revoked_at`. An owner can revoke any token
+        of the company; for a manager another user's token returns `404`.
+      responses:
+        '204':
+          description: Token revoked
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /mcp:
+    post:
+      tags: [MCP]
+      summary: Send a JSON-RPC message to the MCP server
+      description: >-
+        Stateless MCP Streamable HTTP transport with read-only tools
+        (`search_chats`, `search_messages`, `get_chat_details`, `list_alerts`,
+        `get_dashboard_stats`). `tools/list` returns only the tools available to
+        the token's user. Access rights are read again on every request, so a
+        revoked token or a deactivated employee loses access immediately.
+        Tool errors (invalid arguments, forbidden or not found data, timeout,
+        unavailable dependency) are not HTTP errors: they arrive with HTTP `200`
+        and `isError: true` in the JSON-RPC `result`.
+        Accepts only an API token from `POST /tokens`; a JWT gets `401` in every
+        mode. A request with an `Origin` header is accepted only when the origin
+        is listed in `MCP_ALLOWED_ORIGINS`; a request without `Origin` is
+        accepted.
+        Browser clients are not supported: `MCP_ALLOWED_ORIGINS` only rejects
+        foreign origins and does not enable CORS, and the CORS policy does not
+        allow the `MCP-Protocol-Version` header.
+        There are no sessions, so a client has nothing to close with `DELETE`:
+        it gets `400`, or `204` without any effect when it sends
+        `Mcp-Session-Id`.
+      security:
+        - apiTokenAuth: []
+      parameters:
+        - name: Accept
+          in: header
+          required: true
+          description: Must allow both `application/json` and `text/event-stream`.
+          schema:
+            type: string
+            example: application/json, text/event-stream
+        - name: MCP-Protocol-Version
+          in: header
+          required: false
+          description: Protocol version negotiated during `initialize`.
+          schema:
+            type: string
+            example: '2025-06-18'
+      requestBody:
+        required: true
+        description: >-
+          One JSON-RPC message, at most 1 MiB. Batches (JSON arrays) are rejected
+          with `400` for every protocol version.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MCPRequest'
+            example:
+              jsonrpc: '2.0'
+              id: 1
+              method: tools/call
+              params:
+                name: search_chats
+                arguments: { query: discount }
+      responses:
+        '200':
+          description: JSON-RPC response, including tool errors with `isError` set to `true`
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MCPResponse'
+              example:
+                jsonrpc: '2.0'
+                id: 1
+                result:
+                  isError: true
+                  content:
+                    - type: text
+                      text: '{"error":"not found"}'
+        '202':
+          description: Notification accepted, no response body
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+        '400':
+          description: >-
+            JSON for a batch or an unreadable body; plain text for a malformed
+            JSON-RPC message or unsupported headers
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: 'JSON-RPC batch requests are not supported: send one message per request'
+            text/plain:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/APITokenUnauthorized'
+        '403':
+          $ref: '#/components/responses/MCPForbidden'
+        '404':
+          description: MCP is disabled on this server
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          description: The `Content-Type` is not `application/json`
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            text/plain:
+              schema:
+                type: string
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    get:
+      tags: [MCP]
+      summary: Not supported, the server offers no event stream
+      description: >-
+        MCP clients may probe this method and must accept `405`. The same checks
+        of `Origin` and API token run first.
+      security:
+        - apiTokenAuth: []
+      responses:
+        '400':
+          description: The `Accept` does not allow `text/event-stream`
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            text/plain:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/APITokenUnauthorized'
+        '403':
+          $ref: '#/components/responses/MCPForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          description: Method not allowed
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+            Allow:
+              schema:
+                type: string
+                example: POST
+          content:
+            text/plain:
+              schema:
+                type: string
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
   /contacts:
     get:
       tags: [Contacts]
@@ -1985,6 +2615,13 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+    apiTokenAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: API token
+      description: >-
+        Personal API token (`tca_...`) issued by `POST /tokens`. Accepted only by
+        `/mcp`; every other route requires `bearerAuth`.
 
   headers:
     X-Request-ID:
@@ -2076,6 +2713,19 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+    APITokenUnauthorized:
+      description: Missing, unknown, expired, or revoked API token, or its user has lost access
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+        WWW-Authenticate:
+          schema:
+            type: string
+            example: Bearer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     Forbidden:
       description: Insufficient role or tenant scope
       headers:
@@ -2085,6 +2735,23 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+    MCPForbidden:
+      description: >-
+        JSON when the `Origin` header is not allowed; plain text when the request
+        reached the server on a loopback address with a non-local `Host`. A
+        reverse proxy or tunnel on the same host must therefore send a local
+        `Host`, for example `localhost`.
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+        text/plain:
+          schema:
+            type: string
+            example: 'Forbidden: invalid Host header "mcp.example.com"'
     NotFound:
       description: Requested resource not found
       headers:
@@ -2112,6 +2779,28 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+    EmailSendRateLimited:
+      description: The email sending cooldown is still active
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    EmailVerificationAccepted:
+      description: Verification challenge issued. Check `delivery_failed` before prompting for the code.
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+        Cache-Control:
+          schema:
+            type: string
+            example: no-store
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/EmailVerification'
     InternalServerError:
       description: Internal server error
       headers:
@@ -2132,6 +2821,15 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
     ServiceUnavailable:
       description: Optional integration or dependency is unavailable
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    GatewayTimeout:
+      description: Upstream external provider did not respond in time
       headers:
         X-Request-ID:
           $ref: '#/components/headers/X-Request-ID'
@@ -2306,6 +3004,56 @@ components:
         company:
           $ref: '#/components/schemas/Company'
 
+    EmailVerification:
+      type: object
+      required: [verification_token, masked_email, expires_at, resend_at]
+      properties:
+        verification_token:
+          type: string
+          description: Opaque credential for the pending registration session.
+        masked_email:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        resend_at:
+          type: string
+          format: date-time
+        delivery_failed:
+          type: boolean
+          description: The challenge was saved, but the email could not be sent. It may be resent after `resend_at`.
+
+    ConfirmRegistrationEmailRequest:
+      type: object
+      required: [verification_token, code]
+      properties:
+        verification_token:
+          type: string
+        code:
+          type: string
+          pattern: '^[0-9]{6}$'
+
+    ResendRegistrationEmailRequest:
+      type: object
+      required: [verification_token]
+      properties:
+        verification_token:
+          type: string
+        email:
+          type: string
+          format: email
+          description: Replacement address. Omit to send to the current address.
+
+    AcceptEmailInvitationRequest:
+      type: object
+      required: [token, password]
+      properties:
+        token:
+          type: string
+        password:
+          type: string
+          format: password
+
     LoginRequest:
       type: object
       required: [email, password]
@@ -2370,14 +3118,11 @@ components:
 
     InviteManagerRequest:
       type: object
-      required: [email, password, employee_id]
+      required: [email, employee_id]
       properties:
         email:
           type: string
           format: email
-        password:
-          type: string
-          format: password
         employee_id:
           type: integer
           format: int64
@@ -2385,20 +3130,11 @@ components:
 
     InviteManagerResponse:
       type: object
-      required: [id, email, role, employee_id]
+      required: [sent]
       properties:
-        id:
-          type: integer
-          format: int64
-        email:
-          type: string
-          format: email
-        role:
-          $ref: '#/components/schemas/UserRole'
-        employee_id:
-          type: integer
-          format: int64
-          nullable: true
+        sent:
+          type: boolean
+          enum: [true]
 
     Employee:
       type: object
@@ -2540,14 +3276,44 @@ components:
 
     SyncResult:
       type: object
-      required: [chats_processed, new_messages]
+      required: [chats_processed, new_chats, new_messages]
       properties:
         chats_processed:
           type: integer
+        new_chats:
+          type: integer
+          minimum: 0
+          description: Dialogs inserted during this sync.
         new_messages:
           type: integer
         notifications_dropped:
           type: integer
+
+    FirstImport:
+      type: object
+      required: [company_id, account_id, status, new_chats, new_messages, updated_at]
+      properties:
+        company_id:
+          type: integer
+          format: int64
+        account_id:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum: [queued, running, succeeded, failed]
+        new_chats:
+          type: integer
+          minimum: 0
+        new_messages:
+          type: integer
+          minimum: 0
+        error:
+          type: string
+          description: Failure code, present if the initial import failed.
+        updated_at:
+          type: string
+          format: date-time
 
     SyncPartialErrorResponse:
       type: object
@@ -2878,6 +3644,245 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ChatDailyActivity'
+
+    MessageSearchItem:
+      type: object
+      required: [chat_id, message_id, account_id, contact_name, snippet, sent_at, score]
+      properties:
+        chat_id:
+          type: integer
+          format: int64
+        message_id:
+          type: integer
+          format: int64
+        account_id:
+          type: integer
+          format: int64
+        contact_name:
+          type: string
+          description: Contact name; empty when unknown.
+        snippet:
+          type: string
+          maxLength: 200
+          description: Up to 200 characters of the message text from PostgreSQL.
+        sent_at:
+          type: string
+          format: date-time
+        score:
+          type: number
+          format: double
+          description: Relevance score, comparable only within one response.
+
+    MessageSearchResult:
+      type: object
+      required: [mode_used, degraded, items]
+      properties:
+        mode_used:
+          type: string
+          enum: [hybrid, fulltext, vector, postgres]
+          description: Search backend actually used for this response.
+        degraded:
+          type: boolean
+          description: >-
+            `true` when `mode=auto` could not use `hybrid` and fell back to
+            `fulltext` or `postgres`; always `false` for explicit modes.
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MessageSearchItem'
+
+    ReindexResult:
+      type: object
+      required: [queued]
+      properties:
+        queued:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Number of company messages put into the search indexing queue.
+
+    AssistantTurn:
+      type: object
+      required: [role, content]
+      properties:
+        role:
+          type: string
+          enum: [user, assistant]
+        content:
+          type: string
+          minLength: 1
+          description: Message text; must not be blank.
+
+    AssistantQueryRequest:
+      type: object
+      required: [question]
+      properties:
+        question:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: Question text, 1 to 2000 characters after trimming whitespace.
+        history:
+          type: array
+          description: Previous turns of this conversation, oldest first.
+          items:
+            $ref: '#/components/schemas/AssistantTurn'
+
+    AssistantChatCard:
+      type: object
+      required: [id, contact_name, status, reason, url]
+      properties:
+        id:
+          type: integer
+          format: int64
+        contact_name:
+          type: string
+        status:
+          $ref: '#/components/schemas/ChatStatus'
+        reason:
+          type: string
+          description: Why the chat was included in the answer.
+        url:
+          type: string
+          description: Relative path to the chat in the web interface.
+          example: /chats?view=split&chat_id=42
+
+    AssistantAnswer:
+      type: object
+      required: [answer, chats, tools_used, degraded, history_truncated]
+      properties:
+        answer:
+          type: string
+        chats:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssistantChatCard'
+        tools_used:
+          type: array
+          description: Names of the tools used for this answer, without duplicates.
+          items:
+            type: string
+        degraded:
+          type: boolean
+          description: "`true` when message search worked in fallback mode and may have missed results."
+        history_truncated:
+          type: boolean
+          description: "`true` when the server dropped the oldest `history` turns."
+
+    CreateAPITokenRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Token name, 1 to 128 characters after trimming whitespace.
+        expires_in_days:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: >-
+            Lifetime in days, up to `API_TOKEN_MAX_TTL` (90 days by default).
+            When omitted, the token is valid for 30 days, or for
+            `API_TOKEN_MAX_TTL` if that is shorter.
+
+    CreatedAPIToken:
+      type: object
+      required: [id, name, token, expires_at, created_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        token:
+          type: string
+          description: Token secret. Shown only once.
+          example: tca_<secret>
+        expires_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+
+    APIToken:
+      type: object
+      required: [id, name, user_id, expires_at, last_used_at, revoked_at, created_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        user_id:
+          type: integer
+          format: int64
+          description: Owner of the token.
+        expires_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: Last use, updated at most once a minute; `null` if never used.
+        revoked_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+
+    MCPRequest:
+      type: object
+      description: JSON-RPC 2.0 request or notification defined by the MCP specification.
+      required: [jsonrpc, method]
+      properties:
+        jsonrpc:
+          type: string
+          enum: ['2.0']
+        id:
+          description: String or integer; omitted in notifications.
+          oneOf:
+            - type: string
+            - type: integer
+        method:
+          type: string
+          example: tools/list
+        params:
+          type: object
+          additionalProperties: true
+
+    MCPResponse:
+      type: object
+      description: JSON-RPC 2.0 response with either `result` or `error`.
+      required: [jsonrpc, id]
+      properties:
+        jsonrpc:
+          type: string
+          enum: ['2.0']
+        id:
+          oneOf:
+            - type: string
+            - type: integer
+        result:
+          type: object
+          additionalProperties: true
+          description: >-
+            Method result. For `tools/call` it contains `content` with JSON text
+            and, when the tool failed, `isError: true`.
+        error:
+          type: object
+          description: Protocol error, for example an unknown method.
+          required: [code, message]
+          properties:
+            code:
+              type: integer
+            message:
+              type: string
 
     RiskLevel:
       type: string

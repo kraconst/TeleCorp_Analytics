@@ -9,7 +9,6 @@ import {
   KeyRound,
   LoaderCircle,
   QrCode,
-  RefreshCw,
   Smartphone,
   XCircle,
 } from 'lucide-react';
@@ -68,12 +67,12 @@ export function AccountConnectDialog({
   companyId,
   account,
   onClose,
-  onSyncNow,
+  onViewImport,
 }: {
   companyId: number;
   account?: Account;
   onClose: () => void;
-  onSyncNow?: (account: Account) => void;
+  onViewImport?: (account: Account) => void;
 }) {
   const queryClient = useQueryClient();
   const { showToast } = useToast();
@@ -90,6 +89,7 @@ export function AccountConnectDialog({
     queryKey: statusKey,
     queryFn: ({ signal }) => getAccountConnectStatus(companyId, account!.id, signal),
     enabled: Boolean(account),
+    refetchOnMount: 'always',
     refetchInterval: (query) => {
       const current = query.state.data?.state;
       return current === 'waiting_qr' || current === 'code_required' || current === '2fa_required'
@@ -205,7 +205,7 @@ export function AccountConnectDialog({
       description={account ? `${displayUsername(account.username)} · ${account.phone}` : undefined}
     >
       <div className="space-y-4 p-5">
-        {statusQuery.isLoading ? (
+        {statusQuery.isLoading || (statusQuery.isFetching && currentState?.state === 'active' && account?.status !== 'active') ? (
           <LoadingState label="Проверяем состояние подключения…" />
         ) : statusQuery.isError ? (
           <ErrorState
@@ -368,19 +368,19 @@ export function AccountConnectDialog({
                 Аккаунт успешно подключён
               </h3>
               <p className="mt-1 text-xs leading-5 text-stone-600">
-                Сессия сохранена на сервере в зашифрованном виде. Можно запускать синхронизацию диалогов.
+                Сессия сохранена. Первый импорт запускается автоматически после подключения нового аккаунта.
               </p>
             </div>
             <div className="flex flex-wrap justify-center gap-2 pt-2">
-              {account && onSyncNow && (
+              {account && onViewImport && (
                 <Button
                   size="sm"
                   onClick={() => {
                     onClose();
-                    onSyncNow(account);
+                    onViewImport(account);
                   }}
                 >
-                  <RefreshCw className="size-4" /> Синхронизировать сейчас
+                  Первый импорт
                 </Button>
               )}
               <Button variant="secondary" size="sm" onClick={onClose}>

@@ -21,19 +21,29 @@ import (
 	"github.com/kraconst/GO_server/internal/ai"
 	"github.com/kraconst/GO_server/internal/config"
 	"github.com/kraconst/GO_server/internal/handler"
+	"github.com/kraconst/GO_server/internal/mcp"
+	"github.com/kraconst/GO_server/internal/search/opensearch"
 	"github.com/kraconst/GO_server/internal/storage/postgres"
 	"github.com/kraconst/GO_server/internal/telegram"
 	"github.com/kraconst/GO_server/internal/usecase"
+	"github.com/kraconst/GO_server/internal/usecase/readtools"
 )
 
 const (
 	// workerStopTimeout — сколько ждать фоновые воркеры после отмены их контекста:
 	// отмена сразу прерывает AI-запрос, поэтому фиксированных 5s достаточно.
 	workerStopTimeout = 5 * time.Second
-	// requestReserve — запас сверх AI_TIMEOUT для синхронного generate (RFC 02, Q4).
+	// requestReserve — запас сверх самого долгого синхронного AI-запроса (RFC 02, Q4; RFC 10).
 	requestReserve = 5 * time.Second
 	// healthCheckTimeout — предел проверки подключения к БД в GET /health (RFC 06).
 	healthCheckTimeout = 2 * time.Second
+	// searchClientTimeout — http.Client.Timeout адаптеров OpenSearch и эмбеддингов (RFC 09).
+	searchClientTimeout = 30 * time.Second
+	// searchStartupTimeout — предел создания индекса при старте: при ошибке поиск
+	// деградирует, а воркер индексации повторяет попытку.
+	searchStartupTimeout = 10 * time.Second
+	// searchIndexerInterval — период опроса outbox воркером индексации (RFC 09).
+	searchIndexerInterval = 5 * time.Second
 )
 
 type noReplyAlertChecker interface {
@@ -128,6 +138,10 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("AI client configuration failed: %w", err)
 	}
+	searchIndex, searchEmbedder, err := newSearchBackends(cfg.Search, cfg.Embedding)
+	if err != nil {
+		return fmt.Errorf("search configuration failed: %w", err)
+	}
 
 	employeeRepo := postgres.NewEmployeeStorage(db)
 	messageRepo := postgres.NewMessageStorage(db)
@@ -154,6 +168,9 @@ func run(ctx context.Context, args []string) error {
 		usecase.AIAnalysisHandler(alertUsecase.ApplyAIAnalysis), cfg.AI.MaxMessages,
 	)
 	userUsecase := usecase.NewUserUsecase(userRepo, employeeRepo)
+	// Поиск собирается всегда: без OpenSearch режим auto отвечает через PostgreSQL (RFC 09, критерий 4).
+	searchUsecase := usecase.NewSearchUsecase(postgres.NewSearchStorage(db), accountRepo, searchIndex, searchEmbedder)
+	searchUsecase.SetAccessLogRepository(postgres.NewAccessLogStorage(db))
 	var authUsecase *usecase.AuthUsecase
 	if cfg.Auth.JWTSecret != "" {
 		authTokens, err := usecase.NewJWT(cfg.Auth.JWTSecret, cfg.Auth.JWTTTL)
@@ -176,7 +193,32 @@ func run(ctx context.Context, args []string) error {
 		userUsecase,
 	)
 	h.SetAuth(authUsecase, cfg.Auth.Required, cfg.Auth.CORSAllowedOrigins)
+	if authUsecase != nil {
+		h.SetEmailVerification(usecase.NewEmailVerificationUsecase(authUsecase, userRepo, newSMTPEmailSender(cfg.Email)))
+	}
 	h.SetHealthChecker(healthChecker(db, healthCheckTimeout))
+	h.SetSearch(searchUsecase)
+	// Одни и те же инструменты и пределы у ассистента и MCP (RFC 10).
+	tools := readtools.Dependencies{
+		Chats:           chatUsecase,
+		Messages:        messageUsecase,
+		Search:          searchUsecase,
+		Alerts:          alertUsecase,
+		Dashboard:       accountDailyStatsUsecase,
+		MaxContentChars: cfg.AI.MaxChars,
+	}
+	assistant, err := newAssistant(cfg.AI, cfg.Assistant, tools, contactRepo)
+	if err != nil {
+		return fmt.Errorf("assistant configuration failed: %w", err)
+	}
+	h.SetAssistant(assistant)
+	// requestBudget — WriteTimeout и время graceful shutdown: синхронные generate и
+	// запрос к ассистенту успевают завершиться.
+	requestBudget := httpRequestBudget(cfg.AI.Timeout, cfg.Assistant.Timeout)
+	// /tokens работает и при выключенном MCP: ранее выпущенные токены можно посмотреть и отозвать.
+	apiTokens := usecase.NewAPITokenUsecase(postgres.NewAPITokenStorage(db), usecase.APITokenOptions{MaxTTL: cfg.MCP.TokenMaxTTL})
+	h.SetAPITokens(apiTokens)
+	mountMCP(h, cfg.MCP, tools, apiTokens, requestBudget)
 	// appCtx отделён от сигнального ctx, чтобы srv.Shutdown успел завершить in-flight HTTP-запросы
 	// в пределах requestBudget, и только потом cancelApp() останавливал фоновые воркеры.
 	appCtx, cancelApp := context.WithCancel(context.Background())
@@ -200,15 +242,28 @@ func run(ctx context.Context, args []string) error {
 	}
 	h.SetAccountConnect(usecase.NewAccountConnectUsecase(accountRepo, connector, locks))
 	client, err := telegram.NewSyncClient(cfg.Telegram, accountRepo)
+	// syncer и syncStorage создаются до проверки клиента: маршруты first import отвечают
+	// корректной ошибкой и без Telegram, а outbox индексации включается до запуска воркеров.
+	syncStorage := postgres.NewTelegramSyncStorage(db)
+	if searchIndex != nil {
+		// До запуска sync-воркеров: каждое новое сообщение попадает в outbox индексации
+		// в той же транзакции, что и вставка (RFC 09, «Транзакционность»).
+		syncStorage.EnableSearchOutbox()
+	}
+	syncer := usecase.NewSyncUsecase(syncStorage, client, usecase.SyncOptions{
+		OnChatUpdated: summaryUsecase.Enqueue,
+		Locks:         locks,
+	})
+	h.SetAccountSync(syncer)
 	if err != nil {
 		slog.Warn("Telegram sync disabled", "error", err)
 	} else {
-		syncer := usecase.NewSyncUsecase(postgres.NewTelegramSyncStorage(db), client, usecase.SyncOptions{
-			OnChatUpdated: summaryUsecase.Enqueue,
-			Locks:         locks,
-		})
-		h.SetAccountSync(syncer)
 		workers.Go(func() { syncer.RunNotifications(appCtx) })
+		workers.Go(func() {
+			syncer.RunFirstImports(appCtx, func(account usecase.SyncAccountRef, result usecase.SyncResult, err error) {
+				reportTelegramSync(h.Metrics(), account, result, err)
+			})
+		})
 		if cfg.Telegram.SyncEnabled {
 			workers.Go(func() {
 				syncer.RunWorker(appCtx, cfg.Telegram.SyncInterval, func(account usecase.SyncAccountRef, result usecase.SyncResult, err error) {
@@ -219,10 +274,6 @@ func run(ctx context.Context, args []string) error {
 			log.Print("Telegram scheduled sync disabled; manual sync is available")
 		}
 	}
-
-	// requestBudget — WriteTimeout и время graceful shutdown: синхронный generate
-	// успевает завершиться (AI_TIMEOUT ≤ 5m гарантирует config, переполнения нет).
-	requestBudget := cfg.AI.Timeout + requestReserve
 
 	// В release-режиме gin не печатает таблицу маршрутов текстом, и stdout остаётся чистым JSON.
 	gin.SetMode(gin.ReleaseMode)
@@ -242,6 +293,11 @@ func run(ctx context.Context, args []string) error {
 		runNoReplyAlertWorker(appCtx, alertUsecase, cfg.Alerts.CheckInterval)
 		log.Println("No-reply alert worker stopped")
 	})
+	// Воркер индексации запускается, только когда задан OPENSEARCH_URL (RFC 09, «Фоновые задачи»).
+	if searchIndex != nil {
+		ensureSearchIndex(ctx, searchUsecase, searchStartupTimeout)
+		workers.Go(func() { searchUsecase.RunIndexer(appCtx, searchIndexerInterval) })
+	}
 
 	serveDone := make(chan error, 1)
 	go func() {
@@ -358,7 +414,131 @@ func newSummarizer(cfg config.AIConfig) (usecase.ChatSummarizer, error) {
 	return client, nil
 }
 
-// baseHost возвращает только host base URL (без пути); URL уже проверен ai.NewClient.
+// httpRequestBudget — время на самый долгий синхронный HTTP-запрос: генерацию саммари или
+// ответ ассистента. Оба таймаута ограничены 5m в config, переполнения нет.
+func httpRequestBudget(aiTimeout, assistantTimeout time.Duration) time.Duration {
+	return max(aiTimeout, assistantTimeout) + requestReserve
+}
+
+// newAssistant собирает AI-ассистента (RFC 10). Без AI_API_KEY или модели возвращает nil:
+// маршрут отвечает 503, сервер работает. AI_TIMEOUT ограничивает одно обращение к LLM,
+// AI_MAX_CHARS — размер результата одного инструмента. Ключ не логируется.
+func newAssistant(aiCfg config.AIConfig, cfg config.AssistantConfig, deps readtools.Dependencies, names usecase.AssistantContactNames) (*usecase.AssistantUsecase, error) {
+	if !aiCfg.Enabled() {
+		log.Println("AI-ассистент отключён: AI_API_KEY не задан")
+		return nil, nil
+	}
+	if strings.TrimSpace(cfg.Model) == "" {
+		log.Println("AI-ассистент отключён: не заданы ASSISTANT_MODEL и AI_MODEL")
+		return nil, nil
+	}
+	client, err := ai.NewClient(aiCfg.BaseURL, aiCfg.APIKey, cfg.Model, aiCfg.Timeout, aiCfg.MaxChars)
+	if err != nil {
+		return nil, err
+	}
+	deps.MaxContentChars = aiCfg.MaxChars
+	sessions := func() (usecase.AssistantLLMSession, error) {
+		session, err := client.NewAssistantSession()
+		if err != nil {
+			return nil, err
+		}
+		return session, nil
+	}
+	assistant := usecase.NewAssistantUsecase(readtools.NewCatalog(deps), sessions, usecase.AssistantOptions{
+		Timeout:            cfg.Timeout,
+		MaxSteps:           cfg.MaxSteps,
+		MaxHistoryMessages: cfg.MaxHistoryMessages,
+		MaxHistoryChars:    cfg.MaxHistoryChars,
+	})
+	assistant.SetContactNames(names)
+	log.Printf("AI-ассистент включён: model=%s, base=%s", cfg.Model, baseHost(aiCfg.BaseURL))
+	return assistant, nil
+}
+
+// mountMCP подключает MCP-сервер к /mcp (RFC 10, этап B). AI-ключ для него не нужен. При
+// MCP_ENABLED=false маршрут отвечает 404.
+func mountMCP(h *handler.Handler, cfg config.MCPConfig, tools readtools.Dependencies, tokens handler.APITokenAuthenticator, requestBudget time.Duration) {
+	if !cfg.Enabled {
+		log.Println("MCP отключён: MCP_ENABLED=false")
+		return
+	}
+	server := mcp.NewHandler(readtools.NewCatalog(tools), mcp.Options{ToolTimeout: mcpToolTimeout(requestBudget)})
+	h.SetMCP(server, tokens, cfg.AllowedOrigins)
+	log.Println("MCP включён: /mcp")
+}
+
+// mcpToolTimeout оставляет запас до WriteTimeout, чтобы клиент получил ответ о таймауте инструмента.
+func mcpToolTimeout(requestBudget time.Duration) time.Duration {
+	return min(mcp.DefaultToolTimeout, requestBudget-requestReserve)
+}
+
+// newSearchBackends собирает адаптеры поиска (RFC 09). Без OPENSEARCH_URL оба результата —
+// литеральный nil: поиск идёт через PostgreSQL, эмбеддер не создаётся, даже если ключ задан.
+// Эмбеддер создаётся только при включённых эмбеддингах, и только тогда модель и размерность
+// передаются OpenSearch (иначе индекс "<prefix>-text" без векторов). Ошибка конфигурации
+// адаптера возвращается, как у ai.NewClient. В лог попадают только host и имя индекса.
+func newSearchBackends(search config.SearchConfig, emb config.EmbeddingConfig) (usecase.MessageSearchIndex, usecase.EmbeddingClient, error) {
+	if !search.Enabled() {
+		log.Println("search: OpenSearch disabled, PostgreSQL fallback")
+		return nil, nil, nil
+	}
+	indexCfg := opensearch.Config{
+		URL:         search.URL,
+		Username:    search.Username,
+		Password:    search.Password,
+		IndexPrefix: search.Index,
+		Timeout:     searchClientTimeout,
+	}
+	var embedder usecase.EmbeddingClient
+	if emb.Enabled() {
+		client, err := ai.NewEmbeddingClient(emb.BaseURL, emb.APIKey, emb.Model, emb.Dimensions, searchClientTimeout)
+		if err != nil {
+			return nil, nil, fmt.Errorf("embedding client: %w", err)
+		}
+		embedder = client
+		indexCfg.EmbeddingModel = emb.Model
+		indexCfg.Dimensions = emb.Dimensions
+	}
+	index, err := opensearch.New(indexCfg)
+	if err != nil {
+		return nil, nil, fmt.Errorf("OpenSearch client: %w", err)
+	}
+	slog.Info("search: OpenSearch enabled",
+		"host", baseHost(search.URL),
+		"index", index.IndexName(),
+		"vectors", index.VectorsEnabled(),
+	)
+	if embedder != nil {
+		slog.Info("search: embeddings enabled",
+			"model", emb.Model,
+			"dimensions", emb.Dimensions,
+			"host", baseHost(emb.BaseURL),
+		)
+	} else {
+		log.Println("search: embeddings disabled (empty EMBEDDING_API_KEY/AI_API_KEY or EMBEDDING_MODEL=none), vector search unavailable")
+	}
+	return index, embedder, nil
+}
+
+// searchIndexEnsurer — узкий контракт *usecase.SearchUsecase для создания индекса при старте.
+type searchIndexEnsurer interface {
+	EnsureIndex(ctx context.Context) error
+}
+
+// ensureSearchIndex создаёт индекс при старте не дольше timeout. Ошибка не останавливает
+// сервер: поиск в auto деградирует, а воркер индексации повторяет создание индекса.
+func ensureSearchIndex(ctx context.Context, s searchIndexEnsurer, timeout time.Duration) {
+	ensureCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := s.EnsureIndex(ensureCtx); err != nil {
+		slog.Warn("search: OpenSearch index is not ready, search degrades until the indexer retries", "error", err)
+		return
+	}
+	slog.Info("search: OpenSearch index ready")
+}
+
+// baseHost возвращает только host base URL (без пути и учётных данных); URL уже
+// проверен конструктором клиента (ai.NewClient, ai.NewEmbeddingClient, opensearch.New).
 func baseHost(raw string) string {
 	if raw == "" {
 		raw = ai.DefaultBaseURL

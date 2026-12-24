@@ -16,13 +16,21 @@ import (
 )
 
 type TelegramSyncStorage struct {
-	db *sqlx.DB
+	db           *sqlx.DB
+	searchOutbox bool
 }
 
 var _ usecase.SyncRepository = (*TelegramSyncStorage)(nil)
 
 func NewTelegramSyncStorage(db *sqlx.DB) *TelegramSyncStorage {
 	return &TelegramSyncStorage{db: db}
+}
+
+// EnableSearchOutbox makes ImportDialog add every newly inserted message to
+// search_index_outbox in the same transaction (RFC 09). It is disabled by
+// default and must be called during assembly, before the storage is used.
+func (s *TelegramSyncStorage) EnableSearchOutbox() {
+	s.searchOutbox = true
 }
 
 type syncAccountRow struct {
@@ -32,10 +40,15 @@ type syncAccountRow struct {
 
 func (s *TelegramSyncStorage) ListSyncAccounts(ctx context.Context) ([]usecase.SyncAccountRef, error) {
 	const query = `
-		SELECT company_id, id
-		FROM accounts
-		WHERE status = $1 AND octet_length(session) > 0
-		ORDER BY company_id, id
+		SELECT a.company_id, a.id
+		FROM accounts a
+		WHERE a.status = $1 AND octet_length(a.session) > 0
+		  AND NOT EXISTS (
+			SELECT 1 FROM account_first_imports i
+			WHERE i.company_id = a.company_id AND i.account_id = a.id
+			  AND i.status <> 'succeeded'
+		  )
+		ORDER BY a.company_id, a.id
 	`
 	var rows []syncAccountRow
 	if err := s.db.SelectContext(ctx, &rows, query, domain.StatusActive); err != nil {
@@ -95,11 +108,11 @@ func (s *TelegramSyncStorage) ImportDialog(ctx context.Context, companyID, accou
 	if err != nil {
 		return result, err
 	}
-	chatID, err := importTelegramChat(ctx, tx, accountID, contactID)
+	chatID, newChat, err := importTelegramChat(ctx, tx, accountID, contactID)
 	if err != nil {
 		return result, err
 	}
-	inserted, last, err := importTelegramMessages(ctx, tx, accountID, chatID, location, newContact, messages)
+	inserted, last, err := importTelegramMessages(ctx, tx, companyID, accountID, chatID, location, newContact, s.searchOutbox, messages)
 	if err != nil {
 		return result, err
 	}
@@ -112,10 +125,13 @@ func (s *TelegramSyncStorage) ImportDialog(ctx context.Context, companyID, accou
 			return result, mapPgError(fmt.Errorf("update Telegram account activity: %w", err))
 		}
 	}
+	if err := recordFirstImportProgress(ctx, tx, companyID, accountID, newChat, inserted); err != nil {
+		return result, err
+	}
 	if err := tx.Commit(); err != nil {
 		return result, mapPgError(fmt.Errorf("commit Telegram dialog import: %w", err))
 	}
-	return usecase.SyncDialogResult{ChatID: chatID, NewMessages: inserted}, nil
+	return usecase.SyncDialogResult{ChatID: chatID, NewChat: newChat, NewMessages: inserted}, nil
 }
 
 func lockSyncAccount(ctx context.Context, tx *sqlx.Tx, companyID, accountID int64) (*time.Location, error) {
@@ -167,7 +183,7 @@ func importTelegramContact(ctx context.Context, tx *sqlx.Tx, companyID int64, di
 	return id, false, nil
 }
 
-func importTelegramChat(ctx context.Context, tx *sqlx.Tx, accountID, contactID int64) (int64, error) {
+func importTelegramChat(ctx context.Context, tx *sqlx.Tx, accountID, contactID int64) (int64, bool, error) {
 	const insert = `
 		INSERT INTO chats (account_id, contact_id)
 		VALUES ($1, $2)
@@ -177,19 +193,19 @@ func importTelegramChat(ctx context.Context, tx *sqlx.Tx, accountID, contactID i
 	var id int64
 	err := tx.GetContext(ctx, &id, insert, accountID, contactID)
 	if err == nil {
-		return id, nil
+		return id, true, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return 0, mapPgError(fmt.Errorf("insert Telegram chat: %w", err))
+		return 0, false, mapPgError(fmt.Errorf("insert Telegram chat: %w", err))
 	}
 	const selectChat = `SELECT id FROM chats WHERE account_id = $1 AND contact_id = $2 FOR UPDATE`
 	if err := tx.GetContext(ctx, &id, selectChat, accountID, contactID); err != nil {
-		return 0, mapPgError(fmt.Errorf("lock Telegram chat: %w", err))
+		return 0, false, mapPgError(fmt.Errorf("lock Telegram chat: %w", err))
 	}
-	return id, nil
+	return id, false, nil
 }
 
-func importTelegramMessages(ctx context.Context, tx *sqlx.Tx, accountID, chatID int64, location *time.Location, newContact bool, messages []domain.Message) (int, time.Time, error) {
+func importTelegramMessages(ctx context.Context, tx *sqlx.Tx, companyID, accountID, chatID int64, location *time.Location, newContact, searchOutbox bool, messages []domain.Message) (int, time.Time, error) {
 	var first, last time.Time
 	inserted := 0
 	daily := make(map[string]*domain.AccountDailyStats)
@@ -201,6 +217,11 @@ func importTelegramMessages(ctx context.Context, tx *sqlx.Tx, accountID, chatID 
 		}
 		if id == 0 {
 			continue
+		}
+		if searchOutbox {
+			if err := enqueueSearchMessage(ctx, tx, companyID, id); err != nil {
+				return 0, time.Time{}, err
+			}
 		}
 		inserted++
 		if first.IsZero() || msg.SentAt.Before(first) {
@@ -239,6 +260,20 @@ func importTelegramMessages(ctx context.Context, tx *sqlx.Tx, accountID, chatID 
 		}
 	}
 	return inserted, last, nil
+}
+
+// enqueueSearchMessage queues a freshly inserted message for search indexing
+// inside the import transaction, so a rolled back import leaves no event.
+func enqueueSearchMessage(ctx context.Context, tx *sqlx.Tx, companyID, messageID int64) error {
+	const query = `
+		INSERT INTO search_index_outbox (company_id, message_id)
+		VALUES ($1, $2)
+		ON CONFLICT (message_id) DO NOTHING
+	`
+	if _, err := tx.ExecContext(ctx, query, companyID, messageID); err != nil {
+		return mapPgError(fmt.Errorf("enqueue message for search indexing: %w", err))
+	}
+	return nil
 }
 
 func refreshAccountDailyMetrics(ctx context.Context, tx *sqlx.Tx, accountID int64, days []string, location *time.Location) error {

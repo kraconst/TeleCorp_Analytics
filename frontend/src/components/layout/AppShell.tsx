@@ -1,9 +1,11 @@
 import {
   BellRing,
+  KeyRound,
   LayoutDashboard,
   LogIn,
   LogOut,
   Menu,
+  MessageCircleQuestionMark,
   MessagesSquare,
   Settings,
   ShieldCheck,
@@ -20,23 +22,29 @@ import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { ErrorState, LoadingState } from '@/components/ui/States';
 import { AuthDialog, AuthRequiredScreen } from '@/features/auth/AuthDialog';
+import { AcceptInviteScreen, useInviteFromLink } from '@/features/auth/AcceptInviteScreen';
 import { CompanySettingsDialog } from '@/features/company/CompanySettingsDialog';
+import { OnboardingLauncher } from '@/features/onboarding/OnboardingLauncher';
 import { DisconnectedAccountsBanner } from './DisconnectedAccountsBanner';
 
 const navigation = [
   { to: '/chats', label: 'Чаты', icon: MessagesSquare, roles: ['owner', 'manager'] },
+  { to: '/assistant', label: 'AI-помощник', icon: MessageCircleQuestionMark, roles: ['owner', 'manager'] },
   { to: '/dashboard', label: 'Дашборд', icon: LayoutDashboard, roles: ['owner'] },
   { to: '/alerts', label: 'Алерты', icon: BellRing, roles: ['owner', 'manager'] },
   { to: '/accounts', label: 'Аккаунты', icon: WalletCards, roles: ['owner', 'manager'] },
   { to: '/employees', label: 'Сотрудники', icon: UsersRound, roles: ['owner'] },
+  { to: '/tokens', label: 'API-токены', icon: KeyRound, roles: ['owner', 'manager'] },
 ] as const;
 
 const pageTitles: Record<string, string> = {
   '/chats': 'Рабочая зона чатов',
+  '/assistant': 'AI-помощник',
   '/dashboard': 'Состояние отдела',
   '/alerts': 'Очередь алертов',
   '/accounts': 'Telegram-аккаунты',
   '/employees': 'Сотрудники',
+  '/tokens': 'API-токены',
 };
 
 export function AppShell() {
@@ -52,8 +60,9 @@ export function AppShell() {
     setAuthDialogOpen,
     logout,
   } = useDevSession();
+  const invitation = useInviteFromLink();
   const location = useLocation();
-  const canQuery = !authLoading && !authCheckError && (!authRequired || isAuthenticated);
+  const canQuery = !invitation.token && !authLoading && !authCheckError && (!authRequired || isAuthenticated);
   const accounts = useAccounts(session.companyId, canQuery);
   const alerts = useAlerts(session.companyId, { resolved: 'false' }, canQuery);
   const managerEmployeeId = session.role === 'manager' ? (session.employeeId ?? undefined) : undefined;
@@ -65,10 +74,14 @@ export function AppShell() {
   const company = useCompany(session.companyId, canQuery);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const isChats = location.pathname === '/chats';
+  const hasOwnScroll = location.pathname === '/chats' || location.pathname === '/assistant';
   const visibleNavigation = navigation.filter((item) => (item.roles as readonly string[]).includes(session.role));
   const visibleChatIds = new Set((scopedChats.data ?? []).map((chat) => chat.id));
   const visibleAlertCount = (alerts.data ?? []).filter((alert) => session.role === 'owner' || visibleChatIds.has(alert.chat_id)).length;
+
+  if (invitation.token) {
+    return <AcceptInviteScreen key={invitation.token} token={invitation.token} onClose={invitation.close} />;
+  }
 
   if (authLoading) {
     return <LoadingState label="Проверяем сессию…" className="h-dvh" />;
@@ -164,6 +177,9 @@ export function AppShell() {
           </div>
           {isAuthenticated && authUser ? (
             <div className="flex items-center gap-2">
+              {authUser.role === 'owner' && (
+                <OnboardingLauncher key={`${authUser.company_id}:${authUser.id}`} owner={authUser} />
+              )}
               <div className="hidden items-center gap-2 rounded-lg border border-stone-200 bg-stone-50 px-3 py-1.5 sm:flex">
                 <span className="max-w-44 truncate text-xs font-medium text-stone-700">
                   {authUser.email}
@@ -190,7 +206,7 @@ export function AppShell() {
           error={accounts.error?.message}
           onRetry={() => void accounts.refetch()}
         />
-        <main className={cn('min-h-0 min-w-0 flex-1', isChats ? 'overflow-hidden' : 'overflow-y-auto')}>
+        <main className={cn('min-h-0 min-w-0 flex-1', hasOwnScroll ? 'overflow-hidden' : 'overflow-y-auto')}>
           <Suspense fallback={<LoadingState label="Загружаем раздел…" className="h-full" />}>
             <Outlet />
           </Suspense>

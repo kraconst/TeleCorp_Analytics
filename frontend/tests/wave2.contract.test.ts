@@ -10,7 +10,7 @@ import {
   syncAccount,
 } from '@/api/accounts';
 import { listAlerts } from '@/api/alerts';
-import { getMe, inviteManager, loginUser, registerCompany } from '@/api/auth';
+import { acceptInvite, confirmRegistration, getMe, inviteManager, loginUser, registerCompany, resendRegistrationCode } from '@/api/auth';
 import { listChats } from '@/api/chats';
 import { ApiError, clearAuthToken, setAuthToken } from '@/api/client';
 import { updateCompany } from '@/api/company';
@@ -19,12 +19,28 @@ import { server } from './server';
 afterEach(() => clearAuthToken());
 
 describe('Wave 2 frontend-to-backend contracts', () => {
-  it('handles register, login, /me, and manager invite with JWT header', async () => {
+  it('handles signup verification, login, /me, and emailed manager invitations', async () => {
+    const pending = {
+      verification_token: 'verification-token',
+      masked_email: 'o***@alfa.ru',
+      expires_at: '2026-12-01T00:10:00Z',
+      resend_at: '2026-12-01T00:01:00Z',
+    };
     server.use(
       http.post('*/api/auth/register', async ({ request }) => {
         const body = (await request.json()) as Record<string, unknown>;
         expect(body.company_name).toBe('ООО Альфа');
         expect(body.no_reply_threshold).toBe(7_200_000_000_000);
+        return HttpResponse.json(pending, { status: 202 });
+      }),
+      http.post('*/api/auth/register/resend', async ({ request }) => {
+        expect(request.headers.get('authorization')).toBeNull();
+        expect(await request.json()).toEqual({ verification_token: pending.verification_token, email: 'owner2@alfa.ru' });
+        return HttpResponse.json({ ...pending, masked_email: 'o***2@alfa.ru' }, { status: 202 });
+      }),
+      http.post('*/api/auth/register/confirm', async ({ request }) => {
+        expect(request.headers.get('authorization')).toBeNull();
+        expect(await request.json()).toEqual({ verification_token: pending.verification_token, code: '012345' });
         return HttpResponse.json(
           {
             token: 'tok-reg',
@@ -51,22 +67,27 @@ describe('Wave 2 frontend-to-backend contracts', () => {
       }),
       http.post('*/api/users/invite', async ({ request }) => {
         expect(request.headers.get('authorization')).toBe('Bearer tok-login');
-        const body = (await request.json()) as Record<string, unknown>;
-        expect(body.employee_id).toBe(12);
-        return HttpResponse.json(
-          { id: 9, email: 'mgr@alfa.ru', role: 'manager', employee_id: 12 },
-          { status: 201 },
-        );
+        expect(await request.json()).toEqual({ email: 'mgr@alfa.ru', employee_id: 12 });
+        return HttpResponse.json({ sent: true }, { status: 202 });
+      }),
+      http.post('*/api/auth/invite/accept', async ({ request }) => {
+        expect(request.headers.get('authorization')).toBeNull();
+        expect(await request.json()).toEqual({ token: 'invite-token', password: 'manager-new-password' });
+        return HttpResponse.json({ token: 'tok-manager', user: { id: 9, email: 'mgr@alfa.ru', role: 'manager', employee_id: 12 } });
       }),
     );
 
-    const registered = await registerCompany({
+    const challenge = await registerCompany({
       company_name: 'ООО Альфа',
       owner_name: 'Анна',
       email: 'owner@alfa.ru',
       password: 'password123',
       no_reply_threshold: 7_200_000_000_000,
     });
+    expect(challenge).toEqual(pending);
+    const corrected = await resendRegistrationCode(challenge.verification_token, 'owner2@alfa.ru');
+    expect(corrected.masked_email).toBe('o***2@alfa.ru');
+    const registered = await confirmRegistration(corrected.verification_token, '012345');
     expect(registered.token).toBe('tok-reg');
     expect(registered.company.noReplyThresholdMinutes).toBe(120);
 
@@ -76,8 +97,8 @@ describe('Wave 2 frontend-to-backend contracts', () => {
     const me = await getMe();
     expect(me.company.noReplyThresholdMinutes).toBe(60);
 
-    const invited = await inviteManager({ email: 'mgr@alfa.ru', password: 'password123', employee_id: 12 });
-    expect(invited).toEqual({ id: 9, email: 'mgr@alfa.ru', role: 'manager', employee_id: 12 });
+    expect(await inviteManager({ email: 'mgr@alfa.ru', employee_id: 12 })).toEqual({ sent: true });
+    expect(await acceptInvite('invite-token', 'manager-new-password')).toMatchObject({ token: 'tok-manager', user: { role: 'manager' } });
   });
 
   it('handles Telegram connect flow, disconnect, sync partial error, and account metrics', async () => {

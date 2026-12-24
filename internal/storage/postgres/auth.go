@@ -19,6 +19,17 @@ func (s *UserStorage) Register(ctx context.Context, company domain.Company, empl
 	}
 	defer tx.Rollback()
 
+	registeredCompany, registeredOwner, err := registerTx(ctx, tx, company, employee, owner)
+	if err != nil {
+		return domain.Company{}, domain.User{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return domain.Company{}, domain.User{}, authStorageError("commit registration", err)
+	}
+	return registeredCompany, registeredOwner, nil
+}
+
+func registerTx(ctx context.Context, tx *sqlx.Tx, company domain.Company, employee domain.Employee, owner domain.User) (domain.Company, domain.User, error) {
 	createdAt := company.CreatedAt
 	if createdAt.IsZero() {
 		createdAt = time.Now().UTC()
@@ -49,9 +60,6 @@ func (s *UserStorage) Register(ctx context.Context, company domain.Company, empl
 	registeredOwner, err := insertUser(ctx, tx, owner)
 	if err != nil {
 		return domain.Company{}, domain.User{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return domain.Company{}, domain.User{}, authStorageError("commit registration", err)
 	}
 	return registeredCompany, registeredOwner, nil
 }
@@ -106,8 +114,7 @@ func (s *UserStorage) InviteManager(ctx context.Context, user domain.User) (doma
 		return domain.User{}, fmt.Errorf("%w: employee is inactive", domain.ErrValidation)
 	}
 
-	user.Role = domain.RoleManager
-	invited, err := insertUser(ctx, tx, user)
+	invited, err := insertManager(ctx, tx, user)
 	if err != nil {
 		return domain.User{}, err
 	}
@@ -115,6 +122,11 @@ func (s *UserStorage) InviteManager(ctx context.Context, user domain.User) (doma
 		return domain.User{}, authStorageError("commit invitation", err)
 	}
 	return invited, nil
+}
+
+func insertManager(ctx context.Context, tx *sqlx.Tx, user domain.User) (domain.User, error) {
+	user.Role = domain.RoleManager
+	return insertUser(ctx, tx, user)
 }
 
 func lockEmployeeActivity(ctx context.Context, tx *sqlx.Tx, companyID, employeeID int64) (bool, error) {

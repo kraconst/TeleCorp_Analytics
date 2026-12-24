@@ -89,7 +89,29 @@ func RunMigrations(ctx context.Context, db *sqlx.DB, migrationsDir string) error
 		return fmt.Errorf("create schema_migrations table: %w", err)
 	}
 
+	// These local Wave 3 migrations shipped under different filenames in
+	// development. Move only their exact ledger entries under the same lock.
+	renamed := map[string]string{
+		"000021_custom_alert_rules.up.sql":       "000017_custom_alert_rules.up.sql",
+		"000022_suggested_chat_tags.up.sql":      "000018_suggested_chat_tags.up.sql",
+		"000023_confirmed_personal_chats.up.sql": "000019_confirmed_personal_chats.up.sql",
+	}
 	for _, file := range upFiles {
+		if previous, ok := renamed[file]; ok {
+			// One atomic statement also handles databases with both names.
+			_, err := conn.ExecContext(ctx, `
+				WITH legacy AS (
+					DELETE FROM schema_migrations WHERE version = $1 RETURNING applied_at
+				)
+				INSERT INTO schema_migrations (version, applied_at)
+				SELECT $2, applied_at FROM legacy
+				ON CONFLICT (version) DO UPDATE
+				SET applied_at = LEAST(schema_migrations.applied_at, EXCLUDED.applied_at)
+			`, previous, file)
+			if err != nil {
+				return fmt.Errorf("rename migration %s to %s: %w", previous, file, mapPgError(err))
+			}
+		}
 		var count int
 		err := conn.GetContext(ctx, &count, "SELECT COUNT(*) FROM schema_migrations WHERE version = $1", file)
 		if err != nil {

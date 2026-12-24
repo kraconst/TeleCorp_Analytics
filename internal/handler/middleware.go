@@ -97,25 +97,21 @@ func cors(origins []string) gin.HandlerFunc {
 
 func (h *Handler) authenticate() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if publicAuthRoute(c.Request.Method, c.Request.URL.Path) {
+		// /mcp проверяет API-токен сам, в ServeMCP; JWT там не принимается.
+		if c.Request.URL.Path == mcpPath || publicAuthRoute(c.Request.Method, c.Request.URL.Path) {
 			c.Next()
 			return
 		}
-		headers := c.Request.Header.Values("Authorization")
-		if len(headers) == 0 && !h.authRequired {
+		if len(c.Request.Header.Values("Authorization")) == 0 && !h.authRequired {
 			c.Next()
 			return
 		}
-		if len(headers) != 1 || h.authUsecase == nil {
+		token, ok := bearerToken(c.Request.Header)
+		if !ok || h.authUsecase == nil {
 			unauthorized(c)
 			return
 		}
-		fields := strings.Fields(headers[0])
-		if len(fields) != 2 || !strings.EqualFold(fields[0], "Bearer") {
-			unauthorized(c)
-			return
-		}
-		claims, err := h.authUsecase.Authenticate(c.Request.Context(), fields[1])
+		claims, err := h.authUsecase.Authenticate(c.Request.Context(), token)
 		if errors.Is(err, domain.ErrInvalidCredentials) {
 			unauthorized(c)
 			return
@@ -131,9 +127,32 @@ func (h *Handler) authenticate() gin.HandlerFunc {
 	}
 }
 
+// bearerToken возвращает токен из единственного заголовка Authorization со схемой Bearer.
+func bearerToken(header http.Header) (string, bool) {
+	values := header.Values("Authorization")
+	if len(values) != 1 {
+		return "", false
+	}
+	fields := strings.Fields(values[0])
+	if len(fields) != 2 || !strings.EqualFold(fields[0], "Bearer") {
+		return "", false
+	}
+	return fields[1], true
+}
+
 func publicAuthRoute(method, path string) bool {
-	return method == http.MethodGet && (path == "/health" || path == "/metrics") ||
-		method == http.MethodPost && (path == "/auth/register" || path == "/auth/login")
+	if method == http.MethodGet {
+		return path == "/health" || path == "/metrics"
+	}
+	if method != http.MethodPost {
+		return false
+	}
+	switch path {
+	case "/auth/register", "/auth/register/confirm", "/auth/register/resend", "/auth/invite/accept", "/auth/login":
+		return true
+	default:
+		return false
+	}
 }
 
 func unauthorized(c *gin.Context) {
