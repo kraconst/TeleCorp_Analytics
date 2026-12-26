@@ -2340,8 +2340,12 @@ paths:
       summary: Preview a company metric or formula (owner only)
       description: >-
         The date range is inclusive and limited to 366 calendar days.
-        This preview uses dashboard metrics. `unanswered_chats` is a live count.
-        Average response time operands are measured in seconds.
+        Dates use company time. Without grouping or filters the preview uses dashboard metrics.
+        Employee grouping or filters count events within an assignment [from_time, to_time).
+        Unassigned events and confirmed personal chats are excluded from that calculation.
+        Response time is measured in seconds and attributed at the time of the reply.
+        `unanswered_chats` is a live count attributed to the current assignee.
+        More than 200 employees or 200 assignment rows returns 400.
       parameters:
         - $ref: '#/components/parameters/CompanyIDQuery'
       requestBody:
@@ -2352,7 +2356,7 @@ paths:
               $ref: '#/components/schemas/MetricPreviewRequest'
       responses:
         '200':
-          description: Total and optional threshold result
+          description: Total, optional threshold result, employee series and optional assignment history
           content:
             application/json:
               schema:
@@ -3998,6 +4002,16 @@ components:
             right:
               $ref: '#/components/schemas/MetricFormula'
 
+    MetricFilterIDs:
+      type: array
+      minItems: 1
+      maxItems: 200
+      uniqueItems: true
+      items:
+        type: integer
+        format: int64
+        minimum: 1
+
     MetricPreviewRequest:
       type: object
       additionalProperties: false
@@ -4014,8 +4028,18 @@ components:
           format: date
         group_by:
           type: string
-          enum: [none]
+          enum: [none, employee]
           default: none
+        filters:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          description: When both lists are supplied, assignments must match both filters.
+          properties:
+            employee_ids:
+              $ref: '#/components/schemas/MetricFilterIDs'
+            account_ids:
+              $ref: '#/components/schemas/MetricFilterIDs'
         metric:
           $ref: '#/components/schemas/MetricKey'
         formula:
@@ -4045,25 +4069,55 @@ components:
           type: number
           format: double
           nullable: true
-          description: Null when arithmetic produces no finite result.
+          description: Null for undefined arithmetic or an assignment-based average without measured replies.
         series:
           type: array
-          maxItems: 0
-          description: Always empty in the ungrouped preview.
+          maxItems: 200
+          description: One point per employee, empty for ungrouped queries.
           items:
             type: object
             required: [key, label, value]
             properties:
               key:
                 type: string
+                description: Decimal employee ID.
+                pattern: '^[1-9][0-9]*$'
               label:
                 type: string
+                description: Employee name.
               value:
                 type: number
                 format: double
+                nullable: true
+        assignments:
+          type: array
+          maxItems: 200
+          description: Only for employee grouping with exactly one account ID. Omitted when empty.
+          items:
+            $ref: '#/components/schemas/AssignmentMetrics'
         threshold_triggered:
           type: boolean
           description: Present when a threshold is supplied. A null total yields false.
+
+    AssignmentMetrics:
+      type: object
+      required: [account_id, employee_id, employee_name, from_time, to_time, messages_in, messages_out, active_chats, new_contacts, response_count, avg_response_seconds, unanswered_chats]
+      properties:
+        account_id: {type: integer, format: int64}
+        employee_id: {type: integer, format: int64}
+        employee_name: {type: string}
+        from_time: {type: string, format: date-time}
+        to_time: {type: string, format: date-time, nullable: true}
+        messages_in: {type: integer}
+        messages_out: {type: integer}
+        active_chats: {type: integer}
+        new_contacts: {type: integer}
+        response_count: {type: integer}
+        avg_response_seconds:
+          type: number
+          format: double
+          description: Zero when response_count is zero. Use the count to distinguish missing and instant replies.
+        unanswered_chats: {type: integer}
 
     AccountRating:
       type: object

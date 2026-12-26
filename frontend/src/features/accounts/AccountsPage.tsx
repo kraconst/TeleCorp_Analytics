@@ -176,6 +176,7 @@ function ReassignDialog({
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.accounts(companyId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.chatLists(companyId) }),
+        queryClient.invalidateQueries({ queryKey: ['analytics'] }),
       ]);
       showToast('Ответственный изменён');
       setEmployeeId('');
@@ -555,6 +556,7 @@ export function AccountsPage() {
       <AccountMetricsDialog
         key={`metrics-${metricsAccount?.id ?? 'closed'}`}
         companyId={session.companyId}
+        canViewAssignments={session.role === 'owner'}
         account={metricsAccount}
         onClose={() => setMetricsAccount(undefined)}
       />

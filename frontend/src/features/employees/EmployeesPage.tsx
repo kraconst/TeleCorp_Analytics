@@ -149,6 +149,7 @@ function DeactivateDialog({ companyId, employee, accounts, employees, ownerEmplo
         queryClient.invalidateQueries({ queryKey: queryKeys.employees(companyId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.accounts(companyId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.chatLists(companyId) }),
+        queryClient.invalidateQueries({ queryKey: ['analytics'] }),
       ]);
       showToast('Сотрудник деактивирован. История сохранена');
       onClose();

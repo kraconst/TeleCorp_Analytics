@@ -10,6 +10,134 @@ import (
 	"github.com/kraconst/GO_server/internal/usecase"
 )
 
+type employeePreviewRepo struct {
+	mockAccountDailyStatsRepo
+	read func(context.Context, int64, time.Time, time.Time, domain.MetricFilters) (*domain.EmployeeMetricRows, error)
+}
+
+func (r *employeePreviewRepo) GetEmployeeMetrics(ctx context.Context, id int64, from, to time.Time, filters domain.MetricFilters) (*domain.EmployeeMetricRows, error) {
+	return r.read(ctx, id, from, to, filters)
+}
+
+func TestPreviewMetric_EmployeeSeriesAndAssignmentDetails(t *testing.T) {
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	ctx := domain.WithAuthClaims(context.Background(), domain.AuthClaims{UserID: 2, CompanyID: 71, Role: domain.RoleOwner})
+	rows := &domain.EmployeeMetricRows{
+		Total: domain.AssignmentMetrics{MessagesIn: 4, MessagesOut: 3, ResponseCount: 3, AvgResponseSeconds: 10},
+		Employees: []domain.AssignmentMetrics{
+			{EmployeeID: 101, EmployeeName: "First", MessagesIn: 4, MessagesOut: 1, ResponseCount: 1},
+			{EmployeeID: 102, EmployeeName: "Second", MessagesOut: 2, ResponseCount: 2, AvgResponseSeconds: 15},
+			{EmployeeID: 103, EmployeeName: "Third"},
+		},
+		Assignments: []domain.AssignmentMetrics{{AccountID: 17, EmployeeID: 101}},
+	}
+	repo := &employeePreviewRepo{read: func(ctx context.Context, id int64, from, to time.Time, filters domain.MetricFilters) (*domain.EmployeeMetricRows, error) {
+		if _, ok := ctx.Deadline(); !ok || id != 71 || from != day || to != day || len(filters.AccountIDs) != 1 || filters.AccountIDs[0] != 17 {
+			t.Fatalf("unexpected employee query: %d %v %v %+v", id, from, to, filters)
+		}
+		return rows, nil
+	}}
+	uc := usecase.NewAccountDailyStatsUsecase(repo, nil)
+	input := usecase.MetricPreviewInput{
+		From: day, To: day, GroupBy: "employee", Filters: &domain.MetricFilters{AccountIDs: []int64{17}},
+		Formula: &domain.MetricFormula{Op: domain.MetricDivide,
+			Left: &domain.MetricFormula{Metric: domain.MetricMessagesOut}, Right: &domain.MetricFormula{Metric: domain.MetricMessagesIn}},
+		Threshold: &domain.MetricThreshold{Op: domain.MetricGreaterThan, Value: 0.5},
+	}
+	got, err := uc.PreviewMetric(ctx, 71, input)
+	if err != nil || got.Total == nil || *got.Total != 0.75 || got.ThresholdTriggered == nil || !*got.ThresholdTriggered ||
+		len(got.Series) != 3 || got.Series[0].Key != "101" || got.Series[0].Label != "First" ||
+		got.Series[0].Value == nil || *got.Series[0].Value != 0.25 || got.Series[1].Value != nil ||
+		len(got.Assignments) != 1 || got.Assignments[0].EmployeeID != 101 {
+		t.Fatalf("employee ratio: %+v, %v", got, err)
+	}
+	input.Metric, input.Formula = domain.MetricAvgResponseTime, nil
+	got, err = uc.PreviewMetric(ctx, 71, input)
+	if err != nil || got.Unit != "seconds" || got.Total == nil || *got.Total != 10 || len(got.Series) != 3 ||
+		got.Series[0].Value == nil || *got.Series[0].Value != 0 || got.Series[2].Value != nil {
+		t.Fatalf("weighted average, instant reply and missing average: %+v, %v", got, err)
+	}
+	input.GroupBy = "none"
+	rows.Total = domain.AssignmentMetrics{}
+	input.Threshold.Op = domain.MetricLessThan
+	got, err = uc.PreviewMetric(ctx, 71, input)
+	if err != nil || got.Total != nil || got.ThresholdTriggered == nil || *got.ThresholdTriggered ||
+		got.Series == nil || len(got.Series) != 0 || len(got.Assignments) != 0 {
+		t.Fatalf("empty filtered total: %+v, %v", got, err)
+	}
+}
+
+func TestPreviewMetric_OnlyQueriesCurrentOverdueWhenReferenced(t *testing.T) {
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	ctx := domain.WithAuthClaims(context.Background(), domain.AuthClaims{UserID: 2, CompanyID: 71, Role: domain.RoleOwner})
+	for _, tt := range []struct {
+		name    string
+		metric  domain.MetricKey
+		formula *domain.MetricFormula
+		want    bool
+	}{
+		{name: "historical", metric: domain.MetricMessagesIn},
+		{name: "current", metric: domain.MetricUnansweredChats, want: true},
+		{name: "nested current", want: true, formula: &domain.MetricFormula{
+			Op: domain.MetricAdd, Left: &domain.MetricFormula{Metric: domain.MetricMessagesIn},
+			Right: &domain.MetricFormula{Op: domain.MetricSubtract,
+				Left:  &domain.MetricFormula{Metric: domain.MetricUnansweredChats},
+				Right: &domain.MetricFormula{Metric: domain.MetricMessagesOut}},
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := &employeePreviewRepo{read: func(_ context.Context, _ int64, _, _ time.Time, filters domain.MetricFilters) (*domain.EmployeeMetricRows, error) {
+				if filters.IncludeCurrentOverdue != tt.want {
+					t.Fatalf("IncludeCurrentOverdue = %v, want %v", filters.IncludeCurrentOverdue, tt.want)
+				}
+				return &domain.EmployeeMetricRows{}, nil
+			}}
+			uc := usecase.NewAccountDailyStatsUsecase(repo, nil)
+			filters := &domain.MetricFilters{AccountIDs: []int64{17}, IncludeCurrentOverdue: !tt.want}
+			_, err := uc.PreviewMetric(ctx, 71, usecase.MetricPreviewInput{
+				From: day, To: day, GroupBy: "employee", Metric: tt.metric, Formula: tt.formula, Filters: filters,
+			})
+			if err != nil || filters.IncludeCurrentOverdue == tt.want {
+				t.Fatalf("query failed or modified input filters: %+v, %v", filters, err)
+			}
+		})
+	}
+}
+
+func TestPreviewMetric_EmployeeValidationAndAccess(t *testing.T) {
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	input := usecase.MetricPreviewInput{From: day, To: day, GroupBy: "employee", Metric: domain.MetricTotalMessages}
+	calls := 0
+	repo := &employeePreviewRepo{read: func(context.Context, int64, time.Time, time.Time, domain.MetricFilters) (*domain.EmployeeMetricRows, error) {
+		calls++
+		return nil, domain.ErrNotFound
+	}}
+	uc := usecase.NewAccountDailyStatsUsecase(repo, nil)
+	for _, claims := range []domain.AuthClaims{
+		{UserID: 2, CompanyID: 71, Role: domain.RoleManager},
+		{UserID: 3, CompanyID: 72, Role: domain.RoleOwner},
+	} {
+		ctx := domain.WithAuthClaims(context.Background(), claims)
+		if _, err := uc.PreviewMetric(ctx, 71, input); !errors.Is(err, domain.ErrForbidden) {
+			t.Fatalf("unexpected scope error: %v", err)
+		}
+	}
+	ctx := domain.WithAuthClaims(context.Background(), domain.AuthClaims{UserID: 2, CompanyID: 71, Role: domain.RoleOwner})
+	for _, filter := range []domain.MetricFilters{
+		{}, {EmployeeIDs: []int64{}}, {AccountIDs: []int64{-2}}, {EmployeeIDs: []int64{1, 1}},
+		{EmployeeIDs: []int64{3}, AccountIDs: []int64{}}, {AccountIDs: make([]int64, 201)},
+	} {
+		input.Filters = &filter
+		if _, err := uc.PreviewMetric(ctx, 71, input); !errors.Is(err, domain.ErrValidation) {
+			t.Fatalf("expected validation error for %+v, got %v", filter, err)
+		}
+	}
+	input.Filters = &domain.MetricFilters{EmployeeIDs: []int64{3}}
+	if _, err := uc.PreviewMetric(ctx, 71, input); !errors.Is(err, domain.ErrNotFound) || calls != 1 {
+		t.Fatalf("unexpected error %v or calls %d", err, calls)
+	}
+}
+
 func TestPreviewMetric_ReadsDashboardForCompanyAndCalendarPeriod(t *testing.T) {
 	const companyID int64 = 71
 	ctx := domain.WithAuthClaims(context.Background(), domain.AuthClaims{

@@ -3,6 +3,7 @@ package domain
 import (
 	"fmt"
 	"math"
+	"time"
 )
 
 type MetricKey string
@@ -174,10 +175,38 @@ func (t MetricThreshold) Matches(value *float64) bool {
 	}
 }
 
+type MetricFilters struct {
+	EmployeeIDs           []int64 `json:"employee_ids,omitempty"`
+	AccountIDs            []int64 `json:"account_ids,omitempty"`
+	IncludeCurrentOverdue bool    `json:"-"`
+}
+
+// AssignmentMetrics counts events within the selected dates and [FromTime, ToTime).
+type AssignmentMetrics struct {
+	AccountID          int64      `json:"account_id" db:"account_id"`
+	EmployeeID         int64      `json:"employee_id" db:"employee_id"`
+	EmployeeName       string     `json:"employee_name" db:"employee_name"`
+	FromTime           time.Time  `json:"from_time" db:"from_time"`
+	ToTime             *time.Time `json:"to_time" db:"to_time"`
+	MessagesIn         int        `json:"messages_in" db:"messages_in"`
+	MessagesOut        int        `json:"messages_out" db:"messages_out"`
+	ActiveChats        int        `json:"active_chats" db:"active_chats"`
+	NewContacts        int        `json:"new_contacts" db:"new_contacts"`
+	ResponseCount      int        `json:"response_count" db:"response_count"`
+	AvgResponseSeconds float64    `json:"avg_response_seconds" db:"avg_response_seconds"`
+	UnansweredChats    int        `json:"unanswered_chats" db:"unanswered_chats"`
+}
+
+type EmployeeMetricRows struct {
+	Total       AssignmentMetrics
+	Employees   []AssignmentMetrics
+	Assignments []AssignmentMetrics
+}
+
 type MetricSeriesPoint struct {
-	Key   string  `json:"key"`
-	Label string  `json:"label"`
-	Value float64 `json:"value"`
+	Key   string   `json:"key"`
+	Label string   `json:"label"`
+	Value *float64 `json:"value"`
 }
 
 type MetricPreview struct {
@@ -185,5 +214,6 @@ type MetricPreview struct {
 	Unit               string              `json:"unit"`
 	Total              *float64            `json:"total"`
 	Series             []MetricSeriesPoint `json:"series"`
+	Assignments        []AssignmentMetrics `json:"assignments,omitempty"`
 	ThresholdTriggered *bool               `json:"threshold_triggered,omitempty"`
 }

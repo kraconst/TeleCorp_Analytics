@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -16,9 +17,45 @@ type metricPreviewRequest struct {
 	From      string                  `json:"from"`
 	To        string                  `json:"to"`
 	GroupBy   string                  `json:"group_by"`
+	Filters   metricFiltersRequest    `json:"filters"`
 	Metric    domain.MetricKey        `json:"metric"`
 	Formula   *domain.MetricFormula   `json:"formula"`
 	Threshold *metricThresholdRequest `json:"threshold"`
+}
+
+// Non-pointer fields distinguish omitted filters from explicit nulls, which
+// would otherwise silently widen a query to all employees or accounts.
+type metricFiltersRequest struct {
+	value *domain.MetricFilters
+}
+
+type metricFilterIDs []int64
+
+func (ids *metricFilterIDs) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, (*[]int64)(ids)); err != nil {
+		return err
+	}
+	if *ids == nil {
+		return errors.New("metric filter IDs must be an array")
+	}
+	return nil
+}
+
+func (f *metricFiltersRequest) UnmarshalJSON(data []byte) error {
+	var fields *struct {
+		EmployeeIDs metricFilterIDs `json:"employee_ids"`
+		AccountIDs  metricFilterIDs `json:"account_ids"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&fields); err != nil {
+		return err
+	}
+	if fields == nil {
+		return errors.New("filters must be an object")
+	}
+	f.value = &domain.MetricFilters{EmployeeIDs: fields.EmployeeIDs, AccountIDs: fields.AccountIDs}
+	return nil
 }
 
 type metricThresholdRequest struct {
@@ -57,6 +94,7 @@ func (h *Handler) PreviewMetric(c *gin.Context) {
 		From:    from,
 		To:      to,
 		GroupBy: request.GroupBy,
+		Filters: request.Filters.value,
 		Metric:  request.Metric,
 		Formula: request.Formula,
 	}

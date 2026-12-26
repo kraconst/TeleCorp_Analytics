@@ -13,7 +13,7 @@ const responseDurationsCTE = `
 		FROM message_context
 		WINDOW chronology AS (PARTITION BY chat_id ORDER BY sent_at, telegram_message_id)
 	), responses AS (
-		SELECT account_id, chat_id, day, direction,
+		SELECT account_id, chat_id, day, direction, sent_at,
 		       CASE WHEN direction = 'out' AND previous_in_day >= day - 30 THEN
 		           sent_at - MIN(sent_at) FILTER (WHERE direction = 'in') OVER (
 		               PARTITION BY chat_id, out_before ORDER BY day

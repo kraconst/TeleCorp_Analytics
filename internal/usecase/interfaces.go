@@ -241,6 +241,11 @@ type AccountDailyStatsRepository interface {
 	GetAccountRatings(ctx context.Context, companyID int64, from, to time.Time) ([]domain.AccountRating, error)
 }
 
+// EmployeeMetricsRepository группирует события по назначениям на момент события.
+type EmployeeMetricsRepository interface {
+	GetEmployeeMetrics(ctx context.Context, companyID int64, from, to time.Time, filters domain.MetricFilters) (*domain.EmployeeMetricRows, error)
+}
+
 // AlertRepository хранит уведомления и ограничивает операции компанией.
 type AlertRepository interface {
 	Create(ctx context.Context, alert domain.Alert) (int64, error)

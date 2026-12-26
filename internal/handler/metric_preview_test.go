@@ -61,6 +61,55 @@ func TestMetricPreviewHTTPRequiresOwnerAndUsesClaimsTenant(t *testing.T) {
 	}
 }
 
+type employeeMetricsHTTPRepo struct {
+	*mockDailyStatsRepoForHandler
+	companyID int64
+	filters   domain.MetricFilters
+}
+
+func (r *employeeMetricsHTTPRepo) GetEmployeeMetrics(_ context.Context, companyID int64, from, to time.Time, filters domain.MetricFilters) (*domain.EmployeeMetricRows, error) {
+	r.companyID, r.filters = companyID, filters
+	row := domain.AssignmentMetrics{
+		AccountID: 9, EmployeeID: 12, EmployeeName: "Alex", FromTime: from, ToTime: &to,
+		MessagesIn: 5, MessagesOut: 2,
+	}
+	return &domain.EmployeeMetricRows{
+		Total: row, Employees: []domain.AssignmentMetrics{row}, Assignments: []domain.AssignmentMetrics{row},
+	}, nil
+}
+
+func TestMetricPreviewHTTPEmployeeAssignments(t *testing.T) {
+	repo := &employeeMetricsHTTPRepo{mockDailyStatsRepoForHandler: &mockDailyStatsRepoForHandler{}}
+	h := metricPreviewTestHandler(usecase.NewAccountDailyStatsUsecase(repo, nil))
+	authRepo := authTestUsers(t)
+	jwt, err := usecase.NewJWT(authTestSecret, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.SetAuth(usecase.NewAuthUsecase(authRepo, httpAuthCompanyRepo{auth: authRepo}, jwt), true, nil)
+	router := h.InitRoutes()
+	const request = `{"from":"2026-11-01","to":"2026-11-30","metric":"total_messages","group_by":"employee","filters":{"employee_ids":[12],"account_ids":[9]}}`
+	const path = metricPreviewPath + "?company_id=999"
+	manager := authTestLogin(t, router, authRepo.manager.Email)
+	assertAuthStatus(t, authHTTPRequest(router, http.MethodPost, path, request, "", "Bearer "+manager), http.StatusForbidden)
+	if repo.companyID != 0 {
+		t.Fatal("unauthorized request reached the repository")
+	}
+	owner := authTestLogin(t, router, authRepo.owner.Email)
+	response := authHTTPRequest(router, http.MethodPost, path, request, "", "Bearer "+owner)
+	assertAuthStatus(t, response, http.StatusOK)
+	if repo.companyID != authCompanyID || len(repo.filters.EmployeeIDs) != 1 || repo.filters.EmployeeIDs[0] != 12 ||
+		len(repo.filters.AccountIDs) != 1 || repo.filters.AccountIDs[0] != 9 {
+		t.Fatalf("unexpected company %d and filters %+v", repo.companyID, repo.filters)
+	}
+	preview := decodeAuthResponse[domain.MetricPreview](t, response)
+	if len(preview.Series) != 1 || preview.Series[0].Key != "12" || preview.Series[0].Label != "Alex" ||
+		preview.Series[0].Value == nil || *preview.Series[0].Value != 7 ||
+		len(preview.Assignments) != 1 || preview.Assignments[0].AccountID != 9 || preview.Assignments[0].EmployeeID != 12 {
+		t.Fatalf("unexpected employee preview: %s", response.Body.String())
+	}
+}
+
 func TestMetricPreviewHTTPValidatesRequest(t *testing.T) {
 	repo := &mockDailyStatsRepoForHandler{getDashboardFunc: func(context.Context, int64, time.Time, time.Time) (*domain.DashboardStats, error) {
 		t.Fatal("invalid request reached dashboard repository")
@@ -78,7 +127,15 @@ func TestMetricPreviewHTTPValidatesRequest(t *testing.T) {
 		{"missing from", `{"to":"2026-11-30","metric":"messages_in"}`, http.StatusBadRequest},
 		{"missing to", `{"from":"2026-11-01","metric":"messages_in"}`, http.StatusBadRequest},
 		{"invalid date", `{"from":"2026-11-31","to":"2026-11-30","metric":"messages_in"}`, http.StatusBadRequest},
-		{"unknown top-level field", base + `,"filters":{}}`, http.StatusBadRequest},
+		{"unknown top-level field", base + `,"other":{}}`, http.StatusBadRequest},
+		{"empty filters", base + `,"filters":{}}`, http.StatusBadRequest},
+		{"null filters", base + `,"filters":null}`, http.StatusBadRequest},
+		{"null employee filter", base + `,"filters":{"employee_ids":null,"account_ids":[30]}}`, http.StatusBadRequest},
+		{"null account filter", base + `,"filters":{"account_ids":null,"employee_ids":[12]}}`, http.StatusBadRequest},
+		{"unknown filter", base + `,"filters":{"account_ids":[9],"other":true}}`, http.StatusBadRequest},
+		{"invalid employee ID", base + `,"filters":{"employee_ids":[0]}}`, http.StatusBadRequest},
+		{"duplicate account ID", base + `,"filters":{"account_ids":[9,9]}}`, http.StatusBadRequest},
+		{"empty employee filter", base + `,"filters":{"employee_ids":[],"account_ids":[9]}}`, http.StatusBadRequest},
 		{"unknown formula field", `{"from":"2026-11-01","to":"2026-11-30","formula":{"op":"add","left":{"value":1,"extra":true},"right":{"value":2}}}`, http.StatusBadRequest},
 		{"unknown threshold field", base + `,"threshold":{"op":"gte","value":0,"extra":true}}`, http.StatusBadRequest},
 		{"missing threshold value", base + `,"threshold":{"op":"gte"}}`, http.StatusBadRequest},

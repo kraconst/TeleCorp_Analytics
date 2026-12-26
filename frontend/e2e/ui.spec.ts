@@ -515,6 +515,111 @@ test('Telegram 2FA password can be shown and hidden without submitting', async (
   await expect(password).toHaveAttribute('type', 'password');
 });
 
+test('account metrics distinguish separate assignments, missing replies and instant replies', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-11-25T12:00:00Z'));
+  const backend = await mockBackend(page);
+  const common = { account_id: 1, active_chats: 1, new_contacts: 0, messages_out: 1, response_count: 1, avg_response_seconds: 0 };
+  const assignments = [
+    { ...common, employee_id: 1, employee_name: 'Анна Ковалёва', from_time: '2026-11-24T09:15:00Z', to_time: null, messages_in: 17 },
+    { ...common, employee_id: 2, employee_name: 'Олег Соколов', from_time: '2026-11-24T08:00:00Z', to_time: '2026-11-24T09:15:00Z', messages_in: 23, response_count: 0 },
+    { ...common, employee_id: 1, employee_name: 'Анна Ковалёва', from_time: '2026-11-20T08:00:00Z', to_time: '2026-11-24T08:00:00Z', messages_in: 38, avg_response_seconds: 71 },
+  ];
+  await page.route('**/api/accounts/1?*', (route) => fulfill(route, {
+    ...backend.accounts[0], metrics: { ...common, messages_in: 78, avg_response_time: 35_500_000_000 },
+  }));
+  await page.route('**/api/analytics/metrics/query?*', (route) => {
+    const body = route.request().postDataJSON();
+    expect(route.request().method()).toBe('POST');
+    expect(new URL(route.request().url()).searchParams.get('company_id')).toBe('1');
+    expect(body).toMatchObject({ group_by: 'employee', metric: 'total_messages', filters: { account_ids: [1] } });
+    return fulfill(route, { assignments: body.to === '2026-11-19' ? [] : assignments });
+  });
+  await page.goto('/accounts');
+  await page.locator('li').filter({ hasText: '@sales_anna' }).getByRole('button', { name: 'Метрики', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Метрики аккаунта' });
+  await expect(dialog.getByText('78', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'По сотрудникам' }).click();
+  await expect(dialog.getByText('17', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('0 сек', { exact: true })).toBeVisible();
+  const previous = dialog.getByRole('button', { name: 'Предыдущий сотрудник' });
+  await previous.click();
+  await expect(dialog.locator('[aria-live="polite"]')).toContainText(/Олег Соколов.*11:00:00.*12:15:00/);
+  await expect(dialog.getByText('23', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('Средний ответ', { exact: true }).locator('..')).toContainText('—');
+  await previous.click();
+  await expect(dialog.getByText('38', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('1 мин 11 сек', { exact: true })).toBeVisible();
+  await expect(previous).toHaveCount(0);
+  await dialog.getByLabel('Конец периода метрик').fill('2026-11-19');
+  await expect(dialog.getByText('В выбранном периоде нет назначений')).toBeVisible();
+  await dialog.getByRole('button', { name: '30 дней' }).click();
+  await expect(dialog.getByText('17', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Весь аккаунт' }).click();
+  await expect(dialog.getByText('78', { exact: true })).toBeVisible();
+});
+
+test('account metrics refresh immediately after transfer and fit long names on mobile', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-11-25T12:00:00Z'));
+  const backend = await mockBackend(page);
+  const account = backend.accounts[0];
+  const common = { account_id: 1, messages_in: 3, messages_out: 1, active_chats: 1, new_contacts: 0, response_count: 1, avg_response_seconds: 11 };
+  const original = { ...common, employee_id: 1, employee_name: account.employee_name, from_time: '2026-11-20T08:00:00Z', to_time: null };
+  const transfer = '2026-11-25T11:59:59Z';
+  const longName = 'Сотрудник'.repeat(15);
+  await page.route('**/api/accounts/1?*', (route) => fulfill(route, { ...account, metrics: { ...common, avg_response_time: 11_000_000_000 } }));
+  await page.route('**/api/analytics/metrics/query?*', (route) => fulfill(route, {
+    assignments: account.employee_id === 1 ? [original] : [
+      { ...common, employee_id: 2, employee_name: longName, from_time: transfer, to_time: null },
+      { ...original, to_time: transfer },
+    ],
+  }));
+  await page.goto('/accounts');
+  const row = page.locator('li').filter({ hasText: '@sales_anna' });
+  const dialog = page.getByRole('dialog', { name: 'Метрики аккаунта' });
+  const openHistory = async () => {
+    await row.getByRole('button', { name: 'Метрики', exact: true }).click();
+    await dialog.getByRole('button', { name: 'По сотрудникам' }).click();
+  };
+  await openHistory();
+  await expect(dialog.locator('[aria-live="polite"]')).toContainText('Анна Ковалёва');
+  await dialog.getByRole('button', { name: 'Закрыть' }).click();
+  await row.getByRole('button', { name: 'Передать', exact: true }).click();
+  await page.getByLabel('Новый ответственный').selectOption('2');
+  await page.getByRole('button', { name: 'Подтвердить передачу' }).click();
+  await expect(row).toContainText('Олег Соколов');
+  await page.setViewportSize({ width: 360, height: 760 });
+  await openHistory();
+  await expect(dialog.locator('[aria-live="polite"]')).toContainText(longName);
+  await expect(dialog.getByRole('button', { name: 'Предыдущий сотрудник' })).toBeVisible();
+  expect(await dialog.evaluate((element) =>
+    Array.from(element.querySelectorAll('div, p')).every((child) => child.scrollWidth <= child.clientWidth + 1)
+  )).toBe(true);
+});
+
+test('manager account metrics never request assignment history', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('telecorp.auth-token.v1', 'manager-token'));
+  const backend = await mockBackend(page);
+  await page.route('**/api/me', (route) => fulfill(route, {
+    user: { id: 2, company_id: 1, role: 'manager', employee_id: 2, email: 'manager@example.invalid' },
+    company: { id: 1, name: 'ООО «Север»', timezone: 'Europe/Moscow', no_reply_threshold: 7_200_000_000_000 },
+  }));
+  let historyRequests = 0;
+  await page.route('**/api/analytics/metrics/query?*', (route) => {
+    historyRequests += 1;
+    return fulfill(route, {}, 403);
+  });
+  await page.route('**/api/accounts/2?*', (route) => fulfill(route, {
+    ...backend.accounts[1],
+    metrics: { messages_in: 63, messages_out: 50, active_chats: 1, new_contacts: 0, avg_response_time: 0 },
+  }));
+  await page.goto('/accounts');
+  await page.getByRole('button', { name: 'Метрики', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Метрики аккаунта' });
+  await expect(dialog.getByText('63', { exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'По сотрудникам' })).toHaveCount(0);
+  expect(historyRequests).toBe(0);
+});
+
 test('employee deactivation transfers linked accounts in one request', async ({ page }) => {
   const backend = await mockBackend(page);
   await page.goto('/employees');
