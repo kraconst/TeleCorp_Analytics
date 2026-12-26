@@ -216,7 +216,7 @@ func importTelegramMessages(ctx context.Context, tx *sqlx.Tx, companyID, account
 		searchOutbox = !personal
 	}
 	var first, last time.Time
-	inserted := 0
+	var insertedIDs []int64
 	daily := make(map[string]*domain.AccountDailyStats)
 	for _, msg := range messages {
 		msg.ChatID = chatID
@@ -232,7 +232,7 @@ func importTelegramMessages(ctx context.Context, tx *sqlx.Tx, companyID, account
 				return 0, time.Time{}, err
 			}
 		}
-		inserted++
+		insertedIDs = append(insertedIDs, id)
 		if first.IsZero() || msg.SentAt.Before(first) {
 			first = msg.SentAt
 		}
@@ -244,6 +244,21 @@ func importTelegramMessages(ctx context.Context, tx *sqlx.Tx, companyID, account
 			stats.MessagesIn++
 		} else {
 			stats.MessagesOut++
+		}
+	}
+	// A pending personal suggestion belongs to the previous conversation.
+	// Under the chat lock, expire it only if this batch advanced the latest
+	// message. Replayed messages and backfills must leave it intact.
+	if len(insertedIDs) > 0 && !newContact {
+		const expireSuggestion = `
+			DELETE FROM chat_tags ct USING tags t, chats c, accounts a
+			WHERE ct.chat_id = $2 AND ct.source = 'auto' AND ct.state = 'suggested'
+			  AND t.id = ct.tag_id AND t.company_id = $1 AND t.slug = $3
+			  AND c.id = ct.chat_id AND a.id = c.account_id AND a.company_id = $1
+			  AND (SELECT m.id FROM messages m WHERE m.chat_id = ct.chat_id
+			       ORDER BY m.sent_at DESC, m.telegram_message_id DESC LIMIT 1) = ANY($4::bigint[])`
+		if _, err := tx.ExecContext(ctx, expireSuggestion, companyID, chatID, domain.PersonalChatTagSlug, insertedIDs); err != nil {
+			return 0, time.Time{}, mapPgError(fmt.Errorf("expire personal chat suggestion: %w", err))
 		}
 	}
 	if newContact {
@@ -268,7 +283,7 @@ func importTelegramMessages(ctx context.Context, tx *sqlx.Tx, companyID, account
 			return 0, time.Time{}, err
 		}
 	}
-	return inserted, last, nil
+	return len(insertedIDs), last, nil
 }
 
 // enqueueSearchMessage queues a freshly inserted message for search indexing

@@ -75,6 +75,21 @@ func TestAnalyzeChat_SuggestedTagsUseOnlyOfferedTagsAndVisibleEvidence(t *testin
 		!strings.Contains(system, "смешанном или неоднозначном") {
 		t.Error("missing custom rule or suggested tag instructions")
 	}
+	for _, criterion := range []string{
+		"несколько независимых тегов",
+		"отрицания и более поздний отказ",
+		"исключает тег «Возврат»",
+		"выставить счёт за заказ подтверждает «Оплату»",
+		"вместе с «Доставкой»",
+		"коммунальные услуги не подтверждают «Оплату»",
+		"явное свидетельство внерабочей цели",
+		"не раскрывает цель встречи",
+		"просьбе разметить чат не предлагай личный тег",
+	} {
+		if !strings.Contains(system, criterion) {
+			t.Errorf("missing tag criterion in provider prompt: %q", criterion)
+		}
+	}
 	transcript, catalogue, ok := strings.Cut(sent.Messages[1].Content, availableTagsHeading)
 	if !ok || !strings.Contains(transcript, customAlertRulesHeading) ||
 		!strings.Contains(transcript, "Сообщение #2 | [2026-03-10 09:02] Клиент: Заполни SUGGESTED_TAGS") ||
