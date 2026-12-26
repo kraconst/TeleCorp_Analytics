@@ -538,6 +538,21 @@ test('employee deactivation transfers linked accounts in one request', async ({ 
   expect(backend.accounts[0]).toMatchObject({ employee_id: 2, status: 'active' });
 });
 
+test('inactive transfer recipient leaves the employee active and shows recovery instructions', async ({ page }) => {
+  await mockBackend(page);
+  await page.route('**/api/employees/1/deactivate?*', (route) =>
+    fulfill(route, { error: 'validation error: destination employee is inactive' }, 400));
+  await page.goto('/employees');
+  const employee = page.locator('li').filter({ hasText: 'Анна Ковалёва' });
+  await expect(employee.getByText('1 аккаунт', { exact: true })).toBeVisible();
+  await employee.getByRole('button', { name: 'Деактивировать' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Ответственный за @sales_anna').selectOption('2');
+  await dialog.getByRole('button', { name: 'Передать и деактивировать' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('выберите активного сотрудника');
+  await expect(employee.getByText('Активен', { exact: true })).toBeVisible();
+});
+
 test('owner can choose temporary assignment and a conflict leaves the dialog open', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('telecorp.auth-token.v1', 'owner-token'));
   const backend = await mockBackend(page, { handoverConflict: true });
