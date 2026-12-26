@@ -130,7 +130,18 @@ export function ChatsWorkspacePage() {
             exclude={filters.excludeTags ?? []}
             onChange={(tags, excludeTags) => updateParams({ tag: tags.join(','), exclude_tag: excludeTags.join(',') })}
           />
-          {session.role === 'owner' && <TagCatalog companyId={session.companyId} />}
+          {session.role === 'owner' && (
+            <TagCatalog
+              companyId={session.companyId}
+              onDeleted={(slug) => {
+                if (!filters.tags?.includes(slug) && !filters.excludeTags?.includes(slug)) return;
+                updateParams({
+                  tag: filters.tags?.filter((tag) => tag !== slug).join(','),
+                  exclude_tag: filters.excludeTags?.filter((tag) => tag !== slug).join(','),
+                }, true);
+              }}
+            />
+          )}
         </>}
       />
       {directoryError && (

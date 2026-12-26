@@ -335,7 +335,7 @@ test('list, kanban and dashboard include chats beyond the first hundred', async 
     return fulfill(route, rows.slice(offset, offset + Number(params.get('limit') ?? 50)));
   });
   await page.goto('/chats');
-  await expect(page.getByText('101 чатов', { exact: true })).toBeVisible();
+  await expect(page.getByText('101 чат', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Канбан', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Открыть чат с Марина Белова' })).toBeVisible();
   await page.goto('/dashboard');

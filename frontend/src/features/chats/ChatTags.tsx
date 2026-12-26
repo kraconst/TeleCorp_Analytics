@@ -216,7 +216,9 @@ function TagForm({ tag, busy, onSave, onCancel }: {
   );
 }
 
-function CatalogContents({ companyId }: { companyId: number }) {
+type CatalogProps = { companyId: number; onDeleted?: (slug: string) => void };
+
+function CatalogContents({ companyId, onDeleted }: CatalogProps) {
   const tags = useTags(companyId);
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState<ChatTag>();
@@ -228,6 +230,7 @@ function CatalogContents({ companyId }: { companyId: number }) {
         : action.tag ? updateTag(companyId, action.tag.id, action.values).then(() => undefined)
           : createTag(companyId, action.values).then(() => undefined),
     onSuccess: async (_, action) => {
+      if (action.type === 'delete') onDeleted?.(action.tag.slug);
       setEditing(undefined);
       setConfirmDelete(undefined);
       if (action.type === 'save' && !action.tag) setFormRevision((revision) => revision + 1);
@@ -276,12 +279,12 @@ function CatalogContents({ companyId }: { companyId: number }) {
   );
 }
 
-export function TagCatalog({ companyId }: { companyId: number }) {
+export function TagCatalog({ companyId, onDeleted }: CatalogProps) {
   const [open, setOpen] = useState(false);
   return <>
     <Button variant="secondary" size="sm" onClick={() => setOpen(true)}>Справочник тегов</Button>
     <Dialog open={open} onOpenChange={setOpen} title="Справочник тегов" description="Теги, доступные сотрудникам этой компании">
-      <CatalogContents companyId={companyId} />
+      <CatalogContents companyId={companyId} onDeleted={onDeleted} />
     </Dialog>
   </>;
 }

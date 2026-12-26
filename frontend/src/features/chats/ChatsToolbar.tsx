@@ -8,6 +8,8 @@ import { contactDisplayName } from '@/lib/chatFilters';
 import type { ChatView } from '@/lib/chatSearchParams';
 import type { ChatListItem } from '@/types/api';
 
+const chatPlural = new Intl.PluralRules('ru');
+
 export function ChatsToolbar({
   view,
   chats,
@@ -23,6 +25,7 @@ export function ChatsToolbar({
   onReset: () => void;
   tagControls: ReactNode;
 }) {
+  const countForm = chatPlural.select(chats.length);
   const exportChats = () => {
     downloadCsv(
       'telecorp-chats.csv',
@@ -54,7 +57,9 @@ export function ChatsToolbar({
             <Columns3 className="size-4" /> Канбан
           </Button>
         </div>
-        <span className="hidden text-xs tabular-nums text-stone-500 sm:inline">{chats.length} чатов</span>
+        <span className="hidden text-xs tabular-nums text-stone-500 sm:inline">
+          {chats.length} {countForm === 'one' ? 'чат' : countForm === 'few' ? 'чата' : 'чатов'}
+        </span>
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {hasFilters && <Button variant="ghost" size="sm" onClick={onReset}><RotateCcw className="size-4" /> Сбросить</Button>}
