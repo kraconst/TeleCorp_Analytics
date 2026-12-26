@@ -1,5 +1,5 @@
 import { adaptAccountDetails } from './adapters';
-import { apiRequest, withCompany } from './client';
+import { ApiError, apiRequest, withCompany } from './client';
 import type {
   Account,
   AccountDetails,
@@ -33,12 +33,25 @@ export const getAccount = async (
   return adaptAccountDetails(raw);
 };
 
-export const createAccount = (companyId: number, input: AccountInput, signal?: AbortSignal) =>
-  apiRequest<Account>(withCompany('/accounts', companyId), {
-    method: 'POST',
-    body: { company_id: companyId, ...input },
-    signal,
-  });
+export const createAccount = async (companyId: number, input: AccountInput, signal?: AbortSignal) => {
+  try {
+    return await apiRequest<Account>(withCompany('/accounts', companyId), {
+      method: 'POST',
+      body: { company_id: companyId, ...input },
+      signal,
+    });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409 && error.message === 'resource conflict') {
+      throw new ApiError(
+        error.status,
+        'Аккаунт с этим номером уже добавлен. Найдите его в списке аккаунтов и продолжите подключение там.',
+        error.isTimeout,
+        error.payload,
+      );
+    }
+    throw error;
+  }
+};
 
 export const assignAccount = (
   companyId: number,
