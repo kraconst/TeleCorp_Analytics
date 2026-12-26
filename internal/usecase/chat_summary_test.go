@@ -896,6 +896,78 @@ func TestChatSummaryGenerate_AnalysisHandlerCalled(t *testing.T) {
 	}
 }
 
+func TestChatSummaryGenerate_ReplyStatus(t *testing.T) {
+	const (
+		wait = domain.ChatStatusWaitingReply
+		act  = domain.ChatStatusActionRequired
+		auto = domain.StatusSourceAuto
+		in   = domain.MessageDirectionIn
+	)
+	for _, tc := range []struct {
+		name               string
+		direction          domain.MessageDirection
+		source             domain.StatusSource
+		current, suggested domain.ChatStatus
+		state              usecase.ClientReplyState
+		want               domain.ChatStatus
+	}{
+		{"open promise", in, auto, domain.ChatStatusNegotiation, wait, usecase.ClientReplyNeeded, act},
+		{"closed", in, auto, domain.ChatStatusNegotiation, wait, usecase.ClientReplyClosed, ""},
+		{"uncertain", in, auto, domain.ChatStatusNegotiation, wait, usecase.ClientReplyUncertain, ""},
+		{"no suggestion preserves automatic wait", in, auto, wait, "", usecase.ClientReplyNeeded, ""},
+		{"no suggestion", in, auto, domain.ChatStatusNegotiation, "", usecase.ClientReplyNeeded, ""},
+		{"manual wait", in, domain.StatusSourceManual, wait, "", usecase.ClientReplyNeeded, ""},
+		{"manual status", in, domain.StatusSourceManual, domain.ChatStatusLost, wait, usecase.ClientReplyNeeded, ""},
+		{"complaint", in, auto, wait, domain.ChatStatusUnhappy, usecase.ClientReplyNeeded, domain.ChatStatusUnhappy},
+		{"refusal", in, auto, wait, domain.ChatStatusLost, usecase.ClientReplyClosed, domain.ChatStatusLost},
+		{"outgoing", domain.MessageDirectionOut, auto, domain.ChatStatusNegotiation, wait, usecase.ClientReplyClosed, wait},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newGenEnv()
+			env.analysis = &genAnalysisHandler{}
+			chat := env.chats.chats[genChatID]
+			chat.Status, chat.StatusSource = tc.current, tc.source
+			env.chats.chats[genChatID] = chat
+			// The latest Telegram message has the smaller local ID.
+			msgs := env.messages.byChat[genChatID]
+			msgs[1].SentAt = msgs[2].SentAt
+			msgs[1].TelegramMessageID = msgs[2].TelegramMessageID + 1
+			msgs[1].Direction = tc.direction
+			msgs[2].Direction = domain.MessageDirectionOut
+			result := genResult()
+			result.ClientReplyState = tc.state
+			result.SuggestedStatus = nil
+			suggestion := tc.suggested
+			if suggestion != "" {
+				result.SuggestedStatus = &suggestion
+			}
+			original := result.SuggestedStatus
+			env.summarizer.fn = func(_ int, _ usecase.AnalyzeChatInput) (*usecase.AIAnalysisResult, error) {
+				return &result, nil
+			}
+			if _, err := env.uc(0).Generate(context.Background(), genCompanyID, genChatID, false); err != nil {
+				t.Fatal(err)
+			}
+			calls := env.analysis.snapshot()
+			if len(calls) != 1 {
+				t.Fatalf("expected one analysis, got %d", len(calls))
+			}
+			want := result
+			want.AnalyzedMessageID = msgs[1].ID
+			want.SuggestedStatus = nil
+			if tc.want != "" {
+				want.SuggestedStatus = &tc.want
+			}
+			if !reflect.DeepEqual(calls[0].res, want) {
+				t.Fatalf("unexpected analysis: %+v, want %+v", calls[0].res, want)
+			}
+			if result.SuggestedStatus != original || suggestion != tc.suggested {
+				t.Fatal("generation mutated the provider's suggestion")
+			}
+		})
+	}
+}
+
 func TestChatSummaryGenerate_BackfilledSameSecondMessageKeepsSummaryWatermark(t *testing.T) {
 	env := newGenEnv()
 	env.analysis = &genAnalysisHandler{}

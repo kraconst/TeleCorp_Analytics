@@ -290,7 +290,8 @@ func (u *ChatSummaryUsecase) Generate(ctx context.Context, companyID, chatID int
 	if isNilDependency(u.summaries) {
 		return nil, errors.New("chat summary repository is not configured")
 	}
-	if _, err := chatForCompany(ctx, u.chats, u.accounts, companyID, chatID); err != nil {
+	chat, err := chatForCompany(ctx, u.chats, u.accounts, companyID, chatID)
+	if err != nil {
 		return nil, err
 	}
 	if err := requireWorkingChat(ctx, u.chats, companyID, chatID); err != nil {
@@ -346,7 +347,8 @@ func (u *ChatSummaryUsecase) Generate(ctx context.Context, companyID, chatID int
 		}
 		return cmp.Compare(a.TelegramMessageID, b.TelegramMessageID)
 	})
-	analyzedMessageID := aiMessages[len(aiMessages)-1].ID
+	latest := aiMessages[len(aiMessages)-1]
+	analyzedMessageID := latest.ID
 	rules, err := u.activeRulesForAnalysis(ctx, companyID, chatID)
 	if err != nil {
 		return nil, err
@@ -402,6 +404,14 @@ func (u *ChatSummaryUsecase) Generate(ctx context.Context, companyID, chatID int
 	if handler := u.getAnalysisHandler(); handler != nil {
 		analysis := *res
 		analysis.AnalyzedMessageID = analyzedMessageID
+		// An inbound message contradicts a new manager-waiting recommendation.
+		if latest.Direction == domain.MessageDirectionIn && analysis.SuggestedStatus != nil && *analysis.SuggestedStatus == domain.ChatStatusWaitingReply {
+			analysis.SuggestedStatus = nil
+			if analysis.ClientReplyState == ClientReplyNeeded && chat.StatusSource != domain.StatusSourceManual {
+				required := domain.ChatStatusActionRequired
+				analysis.SuggestedStatus = &required
+			}
+		}
 		analysis.CustomMatches = validatedCustomAlertMatches(res.CustomMatches, rules, aiMessages)
 		analysis.SuggestedTagIDs = nil
 		if err := handler.HandleAnalysis(ctx, companyID, chatID, analysis); err != nil {
