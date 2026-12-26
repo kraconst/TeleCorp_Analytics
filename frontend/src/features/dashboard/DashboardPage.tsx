@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowRight, ArrowUp, ArrowUpDown, Download } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { useAccountRatings, useAccounts, useAlerts, useChats, useCompany, useDashboard } from '@/api/hooks';
+import { useAccountRatings, useAccounts, useAlerts, useChats, useCompany, useContacts, useDashboard } from '@/api/hooks';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
@@ -30,6 +30,7 @@ export function DashboardPage() {
   const dashboard = useDashboard(session.companyId, range, validRange);
   const ratings = useAccountRatings(session.companyId, range, validRange);
   const chats = useChats(session.companyId);
+  const contacts = useContacts(session.companyId);
   const accounts = useAccounts(session.companyId);
   const alerts = useAlerts(session.companyId);
   const company = useCompany(session.companyId);
@@ -46,6 +47,7 @@ export function DashboardPage() {
 
   const accountMap = new Map((accounts.data ?? []).map((account) => [account.id, account]));
   const chatMap = new Map((chats.data ?? []).map((chat) => [chat.id, chat]));
+  const contactNames = new Map((contacts.data ?? []).map((contact) => [contact.id, contact.name]));
   const sortedRatings = [...(ratings.data ?? [])].sort((a, b) => {
     const result = a[sort.key] - b[sort.key];
     return sort.direction === 'asc' ? result : -result;
@@ -146,7 +148,18 @@ export function DashboardPage() {
           <section className="rounded-xl border border-stone-200 bg-white">
             <header className="border-b border-stone-200 px-5 py-4"><h3 className="font-display text-sm font-medium text-stone-900">Свежие алерты</h3><p className="mt-0.5 text-xs text-stone-500">Три последних активных</p></header>
             <div className="divide-y divide-stone-100">
-              {alerts.isError ? <ErrorState className="m-3" description={alerts.error.message} /> : alerts.data?.slice(0, 3).map((alert) => <Link key={alert.id} to={chatMap.has(alert.chat_id) ? `/chats?view=split&chat_id=${alert.chat_id}` : '/alerts'} className="block p-4 hover:bg-stone-50"><Badge className={getStatusMeta(alertTypeConfig, alert.type, 'Неизвестный алерт').className}>{getStatusMeta(alertTypeConfig, alert.type, 'Неизвестный алерт').label}</Badge><p className="mt-2 text-xs font-medium text-stone-800">Чат #{alert.chat_id}</p><p className="mt-1 text-xs text-stone-500">{formatRelativeTime(alert.created_at)}</p></Link>)}
+              {alerts.isError ? <ErrorState className="m-3" description={alerts.error.message} /> : alerts.data?.slice(0, 3).map((alert) => {
+                const type = getStatusMeta(alertTypeConfig, alert.type, 'Неизвестный алерт');
+                const chat = chatMap.get(alert.chat_id);
+                const name = chat && contactNames.get(chat.contact_id);
+                return (
+                  <Link key={alert.id} to={chat ? `/chats?view=split&chat_id=${alert.chat_id}` : '/alerts'} className="block p-4 hover:bg-stone-50">
+                    <Badge className={type.className}><span className="min-w-0 [overflow-wrap:anywhere]">{alert.rule_name || type.label}</span></Badge>
+                    <p className="mt-2 text-xs font-medium text-stone-800 [overflow-wrap:anywhere]">{name || `Чат #${alert.chat_id}`}</p>
+                    <p className="mt-1 text-xs text-stone-500">{formatRelativeTime(alert.created_at)}</p>
+                  </Link>
+                );
+              })}
               {!alerts.isLoading && !alerts.isError && alerts.data?.length === 0 && <p className="p-6 text-center text-xs text-stone-500">Активных алертов нет</p>}
             </div>
             <div className="border-t border-stone-100 p-3"><Button asChild variant="ghost" size="sm" className="w-full"><Link to="/alerts">Вся очередь <ArrowRight className="size-4" /></Link></Button></div>

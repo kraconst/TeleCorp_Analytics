@@ -289,6 +289,21 @@ test('alert resolution updates the active queue and persists in the server archi
   await expect(page.getByText('Обработан', { exact: true })).toBeVisible();
 });
 
+test('dashboard distinguishes two custom alerts for the same client', async ({ page }) => {
+  await mockBackend(page);
+  const rules = ['Возврат', 'Конкурент'];
+  await page.route('**/api/alerts?*', (route) => fulfill(route, rules.map((name, index) => ({
+    id: index + 1, company_id: 1, chat_id: 1, type: 'custom', rule_id: index + 1,
+    rule_name: name, created_at: '2026-11-25T14:10:00Z', resolved_at: null,
+  }))));
+  await page.goto('/dashboard');
+  for (const rule of rules) {
+    const link = page.getByRole('link').filter({ hasText: rule });
+    await expect(link).toContainText('Алексей Смирнов');
+    await expect(link).toHaveAttribute('href', '/chats?view=split&chat_id=1');
+  }
+});
+
 test('dashboard status counts exclude confirmed personal chats but keep suggestions', async ({ page }) => {
   const { chats } = await mockBackend(page);
   Object.assign(chats[0], { tags: [{ slug: 'личный-чат', source: 'manual', state: 'active' }] });
