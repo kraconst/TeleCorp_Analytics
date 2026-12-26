@@ -304,6 +304,25 @@ test('dashboard distinguishes two custom alerts for the same client', async ({ p
   }
 });
 
+test('list, kanban and dashboard include chats beyond the first hundred', async ({ page }) => {
+  const { chats } = await mockBackend(page);
+  const rows = Array.from({ length: 101 }, (_, i) => ({
+    ...(i === 100 ? chats[1] : chats[0]), id: i + 1,
+  }));
+  await page.route('**/api/chats?*', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const offset = Number(params.get('offset') ?? 0);
+    return fulfill(route, rows.slice(offset, offset + Number(params.get('limit') ?? 50)));
+  });
+  await page.goto('/chats');
+  await expect(page.getByText('101 чатов', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Канбан', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Открыть чат с Марина Белова' })).toBeVisible();
+  await page.goto('/dashboard');
+  await expect(page.locator('a[href="/chats?status=negotiation"]')).toHaveText(/1$/);
+  await expect(page.locator('a[href="/chats?status=action_required"]')).toHaveText(/100$/);
+});
+
 test('dashboard status counts exclude confirmed personal chats but keep suggestions', async ({ page }) => {
   const { chats } = await mockBackend(page);
   Object.assign(chats[0], { tags: [{ slug: 'личный-чат', source: 'manual', state: 'active' }] });

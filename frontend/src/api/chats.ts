@@ -1,4 +1,4 @@
-import { apiRequest, withCompany } from './client';
+import { ApiError, apiRequest, withCompany } from './client';
 import type {
   Chat,
   ChatAnalytics,
@@ -27,7 +27,7 @@ export interface ServerChatFilters {
   offset?: number;
 }
 
-export const listChats = (
+const listChatPage = (
   companyId: number,
   filters: ServerChatFilters = {},
   signal?: AbortSignal,
@@ -51,6 +51,34 @@ export const listChats = (
     }),
     { signal },
   ).then((data) => data ?? []);
+
+const CHAT_PAGE_SIZE = 100;
+
+export async function listChats(companyId: number, filters: ServerChatFilters = {}, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  if (filters.limit !== undefined || filters.offset !== undefined) {
+    return listChatPage(companyId, filters, signal);
+  }
+
+  // The list, board and dashboard need the full filtered result. Activity can
+  // move a chat across page boundaries, so advance by rows, not unique IDs.
+  const chats = new Map<number, Chat>();
+  for (let offset = 0; ; offset += CHAT_PAGE_SIZE) {
+    signal?.throwIfAborted();
+    const page = await listChatPage(companyId, { ...filters, limit: CHAT_PAGE_SIZE, offset }, signal);
+    if (!Array.isArray(page) || page.length > CHAT_PAGE_SIZE) {
+      throw new ApiError(502, 'Некорректная страница чатов.');
+    }
+    const previousSize = chats.size;
+    for (const chat of page) {
+      if (!chats.has(chat.id)) chats.set(chat.id, chat);
+    }
+    if (page.length < CHAT_PAGE_SIZE) return Array.from(chats.values());
+    if (previousSize === chats.size) {
+      throw new ApiError(502, 'Сервер повторил страницу чатов. Обновите список.');
+    }
+  }
+}
 
 export const getChat = (companyId: number, chatId: number, signal?: AbortSignal) =>
   apiRequest<ChatDetails>(withCompany(`/chats/${chatId}`, companyId), { signal });
