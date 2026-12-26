@@ -41,7 +41,7 @@ export function AccountMetricsDialog({
       title="Метрики аккаунта"
       description={
         account
-          ? `${displayUsername(account.username)} · ${account.employee_name || account.phone}`
+          ? `${displayUsername(account.username)} · ${account.employee_name ? `Сейчас отвечает ${account.employee_name}` : account.phone}`
           : undefined
       }
     >
@@ -106,7 +106,7 @@ export function AccountMetricsDialog({
               ))}
             </div>
             <p className="text-xs leading-5 text-stone-500">
-              Статистика рассчитывается по дневным агрегатам в часовом поясе компании.
+              Показатели включают работу всех ответственных за выбранный период. Даты указаны в часовом поясе компании.
             </p>
           </div>
         ) : (

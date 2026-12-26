@@ -108,7 +108,7 @@ async function mockBackend(page: Page, options: {
       avg_response_time: 240_000_000_000,
       unanswered_chats: chats.filter((chat) => chat.awaiting_reply_since !== null).length,
     });
-    if (path === '/analytics/accounts') return fulfill(route, [{ account_id: 1, username: '@sales_anna', employee_name: 'Анна Ковалёва', messages_in: 850, messages_out: 720, total_messages: 1570, active_chats: 52, new_contacts: 21, avg_response_time: 180_000_000_000 }]);
+    if (path === '/analytics/accounts') return fulfill(route, [{ account_id: 1, username: '@sales_anna', employee_name: accounts[0].employee_name, messages_in: 850, messages_out: 720, total_messages: 1570, active_chats: 52, new_contacts: 21, avg_response_time: 180_000_000_000 }]);
     if (path === '/alerts') {
       const alerts = [{ id: 1, company_id: 1, chat_id: 1, type: 'no_reply', created_at: '2026-11-25T14:10:00Z', resolved_at: alertResolvedAt }];
       if (options.secondAlert) alerts.push({ id: 2, company_id: 1, chat_id: 2, type: 'complaint', created_at: '2026-11-25T14:12:00Z', resolved_at: null });
@@ -536,6 +536,12 @@ test('employee deactivation transfers linked accounts in one request', async ({ 
   expect(backend.deactivationRequests).toEqual([{ transfers: [{ account_id: 1, employee_id: 2 }] }]);
   expect(backend.accountAssignments).toEqual([]);
   expect(backend.accounts[0]).toMatchObject({ employee_id: 2, status: 'active' });
+
+  await page.getByRole('link', { name: 'Дашборд', exact: true }).click();
+  const rating = page.getByRole('row').filter({ hasText: '@sales_anna' });
+  await expect(rating).toContainText('Сейчас отвечает Олег Соколов');
+  await expect(rating).toContainText(/1\s?570/);
+  await expect(page.getByText(/включая работу предыдущих сотрудников/)).toBeVisible();
 });
 
 test('inactive transfer recipient leaves the employee active and shows recovery instructions', async ({ page }) => {

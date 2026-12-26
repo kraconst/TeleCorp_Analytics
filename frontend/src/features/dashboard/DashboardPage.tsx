@@ -76,7 +76,7 @@ export function DashboardPage() {
 
   const exportRatings = () => downloadCsv(
     `telecorp-rating-${range.from}-${range.to}.csv`,
-    ['Аккаунт', 'Сотрудник', 'Входящие', 'Исходящие', 'Всего', 'Активные чаты', 'Новые клиенты', 'Средний ответ, сек'],
+    ['Аккаунт', 'Текущий ответственный', 'Входящие', 'Исходящие', 'Всего', 'Активные чаты', 'Новые клиенты', 'Средний ответ, сек'],
     sortedRatings.map((rating) => [displayUsername(rating.username), rating.employee_name, rating.messages_in, rating.messages_out, rating.total_messages, rating.active_chats, rating.new_contacts, rating.avgResponseSeconds]),
   );
 
@@ -117,7 +117,7 @@ export function DashboardPage() {
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.55fr)_minmax(320px,0.8fr)]">
         <section className="min-w-0 rounded-xl border border-stone-200 bg-white">
           <header className="flex items-center justify-between border-b border-stone-200 px-5 py-4">
-            <div><h3 className="font-display text-sm font-medium text-stone-900">Рейтинг аккаунтов</h3><p className="mt-0.5 text-xs text-stone-500">Активность за выбранный период</p></div>
+            <div><h3 className="font-display text-sm font-medium text-stone-900">Рейтинг аккаунтов</h3><p className="mt-0.5 text-xs text-stone-500">Итоги по аккаунту за весь выбранный период, включая работу предыдущих сотрудников.</p></div>
             <Button variant="ghost" size="sm" onClick={exportRatings} disabled={!sortedRatings.length}><Download className="size-4" /> CSV</Button>
           </header>
           {ratings.isError ? <ErrorState className="m-4" description={ratings.error.message} onRetry={() => void ratings.refetch()} /> : (
@@ -127,7 +127,7 @@ export function DashboardPage() {
                 <tbody className="divide-y divide-stone-100">
                   {ratings.isLoading ? Array.from({ length: 3 }, (_, index) => <tr key={index}><td colSpan={7} className="px-5 py-3"><Skeleton className="h-10" /></td></tr>) : sortedRatings.map((rating: AccountRating) => {
                     const account = accountMap.get(rating.account_id);
-                    return <tr key={rating.account_id} className="hover:bg-stone-50/70"><td className="px-5 py-3"><Link className="font-medium text-blue-700 hover:underline" to={`/chats?account_id=${rating.account_id}`}>{displayUsername(rating.username)}</Link><p className="mt-0.5 text-xs text-stone-500">{rating.employee_name || 'Сотрудник не найден'}{account?.status === 'disconnected' || account?.status === 'banned' ? ' · сбор остановлен' : ''}</p></td><td className="px-3 py-3 font-medium tabular-nums">{formatNumber(rating.total_messages)}</td><td className="px-3 py-3 tabular-nums">{formatNumber(rating.messages_in)}</td><td className="px-3 py-3 tabular-nums">{formatNumber(rating.messages_out)}</td><td className="px-3 py-3 tabular-nums">{rating.active_chats}</td><td className="px-3 py-3 tabular-nums">{rating.new_contacts}</td><td className="px-3 py-3 tabular-nums">{formatDuration(rating.avgResponseSeconds)}</td></tr>;
+                    return <tr key={rating.account_id} className="hover:bg-stone-50/70"><td className="px-5 py-3"><Link className="font-medium text-blue-700 hover:underline" to={`/chats?account_id=${rating.account_id}`}>{displayUsername(rating.username)}</Link><p className="mt-0.5 text-xs text-stone-500">{rating.employee_name ? `Сейчас отвечает ${rating.employee_name}` : 'Сотрудник не найден'}{account?.status === 'disconnected' || account?.status === 'banned' ? ' · сбор остановлен' : ''}</p></td><td className="px-3 py-3 font-medium tabular-nums">{formatNumber(rating.total_messages)}</td><td className="px-3 py-3 tabular-nums">{formatNumber(rating.messages_in)}</td><td className="px-3 py-3 tabular-nums">{formatNumber(rating.messages_out)}</td><td className="px-3 py-3 tabular-nums">{rating.active_chats}</td><td className="px-3 py-3 tabular-nums">{rating.new_contacts}</td><td className="px-3 py-3 tabular-nums">{formatDuration(rating.avgResponseSeconds)}</td></tr>;
                   })}
                 </tbody>
               </table>
