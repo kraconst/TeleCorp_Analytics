@@ -140,7 +140,7 @@ async function mockBackend(page: Page, options: {
       requestedMessageOffsets.push(offset);
       return fulfill(route, messages.slice(offset, offset + limit));
     }
-    if (path === '/chats/1/analytics') return fulfill(route, { chat_id: 1, total_messages: 120, messages_in: 60, messages_out: 60, media_messages: 0, response_count: 60, avg_response_seconds: 185.5, max_response_seconds: 2280, unanswered_messages: 1, awaiting_reply_since: chats[0].awaiting_reply_since, first_message_at: messages[0].sent_at, last_message_at: messages[119].sent_at, daily_activity: [{ day: '2026-11-20', messages_in: 60, messages_out: 60 }] });
+    if (path === '/chats/1/analytics') return fulfill(route, { chat_id: 1, total_messages: messages.length, messages_in: 60, messages_out: 60, media_messages: 0, response_count: 60, avg_response_seconds: 185.5, max_response_seconds: 2280, unanswered_messages: 1, awaiting_reply_since: chats[0].awaiting_reply_since, first_message_at: messages[0].sent_at, last_message_at: messages[messages.length - 1].sent_at, daily_activity: [{ day: '2026-11-20', messages_in: 60, messages_out: 60 }] });
     if (path === '/chats/2/analytics') return fulfill(route, { chat_id: 2, total_messages: 0, messages_in: 0, messages_out: 0, media_messages: 0, response_count: 0, avg_response_seconds: null, max_response_seconds: null, unanswered_messages: 0, awaiting_reply_since: null, first_message_at: null, last_message_at: null, daily_activity: [] });
     if (path === '/chats/1') return fulfill(route, { ...chats[0], contact: contacts[0], summary });
     if (path === '/chats/2') return fulfill(route, { ...chats[1], contact: contacts[1] });
@@ -152,8 +152,28 @@ async function mockBackend(page: Page, options: {
     }
     return fulfill(route, { error: `Not mocked: ${request.method()} ${path}` }, 404);
   });
-  return { requestedMessageOffsets, chats, summary, accountRequests, employeeRequests, accounts, accountAssignments, deactivationRequests };
+  return { messages, requestedMessageOffsets, chats, summary, accountRequests, employeeRequests, accounts, accountAssignments, deactivationRequests };
 }
+
+test('scheduled refresh picks up new messages once without navigation', async ({ page }) => {
+  await page.clock.install();
+  const { messages, chats, requestedMessageOffsets } = await mockBackend(page);
+  await page.goto('/chats?view=split&chat_id=1');
+  await expect(page.getByText('Когда пришлёте счёт с НДС?', { exact: true })).toBeVisible();
+  messages.push({ ...messages[119], id: 121, telegram_message_id: 121, direction: 'in',
+    text: 'Фоновое сообщение', sent_at: new Date().toISOString() });
+  chats[0].last_message_at = messages[120].sent_at;
+  chats[0].unread_count = 37;
+  await page.clock.fastForward(31_000);
+  const incoming = page.getByText('Фоновое сообщение', { exact: true });
+  await expect(incoming).toBeVisible();
+  await expect(page.getByRole('button', { name: /Алексей Смирнов/ }).filter({ hasText: '37' })).toBeVisible();
+  const next = page.waitForResponse(response => response.url().includes('/chats/1/analytics'));
+  await page.clock.fastForward(31_000);
+  await next;
+  await expect(incoming).toHaveCount(1);
+  expect(requestedMessageOffsets).toEqual([70, 71]);
+});
 
 test('deep link loads latest history and persists manual status after reload', async ({ page }, testInfo) => {
   const backend = await mockBackend(page);

@@ -1,7 +1,9 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, UserRoundCheck } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useAccounts, useChats, useCompany, useContacts, useEmployees } from '@/api/hooks';
+import { queryKeys } from '@/api/queryKeys';
 import { Dialog } from '@/components/ui/Dialog';
 import { EmptyState } from '@/components/ui/States';
 import { useDevSession } from '@/context/DevSessionContext';
@@ -23,6 +25,27 @@ export function ChatsWorkspacePage() {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const employeeId = session.role === 'manager' ? (session.employeeId ?? undefined) : filters.employeeId;
   const enabled = session.role === 'owner' || session.employeeId !== null;
+  const client = useQueryClient();
+  useEffect(() => {
+    const company = session.companyId;
+    if (!enabled || !company) return;
+    const refresh = () => {
+      if (document.hidden) return;
+      // A changed analytics total selects the latest message page without reloading older pages.
+      for (const queryKey of [
+        queryKeys.chatLists(company), queryKeys.contacts(company),
+        queryKeys.chatDetails(company), queryKeys.allChatAnalytics(company),
+      ]) {
+        void client.refetchQueries({ queryKey, type: 'active' }, { cancelRefetch: false });
+      }
+    };
+    const timer = window.setInterval(refresh, 30_000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [client, enabled, session.companyId]);
   const chatsQuery = useChats(
     session.companyId,
     {
