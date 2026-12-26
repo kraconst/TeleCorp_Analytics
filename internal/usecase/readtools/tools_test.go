@@ -143,6 +143,35 @@ func TestSearchMessagesGroupsChatsAndReportsDegradation(t *testing.T) {
 	}
 }
 
+func TestListAlertsCustomSnapshots(t *testing.T) {
+	w := newWorld()
+	id := int64(7)
+	alert := domain.Alert{ID: 42, CompanyID: 1, ChatID: ownChat, Type: domain.AlertTypeCustom,
+		RuleID: &id, RuleName: "Возврат", RuleCondition: `Запрос "возврат" по договору № АБ-42`, CreatedAt: baseTime, ResolvedAt: &baseTime}
+	w.alerts = append(w.alerts, alert)
+	c := w.catalog()
+	for _, ctx := range []context.Context{ownerCtx(1), managerCtx(1, 10)} {
+		res := mustCall(t, c, ctx, ToolListAlerts, `{"type":"custom","resolved":"true"}`)
+		got := decodeContent[alertsContent](t, res)
+		if got.Total != 1 || len(got.Alerts) != 1 || len(res.Chats) != 1 || res.Chats[0].Reason != "Алерт: Возврат (закрыт)" {
+			t.Fatalf("unexpected custom alert: %+v, %+v", got, res.Chats)
+		}
+		v := got.Alerts[0]
+		if v.RuleID == nil || *v.RuleID != id || v.RuleName != alert.RuleName || v.RuleCondition != alert.RuleCondition {
+			t.Fatalf("missing snapshot: %+v", v)
+		}
+	}
+	for _, ctx := range []context.Context{ownerCtx(2), managerCtx(1, 20)} {
+		got := decodeContent[alertsContent](t, mustCall(t, c, ctx, ToolListAlerts, `{"type":"custom","resolved":"all"}`))
+		if got.Total != 0 || len(got.Alerts) != 0 {
+			t.Fatalf("foreign alert: %+v", got)
+		}
+	}
+	if _, err := c.Call(ownerCtx(1), ToolListAlerts, json.RawMessage(`{"type":"personal_chat"}`)); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("unexpected personal filter result: %v", err)
+	}
+}
+
 func TestListAlerts(t *testing.T) {
 	w := newWorld()
 	resolvedAt := baseTime.Add(time.Hour)

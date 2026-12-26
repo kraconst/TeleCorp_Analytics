@@ -1,9 +1,11 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
 import { afterEach } from 'vitest';
+import { clearAuthToken } from '@/api/client';
 
 afterEach(() => {
   cleanup();
+  clearAuthToken();
   window.localStorage.clear();
   window.sessionStorage.clear();
 });

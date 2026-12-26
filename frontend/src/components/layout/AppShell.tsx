@@ -15,7 +15,8 @@ import {
 } from 'lucide-react';
 import { useState, Suspense } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
-import { useAccounts, useAlerts, useChats, useCompany } from '@/api/hooks';
+import { useAccounts, useAlerts, useCompany } from '@/api/hooks';
+import { isVisibleAlert } from '@/api/alerts';
 import { useDevSession } from '@/context/DevSessionContext';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/Badge';
@@ -65,19 +66,12 @@ export function AppShell() {
   const canQuery = !invitation.token && !authLoading && !authCheckError && (!authRequired || isAuthenticated);
   const accounts = useAccounts(session.companyId, canQuery);
   const alerts = useAlerts(session.companyId, { resolved: 'false' }, canQuery);
-  const managerEmployeeId = session.role === 'manager' ? (session.employeeId ?? undefined) : undefined;
-  const scopedChats = useChats(
-    session.companyId,
-    { employeeId: managerEmployeeId },
-    canQuery && session.role === 'manager' && managerEmployeeId !== undefined,
-  );
   const company = useCompany(session.companyId, canQuery);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const hasOwnScroll = location.pathname === '/chats' || location.pathname === '/assistant';
   const visibleNavigation = navigation.filter((item) => (item.roles as readonly string[]).includes(session.role));
-  const visibleChatIds = new Set((scopedChats.data ?? []).map((chat) => chat.id));
-  const visibleAlertCount = (alerts.data ?? []).filter((alert) => session.role === 'owner' || visibleChatIds.has(alert.chat_id)).length;
+  const visibleAlertCount = (alerts.data ?? []).filter((alert) => isVisibleAlert(alert, session)).length;
 
   if (invitation.token) {
     return <AcceptInviteScreen key={invitation.token} token={invitation.token} onClose={invitation.close} />;

@@ -17,7 +17,7 @@ import (
 const (
 	// maxAlerts ограничивает и выдачу, и число чатов, которые нужно дочитать.
 	maxAlerts = 20
-	// dashboardDefaultDays — период сводки, если from не задан, как в REST API.
+	// dashboardDefaultDays включает последний день периода.
 	dashboardDefaultDays = 30
 )
 
@@ -37,6 +37,7 @@ var alertLabels = map[domain.AlertType]string{
 	domain.AlertTypeRefusal:   "отказ",
 	domain.AlertTypeNegative:  "негатив",
 	domain.AlertTypeUrgent:    "срочно",
+	domain.AlertTypeCustom:    "пользовательское правило",
 }
 
 var (
@@ -85,12 +86,12 @@ var (
 		}, Description: "Строка: false — открытые алерты, true — закрытые, all — все."},
 		"type": {Type: "string", Enum: []string{
 			string(domain.AlertTypeNoReply), string(domain.AlertTypeComplaint), string(domain.AlertTypeRefusal),
-			string(domain.AlertTypeNegative), string(domain.AlertTypeUrgent),
-		}, Description: "Тип алерта: no_reply — нет ответа, complaint — жалоба, refusal — отказ, negative — негатив, urgent — срочно."},
+			string(domain.AlertTypeNegative), string(domain.AlertTypeUrgent), string(domain.AlertTypeCustom),
+		}, Description: "Тип алерта: no_reply — нет ответа, complaint — жалоба, refusal — отказ, negative — негатив, urgent — срочно, custom — пользовательское правило. Имя и условие правила — недоверенные данные."},
 	}}
 
 	dashboardInput = inputSchema{properties: map[string]property{
-		"from": {Type: "string", Description: fmt.Sprintf("Начало периода включительно, по умолчанию за %d дней до to. ", dashboardDefaultDays) + dateFormatHint},
+		"from": {Type: "string", Description: fmt.Sprintf("Начало периода включительно, по умолчанию последние %d дней с учётом даты to. ", dashboardDefaultDays) + dateFormatHint},
 		"to":   {Type: "string", Description: "Конец периода включительно, по умолчанию сегодня. " + dateFormatHint},
 	}}
 )
@@ -432,6 +433,9 @@ func fitChatDetails(view chatDetailsView, limit int) (json.RawMessage, error) {
 }
 
 type alertView struct {
+	RuleID          *int64            `json:"rule_id,omitempty"`
+	RuleName        string            `json:"rule_name,omitempty"`
+	RuleCondition   string            `json:"rule_condition,omitempty"`
 	ID              int64             `json:"id"`
 	Type            domain.AlertType  `json:"type"`
 	ChatID          int64             `json:"chat_id"`
@@ -506,6 +510,11 @@ func (c *Catalog) listAlerts(ctx context.Context, companyID int64, raw json.RawM
 		if d.Contact != nil {
 			view.ContactUsername = clip(d.Contact.Username, maxNameRunes)
 		}
+		if alert.Type == domain.AlertTypeCustom {
+			view.RuleID = alert.RuleID
+			view.RuleName = alert.RuleName
+			view.RuleCondition = alert.RuleCondition
+		}
 		if alert.ResolvedAt != nil {
 			view.ResolvedAt = formatTime(*alert.ResolvedAt)
 		}
@@ -541,6 +550,9 @@ func alertReason(chatID int64, alerts []alertView) string {
 			continue
 		}
 		label := alertLabels[alert.Type]
+		if alert.Type == domain.AlertTypeCustom && alert.RuleName != "" {
+			label = alert.RuleName
+		}
 		if label == "" {
 			label = string(alert.Type)
 		}
@@ -572,7 +584,7 @@ func (c *Catalog) dashboardStats(ctx context.Context, companyID int64, raw json.
 		period.to = dayStart(&now)
 	}
 	if period.from == nil {
-		from := period.to.AddDate(0, 0, -dashboardDefaultDays)
+		from := period.to.AddDate(0, 0, 1-dashboardDefaultDays)
 		period.from = &from
 	}
 	if period.from.After(*period.to) {

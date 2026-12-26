@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { ErrorState, Skeleton } from '@/components/ui/States';
 import { useDevSession } from '@/context/DevSessionContext';
+import { isConfirmedPersonalChat } from '@/lib/chatFilters';
 import { downloadCsv } from '@/lib/csv';
 import { displayUsername, formatDuration, formatNumber, formatRelativeTime, getDateRange } from '@/lib/formatters';
 import { alertTypeConfig, chatStatusConfig, chatStatusOrder, getStatusMeta } from '@/lib/statusConfig';
@@ -49,7 +50,11 @@ export function DashboardPage() {
     const result = a[sort.key] - b[sort.key];
     return sort.direction === 'asc' ? result : -result;
   });
-  const maxStatusCount = Math.max(1, ...chatStatusOrder.map((status) => (chats.data ?? []).filter((chat) => chat.status === status).length));
+  const statusCounts = new Map<string, number>();
+  for (const chat of chats.data ?? []) {
+    if (!isConfirmedPersonalChat(chat)) statusCounts.set(chat.status, (statusCounts.get(chat.status) ?? 0) + 1);
+  }
+  const maxStatusCount = Math.max(1, ...chatStatusOrder.map((status) => statusCounts.get(status) ?? 0));
   const updateRange = (fromValue: string, toValue: string) => {
     const next = new URLSearchParams(searchParams);
     next.set('from', fromValue);
@@ -133,7 +138,7 @@ export function DashboardPage() {
             <header className="border-b border-stone-200 px-5 py-4"><h3 className="font-display text-sm font-medium text-stone-900">Статусы чатов</h3><p className="mt-0.5 text-xs text-stone-500">Текущий срез, не когортная конверсия</p></header>
             <div className="space-y-3 p-5">
               {chatStatusOrder.map((status) => {
-                const count = (chats.data ?? []).filter((chat) => chat.status === status).length;
+                const count = statusCounts.get(status) ?? 0;
                 return <Link key={status} to={`/chats?status=${status}`} className="group block"><div className="mb-1 flex items-center justify-between gap-3 text-xs"><span className="text-stone-600 group-hover:text-blue-700">{chatStatusConfig[status].label}</span><span className="font-medium tabular-nums text-stone-700">{count}</span></div><div className="h-1.5 overflow-hidden rounded-full bg-stone-100"><div className={`h-full rounded-full ${status === 'action_required' ? 'bg-red-400' : status === 'lost' ? 'bg-stone-400' : 'bg-blue-400'}`} style={{ width: `${count ? Math.max(4, count / maxStatusCount * 100) : 0}%` }} /></div></Link>;
               })}
             </div>

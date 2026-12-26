@@ -1,5 +1,13 @@
 import { apiRequest, withCompany } from './client';
 import type { Alert, AlertResolvedFilter, AlertRule, AlertType } from '@/types/api';
+import type { DevSession } from '@/context/DevSessionContext';
+
+// GET /alerts scopes every type to the employee. The current page of /chats
+// supplies display names only and may not contain the alert's conversation.
+export function isVisibleAlert(alert: Alert, session: DevSession): boolean {
+  return alert.company_id === session.companyId
+    && (session.role === 'owner' || (Boolean(session.employeeId) && alert.type !== 'personal_chat'));
+}
 
 export interface AlertQueryFilters {
   resolved?: AlertResolvedFilter;

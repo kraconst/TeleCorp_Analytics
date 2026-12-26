@@ -81,6 +81,8 @@ func TestChatSummaryManualFieldsPostgres(t *testing.T) {
 		INSERT INTO accounts (id, company_id, employee_id, phone) VALUES (20, 1, 10, '+1001');
 		INSERT INTO contacts (id, company_id, telegram_user_id, name) VALUES (30, 1, 100, 'Contact'), (31, 1, 101, 'Other contact');
 		INSERT INTO chats (id, account_id, contact_id) VALUES (40, 20, 30), (41, 20, 31);
+		INSERT INTO messages (id, chat_id, telegram_message_id, direction) VALUES
+			(11, 40, 101, 'in'), (12, 40, 102, 'in'), (13, 41, 103, 'in');
 		INSERT INTO chat_summaries (chat_id, topic, last_message_id) VALUES (40, 'Legacy summary', 10);
 	`
 	if _, err := db.ExecContext(ctx, fixtures); err != nil {
@@ -122,6 +124,17 @@ func TestChatSummaryManualFieldsPostgres(t *testing.T) {
 	manual.BaseGeneratedAt = &initial.GeneratedAt
 	save(manual)
 
+	for _, invalid := range []int64{13, 999999} {
+		edit := manual
+		edit.LastMessageID, edit.Topic, edit.BaseGeneratedAt = invalid, "Invalid edit", &manual.GeneratedAt
+		if err := summaries.Upsert(ctx, 1, edit); !errors.Is(err, domain.ErrValidation) {
+			t.Fatalf("manual edit with message %d: got %v, want validation", invalid, err)
+		}
+		if got := read(); got.LastMessageID != 11 || got.Topic != manual.Topic {
+			t.Fatalf("invalid edit changed summary: %+v", got)
+		}
+	}
+
 	generated := initial
 	generated.Topic = "AI topic"
 	generated.OpenQuestions = "AI question"
@@ -154,6 +167,10 @@ func TestChatSummaryManualFieldsPostgres(t *testing.T) {
 	freshForm.ManualEdit = true
 	save(freshForm)
 
+	// Previous versions accepted arbitrary markers, even above all local IDs.
+	if _, err := db.ExecContext(ctx, `UPDATE chat_summaries SET last_message_id = 999999 WHERE chat_id = 40`); err != nil {
+		t.Fatal(err)
+	}
 	generated.LastMessageID = 12
 	generated.NextStep = "Send signed copy"
 	generated.GeneratedAt = freshForm.GeneratedAt.Add(time.Second)
@@ -178,6 +195,7 @@ func TestChatSummaryManualFieldsPostgres(t *testing.T) {
 	firstManual.BaseGeneratedAt = nil
 	save(firstManual)
 	generated.ChatID = 41
+	generated.LastMessageID = 13
 	save(generated)
 	got, err := summaries.GetByChatID(ctx, 1, 41)
 	if err != nil {

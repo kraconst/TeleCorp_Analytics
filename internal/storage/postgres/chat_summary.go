@@ -53,15 +53,14 @@ func (s *ChatSummaryStorage) Upsert(ctx context.Context, companyID int64, summar
 				| CASE WHEN stored.open_questions IS DISTINCT FROM EXCLUDED.open_questions THEN 8 ELSE 0 END
 				| CASE WHEN stored.risk IS DISTINCT FROM EXCLUDED.risk THEN 16 ELSE 0 END
 				ELSE stored.manual_fields END
-		-- Local IDs reflect import order. Only fall back to them if a legacy
-		-- summary cannot be matched to both messages in this chat.
+		-- A valid message supersedes a dangling legacy pointer, regardless of
+		-- local ID. A zero marker must never displace an existing message.
 		WHERE COALESCE((
-			SELECT (prev.sent_at, prev.telegram_message_id) <= (incoming.sent_at, incoming.telegram_message_id)
-			FROM messages prev
-			JOIN messages incoming ON incoming.chat_id = prev.chat_id
-			WHERE prev.chat_id = stored.chat_id AND prev.id = stored.last_message_id
-			  AND incoming.id = EXCLUDED.last_message_id
-		), stored.last_message_id <= EXCLUDED.last_message_id)
+			SELECT prev.id IS NULL OR (prev.sent_at, prev.telegram_message_id) <= (incoming.sent_at, incoming.telegram_message_id)
+			FROM messages incoming
+			LEFT JOIN messages prev ON prev.chat_id = incoming.chat_id AND prev.id = stored.last_message_id
+			WHERE incoming.chat_id = stored.chat_id AND incoming.id = EXCLUDED.last_message_id
+		), stored.last_message_id = 0 AND EXCLUDED.last_message_id = 0)
 			AND ($11::timestamptz IS NULL OR stored.generated_at = $11)
 	`
 	genAt := summary.GeneratedAt
@@ -83,6 +82,17 @@ func (s *ChatSummaryStorage) Upsert(ctx context.Context, companyID int64, summar
 		}
 		if personal {
 			return domain.ErrForbidden
+		}
+		if summary.ManualEdit && summary.LastMessageID != 0 {
+			var id int64
+			err := tx.GetContext(ctx, &id, `SELECT id FROM messages
+				WHERE chat_id = $1 AND id = $2 FOR KEY SHARE`, summary.ChatID, summary.LastMessageID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("%w: invalid last_message_id", domain.ErrValidation)
+			}
+			if err != nil {
+				return mapPgError(fmt.Errorf("validate summary message: %w", err))
+			}
 		}
 		result, err := tx.ExecContext(ctx, query,
 			summary.ChatID,

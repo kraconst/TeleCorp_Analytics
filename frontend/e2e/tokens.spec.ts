@@ -75,6 +75,31 @@ test('owner issues a token, sees the secret once and revokes the token', async (
   await expect(row.getByRole('button')).toHaveCount(0);
 });
 
+for (const delayStorage of [false, true]) {
+  test(`another tab switches identity before token submission (storage delayed: ${delayStorage})`, async ({ page, context }) => {
+    await mockBackend(page, 'owner');
+    if (delayStorage) {
+      await page.addInitScript(() => window.addEventListener('storage', (event) => event.stopImmediatePropagation(), true));
+    }
+    await page.goto('/tokens');
+    await page.getByRole('button', { name: 'Создать токен' }).click();
+    await page.getByLabel('Название').fill('Старая вкладка');
+    const posts: string[] = [];
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/tokens') posts.push(request.url());
+    });
+    const other = await context.newPage();
+    await other.route('**/other-tab', (route) => route.fulfill({ contentType: 'text/html', body: '<html></html>' }));
+    await other.goto('/other-tab');
+    await other.evaluate(() => localStorage.setItem('telecorp.auth-token.v1', 'other-session'));
+    if (delayStorage) await page.getByRole('button', { name: 'Создать', exact: true }).click();
+    await expect(page.getByText('Сервер требует авторизацию по JWT')).toBeVisible();
+    await expect(page.getByLabel('Название')).toHaveCount(0);
+    expect(posts).toHaveLength(0);
+    expect(await other.evaluate(() => localStorage.getItem('telecorp.auth-token.v1'))).toBe('other-session');
+  });
+}
+
 test('a manager can issue a token on a narrow screen without horizontal scrolling', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   await mockBackend(page, 'manager');

@@ -113,7 +113,11 @@ async function mockBackend(page: Page, options: {
       const alerts = [{ id: 1, company_id: 1, chat_id: 1, type: 'no_reply', created_at: '2026-11-25T14:10:00Z', resolved_at: alertResolvedAt }];
       if (options.secondAlert) alerts.push({ id: 2, company_id: 1, chat_id: 2, type: 'complaint', created_at: '2026-11-25T14:12:00Z', resolved_at: null });
       const resolved = url.searchParams.get('resolved') ?? 'false';
-      return fulfill(route, alerts.filter((alert) => resolved === 'all' || (resolved === 'true') === Boolean(alert.resolved_at)));
+      // Like GET /alerts, scope the manager fixture by account before pagination of /chats.
+      const scoped = request.headers().authorization === 'Bearer manager-token'
+        ? alerts.filter((alert) => alert.chat_id === 2)
+        : alerts;
+      return fulfill(route, scoped.filter((alert) => resolved === 'all' || (resolved === 'true') === Boolean(alert.resolved_at)));
     }
     if (path === '/alerts/1/resolve' && request.method() === 'POST') {
       alertResolvedAt = new Date().toISOString();
@@ -283,6 +287,15 @@ test('alert resolution updates the active queue and persists in the server archi
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Алексей Смирнов', exact: true })).toBeVisible();
   await expect(page.getByText('Обработан', { exact: true })).toBeVisible();
+});
+
+test('dashboard status counts exclude confirmed personal chats but keep suggestions', async ({ page }) => {
+  const { chats } = await mockBackend(page);
+  Object.assign(chats[0], { tags: [{ slug: 'личный-чат', source: 'manual', state: 'active' }] });
+  Object.assign(chats[1], { tags: [{ slug: 'личный-чат', source: 'ai', state: 'suggested' }] });
+  await page.goto('/dashboard');
+  await expect(page.locator('a[href="/chats?status=negotiation"]')).toHaveText(/1$/);
+  await expect(page.locator('a[href="/chats?status=action_required"]')).toHaveText(/0$/);
 });
 
 test('dashboard overdue KPI opens the matching chat filter', async ({ page }) => {

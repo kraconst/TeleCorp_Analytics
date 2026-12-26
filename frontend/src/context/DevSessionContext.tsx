@@ -11,13 +11,14 @@ import {
 } from 'react';
 import { getMe } from '@/api/auth';
 import {
+  authChangedElsewhere,
   clearAuthToken,
   getAuthToken,
   setAuthToken,
   setUnauthorizedHandler,
 } from '@/api/client';
 import { queryKeys } from '@/api/queryKeys';
-import { DEFAULT_COMPANY_ID } from '@/config/env';
+import { AUTH_TOKEN_STORAGE_KEY, DEFAULT_COMPANY_ID } from '@/config/env';
 import { clearAssistantHistory } from '@/features/assistant/history';
 import type { ActiveUserRole, AuthUser, Company } from '@/types/api';
 
@@ -67,7 +68,16 @@ export function DevSessionProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     setUnauthorizedHandler(() => endSession(true));
-    return () => setUnauthorizedHandler(null);
+    const handleStorage = (event: StorageEvent) => {
+      if ((event.key === AUTH_TOKEN_STORAGE_KEY || event.key === null) && authChangedElsewhere()) {
+        endSession(true);
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      setUnauthorizedHandler(null);
+    };
   }, [endSession]);
 
   const verifyAuth = useCallback(() => {

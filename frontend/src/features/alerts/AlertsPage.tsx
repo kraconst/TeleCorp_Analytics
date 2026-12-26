@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ArrowRight, BellRing, Check, CheckCheck, Clock3, Inbox } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { resolveAlert } from '@/api/alerts';
+import { isVisibleAlert, resolveAlert } from '@/api/alerts';
 import { useAccounts, useAlerts, useChats, useContacts, useEmployees } from '@/api/hooks';
 import { queryKeys } from '@/api/queryKeys';
 import { useToast } from '@/components/feedback/ToastProvider';
@@ -127,15 +127,7 @@ export function AlertsPage() {
   const chatMap = new Map(enriched.map((chat) => [chat.id, chat]));
 
   const filterForRole = (items: Alert[] | undefined) =>
-    (items ?? []).filter((alert) => {
-      if (alert.company_id !== session.companyId) return false;
-      if (session.role === 'manager') {
-        if (!employeeId || alert.type === 'personal_chat') return false;
-        // The API scopes custom alerts to the manager, including chats outside this page.
-        if (alert.type !== 'custom' && !chatMap.has(alert.chat_id)) return false;
-      }
-      return !selectedType || alert.type === selectedType;
-    });
+    (items ?? []).filter((alert) => isVisibleAlert(alert, session) && (!selectedType || alert.type === selectedType));
 
   const activeAlerts = filterForRole(activeAlertsQuery.data);
   const resolvedAlerts = filterForRole(resolvedAlertsQuery.data);

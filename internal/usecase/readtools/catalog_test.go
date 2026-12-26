@@ -165,9 +165,13 @@ func TestDashboardStats(t *testing.T) {
 
 	c.now = func() time.Time { return baseTime }
 	got := decodeContent[dashboard](t, mustCall(t, c, ownerCtx(1), ToolGetDashboardStats, ``))
-	if got.From != "2026-02-08" || got.To != "2026-03-10" ||
+	if got.From != "2026-02-09" || got.To != "2026-03-10" ||
 		w.dashboardFrom.Format(dateLayout) != got.From || w.dashboardTo.Format(dateLayout) != got.To {
 		t.Fatalf("unexpected default period %+v", got)
+	}
+	got = decodeContent[dashboard](t, mustCall(t, c, ownerCtx(1), ToolGetDashboardStats, `{"to":"2024-03-01"}`))
+	if got.From != "2024-02-01" || got.To != "2024-03-01" {
+		t.Fatalf("unexpected leap year period %+v", got)
 	}
 	if _, err := c.Call(ownerCtx(1), ToolGetDashboardStats, json.RawMessage(`{"from":"2026-03-11"}`)); !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("future start must be rejected, got %v", err)

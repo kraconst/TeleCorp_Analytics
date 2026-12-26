@@ -11,7 +11,7 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
   unauthorizedHandler = handler;
 }
 
-export function getAuthToken(): string | null {
+function storedToken(): string | null {
   try {
     return localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
   } catch {
@@ -19,10 +19,23 @@ export function getAuthToken(): string | null {
   }
 }
 
+// A tab may only issue requests under the identity it actually loaded.
+// The storage event can arrive after the next click.
+let tabToken = storedToken();
+
+export function getAuthToken(): string | null {
+  return tabToken;
+}
+
+export function authChangedElsewhere(): boolean {
+  return tabToken !== storedToken();
+}
+
 export function setAuthToken(token: string): void {
   authGeneration += 1;
   try {
     localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+    tabToken = token;
   } catch {
     // Ignore storage errors in restricted environments.
   }
@@ -31,9 +44,11 @@ export function setAuthToken(token: string): void {
 export function clearAuthToken(): void {
   authGeneration += 1;
   try {
-    localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    if (!authChangedElsewhere()) localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
   } catch {
     // Ignore storage errors in restricted environments.
+  } finally {
+    tabToken = null;
   }
 }
 
@@ -90,6 +105,10 @@ function hasAuthorizationHeader(headers: HeadersInit | undefined): boolean {
 
 export async function apiRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
   const { body, timeoutMs = DEFAULT_TIMEOUT, skipAuth = false, signal: externalSignal, headers, ...init } = options;
+  if (!skipAuth && authChangedElsewhere()) {
+    unauthorizedHandler?.();
+    throw new ApiError(401, 'Сессия изменилась в другой вкладке. Войдите заново.');
+  }
   const controller = new AbortController();
   let didTimeout = false;
   const timeout = window.setTimeout(() => {
@@ -123,6 +142,13 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
       signal: controller.signal,
     });
     const text = await response.text();
+    if (!skipAuth && requestAuthGeneration !== authGeneration) {
+      throw new ApiError(401, 'Сессия завершена.');
+    }
+    if (!skipAuth && authChangedElsewhere()) {
+      unauthorizedHandler?.();
+      throw new ApiError(401, 'Сессия изменилась в другой вкладке. Войдите заново.');
+    }
     let payload: unknown = null;
     if (text) {
       try {

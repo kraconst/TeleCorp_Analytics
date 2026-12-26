@@ -87,6 +87,12 @@ test('manager sees scoped custom alerts for chats outside the first page', async
       id: 1, company_id: 1, chat_id: 72, type: 'custom', rule_id: 1,
       rule_name: 'Возврат', rule_condition: 'Клиент запросил возврат денег',
       created_at: '2026-12-01T10:00:00Z', resolved_at: null,
+    }, {
+      id: 2, company_id: 1, chat_id: 73, type: 'no_reply', created_at: '2026-12-01T10:00:00Z',
+    }, {
+      id: 3, company_id: 1, chat_id: 74, type: 'personal_chat', created_at: '2026-12-01T10:00:00Z',
+    }, {
+      id: 4, company_id: 2, chat_id: 75, type: 'custom', created_at: '2026-12-01T10:00:00Z',
     }] : [] });
     if (path === '/alert-rules') requestedRules.push(path);
     return route.fulfill({ json: [] });
@@ -94,6 +100,13 @@ test('manager sees scoped custom alerts for chats outside the first page', async
 
   await page.goto('/alerts?type=custom');
   await expect(page.getByRole('heading', { name: 'Чат #72' })).toBeVisible();
+  const menu = page.getByRole('link', { name: /Алерты/ });
+  await expect(menu).toContainText('2');
+  await expect(page.getByRole('heading', { name: 'Чат #73' })).toHaveCount(0);
+  await menu.click();
+  await expect(page.getByRole('button', { name: /Активные\s+2/ })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Чат #73' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /Чат #7[45]/ })).toHaveCount(0);
   await expect(page.getByText('Возврат', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Правила алертов' })).toHaveCount(0);
   expect(requestedRules).toHaveLength(0);
