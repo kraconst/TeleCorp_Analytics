@@ -115,6 +115,14 @@ func TestAccountDailyStatsUsecase_Upsert(t *testing.T) {
 		}
 	})
 
+	t.Run("negative response count", func(t *testing.T) {
+		uc := usecase.NewAccountDailyStatsUsecase(&mockAccountDailyStatsRepo{}, nil)
+		err := uc.Upsert(ctx, domain.AccountDailyStats{AccountID: 1, Day: time.Now(), ResponseCount: -1})
+		if !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("expected ErrValidation, got %v", err)
+		}
+	})
+
 	t.Run("negative metric values", func(t *testing.T) {
 		uc := usecase.NewAccountDailyStatsUsecase(&mockAccountDailyStatsRepo{}, nil)
 		err := uc.Upsert(ctx, domain.AccountDailyStats{
@@ -332,10 +340,11 @@ func TestAccountDailyStatsUsecase_GetAccountMetrics(t *testing.T) {
 					{
 						AccountID:       7,
 						MessagesIn:      10,
-						MessagesOut:     2,
+						MessagesOut:     12,
 						ActiveChats:     4,
 						NewContacts:     1,
 						AvgResponseTime: 60 * time.Second,
+						ResponseCount:   2,
 					},
 					{
 						AccountID:       7,
@@ -344,6 +353,7 @@ func TestAccountDailyStatsUsecase_GetAccountMetrics(t *testing.T) {
 						ActiveChats:     9,
 						NewContacts:     3,
 						AvgResponseTime: 10 * time.Second,
+						ResponseCount:   8,
 					},
 				}, nil
 			},
@@ -354,10 +364,34 @@ func TestAccountDailyStatsUsecase_GetAccountMetrics(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		// Weighted average: (60s*2 + 10s*8) / (2+8) = 200s / 10 = 20s
-		if metrics.MessagesIn != 15 || metrics.MessagesOut != 10 || metrics.ActiveChats != 9 || metrics.NewContacts != 4 || metrics.AvgResponseTime != 20*time.Second {
+		if metrics.MessagesIn != 15 || metrics.MessagesOut != 20 || metrics.ActiveChats != 9 || metrics.NewContacts != 4 || metrics.AvgResponseTime != 20*time.Second {
 			t.Fatalf("unexpected metrics: %+v", metrics)
 		}
 	})
+
+	for _, tc := range []struct {
+		name  string
+		count int
+		want  time.Duration
+	}{
+		{"nine unsolicited messages", 0, 120 * time.Second},
+		{"one instant reply and eight unsolicited messages", 1, 60 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &mockAccountDailyStatsRepo{
+				getByAccountAndDateRangeFunc: func(context.Context, int64, int64, time.Time, time.Time) ([]domain.AccountDailyStats, error) {
+					return []domain.AccountDailyStats{
+						{MessagesIn: 1, MessagesOut: 1, AvgResponseTime: 120 * time.Second},
+						{MessagesOut: 9, ResponseCount: tc.count},
+					}, nil
+				},
+			}
+			metrics, err := usecase.NewAccountDailyStatsUsecase(repo, nil).GetAccountMetrics(ctx, 1, 7, time.Time{}, time.Time{})
+			if err != nil || metrics.AvgResponseTime != tc.want || metrics.MessagesOut != 10 {
+				t.Fatalf("metrics = %+v, err = %v, want average %v", metrics, err, tc.want)
+			}
+		})
+	}
 
 	t.Run("nil repository omits metrics without error", func(t *testing.T) {
 		uc := usecase.NewAccountDailyStatsUsecase(nil, nil)

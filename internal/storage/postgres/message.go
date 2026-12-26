@@ -60,7 +60,7 @@ func (s *MessageStorage) ListByChat(ctx context.Context, companyID, chatID int64
 		JOIN accounts a ON a.id = c.account_id
 		WHERE m.chat_id = $1 AND a.company_id = $2
 		  AND ($5::bigint IS NULL OR a.employee_id = $5)
-		ORDER BY m.sent_at ASC, m.id ASC
+		ORDER BY m.sent_at ASC, m.telegram_message_id ASC
 		LIMIT $3 OFFSET $4
 	`
 	messages := make([]domain.Message, 0)
@@ -72,9 +72,9 @@ func (s *MessageStorage) ListByChat(ctx context.Context, companyID, chatID int64
 }
 
 // ListLatestByChat returns at most limit latest messages of the company's chat
-// in chronological order. The latest rows are selected by (sent_at DESC, id DESC)
-// and then re-ordered ascending. A chat of another company or a chat without
-// messages yields an empty non-nil slice.
+// in chronological order. Telegram IDs break timestamp ties before the limit
+// is applied, since insertion order may differ from the order in the chat.
+// A foreign or empty chat yields an empty non-nil slice.
 func (s *MessageStorage) ListLatestByChat(ctx context.Context, companyID, chatID int64, limit int) ([]domain.Message, error) {
 	if companyID <= 0 {
 		return nil, fmt.Errorf("%w: company id must be positive", domain.ErrValidation)
@@ -98,10 +98,10 @@ func (s *MessageStorage) ListLatestByChat(ctx context.Context, companyID, chatID
 			JOIN accounts a ON a.id = c.account_id
 			WHERE m.chat_id = $1 AND a.company_id = $2
 			  AND ($4::bigint IS NULL OR a.employee_id = $4)
-			ORDER BY m.sent_at DESC, m.id DESC
+			ORDER BY m.sent_at DESC, m.telegram_message_id DESC
 			LIMIT $3
 		) AS latest
-		ORDER BY latest.sent_at ASC, latest.id ASC
+		ORDER BY latest.sent_at ASC, latest.telegram_message_id ASC
 	`
 	messages := make([]domain.Message, 0)
 	if err := s.db.SelectContext(ctx, &messages, query, chatID, companyID, limit, manager); err != nil {

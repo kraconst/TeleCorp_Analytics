@@ -78,6 +78,23 @@ test('question returns a chat card that opens the chat, and the dialog survives 
   });
 });
 
+test('a chat confirmed personal in another session is not replayed to the assistant', async ({ page }) => {
+  const queries = await mockBackend(page);
+  await page.goto('/assistant');
+  const field = page.getByLabel('Вопрос помощнику');
+  await field.fill('Где обсуждали скидку?');
+  await field.press('Enter');
+  await expect(page.getByText('Скидку обсуждали в одном чате', { exact: true })).toBeVisible();
+  await page.route('**/api/chats/2?*', (route) => route.fulfill({ json: {
+    id: 2, tags: [{ slug: 'личный-чат', source: 'manual', state: 'active' }],
+  } }));
+  await field.fill('Что нового?');
+  await field.press('Enter');
+  await expect.poll(() => queries.length).toBe(2);
+  expect(queries[1].history).toEqual([]);
+  await expect(page.getByText('Где обсуждали скидку?', { exact: true })).toHaveCount(0);
+});
+
 test('a manager can open the assistant, and signing out deletes the dialog', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('telecorp.auth-token.v1', 'manager-token'));
   await mockBackend(page);

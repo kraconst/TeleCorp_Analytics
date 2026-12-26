@@ -111,6 +111,11 @@ func searchFilters(op string, f domain.MessageSearchFilter, k int) (filters []an
 	if f.AccountIDs != nil {
 		filters = append(filters, map[string]any{"terms": map[string]any{"account_id": f.AccountIDs}})
 	}
+	if len(f.ExcludedChatIDs) > 0 {
+		// A previously indexed personal chat must not displace working hits from top K.
+		excluded := map[string]any{"terms": map[string]any{"chat_id": f.ExcludedChatIDs}}
+		filters = append(filters, map[string]any{"bool": map[string]any{"must_not": excluded}})
+	}
 	if f.ChatID != nil {
 		filters = append(filters, map[string]any{"term": map[string]any{"chat_id": *f.ChatID}})
 	}

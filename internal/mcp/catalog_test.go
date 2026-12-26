@@ -19,12 +19,13 @@ var _ Catalog = (*readtools.Catalog)(nil)
 // fakeData — зависимости настоящего каталога: чат 101 сначала принадлежит
 // сотруднику 10, чат 102 всегда принадлежит сотруднику 20.
 type fakeData struct {
-	t        *testing.T
-	owner101 *atomic.Int64
+	t          *testing.T
+	owner101   *atomic.Int64
+	private101 *atomic.Bool
 }
 
 func newFakeData(t *testing.T) fakeData {
-	data := fakeData{t: t, owner101: new(atomic.Int64)}
+	data := fakeData{t: t, owner101: new(atomic.Int64), private101: new(atomic.Bool)}
 	data.owner101.Store(10)
 	return data
 }
@@ -58,10 +59,18 @@ func (d fakeData) GetDetails(ctx context.Context, companyID, id int64) (*usecase
 	if !d.visible(ctx, companyID, id) {
 		return nil, domain.ErrNotFound
 	}
-	return &usecase.ChatDetails{Chat: domain.Chat{ID: id, Status: domain.ChatStatusUnhappy}, Contact: &domain.Contact{Name: "Анна"}}, nil
+	data := &usecase.ChatDetails{Chat: domain.Chat{ID: id, Status: domain.ChatStatusUnhappy}, Contact: &domain.Contact{Name: "Анна"}}
+	if id == 101 && d.private101.Load() {
+		data.Contact.Name = "W3-PRIVATE"
+		data.Tags = []domain.Tag{{Slug: domain.PersonalChatTagSlug, Source: domain.TagSourceManual, State: domain.TagStateActive}}
+	}
+	return data, nil
 }
 
 func (d fakeData) ListRecentByChat(ctx context.Context, companyID, chatID int64, _ int) ([]domain.Message, error) {
+	if chatID == 101 && d.private101.Load() {
+		d.t.Error("attempted to load personal history")
+	}
 	if !d.visible(ctx, companyID, chatID) {
 		return nil, domain.ErrNotFound
 	}
@@ -90,6 +99,41 @@ func (d fakeData) ListByCompany(ctx context.Context, companyID int64, _ domain.A
 
 func (d fakeData) GetDashboard(context.Context, int64, time.Time, time.Time) (*domain.DashboardStats, error) {
 	return &domain.DashboardStats{MessagesIn: 42}, nil
+}
+
+func TestPersonalChatHiddenOnConnectedMCPClient(t *testing.T) {
+	for _, claims := range []domain.AuthClaims{ownerClaims(1), managerClaims(2, 10)} {
+		data := newFakeData(t)
+		session := connect(t, newServer(t, data.catalog(), 0, as(claims)), "")
+		id := map[string]any{"chat_id": 101}
+		if _, denied := callTool(t, session, readtools.ToolGetChatDetails, id); denied {
+			t.Fatal("working chat should be available")
+		}
+		// Simulate stale list, alert and index candidates on an already opened connection.
+		data.private101.Store(true)
+		for _, call := range []struct {
+			tool string
+			args map[string]any
+		}{
+			{readtools.ToolGetChatDetails, id},
+			{readtools.ToolSearchChats, nil},
+			{readtools.ToolSearchMessages, map[string]any{"query": "заказ"}},
+			{readtools.ToolListAlerts, nil},
+		} {
+			text, denied := callTool(t, session, call.tool, call.args)
+			if denied != (call.tool == readtools.ToolGetChatDetails) ||
+				strings.Contains(text, "101") || strings.Contains(text, "W3-PRIVATE") {
+				t.Fatalf("%s exposed a personal chat or failed unexpectedly: %s", call.tool, text)
+			}
+			if !denied && claims.Role == domain.RoleOwner && !strings.Contains(text, "102") {
+				t.Fatalf("%s lost the working chat: %s", call.tool, text)
+			}
+		}
+		data.private101.Store(false)
+		if _, denied := callTool(t, session, readtools.ToolGetChatDetails, id); denied {
+			t.Fatal("working chat should become available again")
+		}
+	}
 }
 
 func TestRealCatalogOverHTTP(t *testing.T) {

@@ -26,6 +26,30 @@ func NewSearchStorage(db *sqlx.DB) *SearchStorage {
 	return &SearchStorage{db: db}
 }
 
+// ListPersonalChatIDs excludes stale indexed documents before top-K ranking.
+// LoadMessagesForSearch independently rechecks the current classification.
+func (s *SearchStorage) ListPersonalChatIDs(ctx context.Context, companyID int64) ([]int64, error) {
+	if companyID <= 0 {
+		return nil, fmt.Errorf("%w: company id must be positive", domain.ErrValidation)
+	}
+	manager, err := domain.ManagerEmployee(ctx, companyID)
+	if err != nil {
+		return nil, err
+	}
+	const query = `
+		SELECT p.chat_id
+		FROM confirmed_personal_chats p
+		JOIN accounts a ON a.id = p.account_id AND a.company_id = p.company_id
+		WHERE p.company_id = $1 AND ($2::bigint IS NULL OR a.employee_id = $2)
+		ORDER BY p.chat_id
+	`
+	ids := make([]int64, 0)
+	if err := s.db.SelectContext(ctx, &ids, query, companyID, manager); err != nil {
+		return nil, mapPgError(fmt.Errorf("list personal chat ids for search: %w", err))
+	}
+	return ids, nil
+}
+
 // ClaimOutboxBatch leases up to limit due events (next_retry_at <= now()) for
 // the indexing worker. Claimed rows are moved lease ahead, so another claim does
 // not return them until the lease expires; concurrent claimers skip locked rows.
@@ -68,7 +92,7 @@ func (s *SearchStorage) ClaimOutboxBatch(ctx context.Context, limit int, lease t
 
 // LoadSearchDocuments reads the documents to index for the given messages.
 // company_id, account_id and chat_id come from PostgreSQL at call time; deleted
-// messages are simply absent from the result. An empty input returns an empty
+// and confirmed personal messages are absent. An empty input returns an empty
 // slice without a query. The call is internal and does not check claims.
 func (s *SearchStorage) LoadSearchDocuments(ctx context.Context, messageIDs []int64) ([]domain.SearchDocument, error) {
 	docs := make([]domain.SearchDocument, 0, len(messageIDs))
@@ -80,7 +104,7 @@ func (s *SearchStorage) LoadSearchDocuments(ctx context.Context, messageIDs []in
 		FROM messages m
 		JOIN chats c ON c.id = m.chat_id
 		JOIN accounts a ON a.id = c.account_id
-		WHERE m.id = ANY($1::bigint[])
+		WHERE m.id = ANY($1::bigint[]) ` + excludePersonalChatSQL + `
 		ORDER BY m.id
 	`
 	if err := s.db.SelectContext(ctx, &docs, query, messageIDs); err != nil {
@@ -140,7 +164,7 @@ func outboxErrorText(reason string) string {
 	return reason
 }
 
-// EnqueueCompanyMessages puts every message of the company into the indexing
+// EnqueueCompanyMessages puts working messages of the company into the indexing
 // outbox. Only the company owner (or an internal caller without claims) may do
 // it. Already queued messages are reset to be retried immediately, so repeated
 // calls do not create duplicates. The number of inserted or reset events is
@@ -158,7 +182,7 @@ func (s *SearchStorage) EnqueueCompanyMessages(ctx context.Context, companyID in
 		FROM messages m
 		JOIN chats c ON c.id = m.chat_id
 		JOIN accounts a ON a.id = c.account_id
-		WHERE a.company_id = $1
+		WHERE a.company_id = $1 ` + excludePersonalChatSQL + `
 		ON CONFLICT (message_id) DO UPDATE
 		SET attempts = 0, next_retry_at = now(), last_error = NULL
 	`
@@ -204,7 +228,7 @@ func (s *SearchStorage) LoadMessagesForSearch(ctx context.Context, companyID int
 	const query = searchItemColumns + `
 		WHERE a.company_id = $1
 		  AND m.id = ANY($2::bigint[])
-		  AND ($3::bigint IS NULL OR a.employee_id = $3)
+		  AND ($3::bigint IS NULL OR a.employee_id = $3) ` + excludePersonalChatSQL + `
 		ORDER BY m.id
 	`
 	if err := s.db.SelectContext(ctx, &items, query, companyID, messageIDs, manager); err != nil {
@@ -245,6 +269,7 @@ func (s *SearchStorage) SearchMessagesFallback(ctx context.Context, companyID in
 	var qb strings.Builder
 	qb.WriteString(searchItemColumns)
 	qb.WriteString("WHERE a.company_id = $1 AND m.text ILIKE $2 ESCAPE '\\'")
+	qb.WriteString(excludePersonalChatSQL)
 	args := []any{companyID, "%" + likeEscaper.Replace(text) + "%"}
 	if employeeID != nil {
 		args = append(args, *employeeID)

@@ -50,6 +50,9 @@ func (s *ChatStorage) CreateTag(ctx context.Context, tag domain.Tag) (*domain.Ta
 	if err := requireOwnerScope(ctx, tag.CompanyID); err != nil {
 		return nil, err
 	}
+	if !domain.ValidPersonalTagIdentity(tag.Name, tag.Slug) {
+		return nil, fmt.Errorf("%w: personal chat tag name and slug must match", domain.ErrValidation)
+	}
 	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("begin create tag transaction: %w", err)
@@ -102,11 +105,30 @@ func (s *ChatStorage) UpdateTag(ctx context.Context, companyID, id int64, patch 
 	if patch.Name == nil && patch.Color == nil {
 		return nil, fmt.Errorf("%w: at least one tag field is required", domain.ErrValidation)
 	}
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin tag update: %w", err)
+	}
+	defer tx.Rollback()
+	if patch.Name != nil {
+		var slug string
+		if err := tx.GetContext(ctx, &slug, `
+			SELECT slug FROM tags WHERE company_id = $1 AND id = $2 FOR UPDATE
+		`, companyID, id); err != nil {
+			return nil, mapPgError(fmt.Errorf("lock tag for rename: %w", err))
+		}
+		if !domain.ValidPersonalTagIdentity(*patch.Name, slug) {
+			return nil, fmt.Errorf("%w: personal chat tag name and slug must match", domain.ErrValidation)
+		}
+	}
 	query := `UPDATE tags SET name = COALESCE($3, name), color = COALESCE($4, color)
 		WHERE company_id = $1 AND id = $2 RETURNING ` + tagColumns
 	var updated domain.Tag
-	if err := s.db.GetContext(ctx, &updated, query, companyID, id, patch.Name, patch.Color); err != nil {
+	if err := tx.GetContext(ctx, &updated, query, companyID, id, patch.Name, patch.Color); err != nil {
 		return nil, mapPgError(fmt.Errorf("update company tag: %w", err))
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, mapPgError(fmt.Errorf("commit tag update: %w", err))
 	}
 	return &updated, nil
 }

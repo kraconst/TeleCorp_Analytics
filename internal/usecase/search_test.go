@@ -28,6 +28,8 @@ type searchFailCall struct {
 }
 
 type searchRepoStub struct {
+	personalIDs []int64
+	personalErr error
 	claimFn     func(ctx context.Context, limit int, lease time.Duration) ([]domain.SearchOutboxEvent, error)
 	loadDocsFn  func(ctx context.Context, ids []int64) ([]domain.SearchDocument, error)
 	completeFn  func(ctx context.Context, ids []int64) error
@@ -85,6 +87,10 @@ func (s *searchRepoStub) EnqueueCompanyMessages(ctx context.Context, companyID i
 		return s.enqueueFn(ctx, companyID)
 	}
 	return 0, errSearchUnexpected
+}
+
+func (s *searchRepoStub) ListPersonalChatIDs(_ context.Context, _ int64) ([]int64, error) {
+	return s.personalIDs, s.personalErr
 }
 
 func (s *searchRepoStub) LoadMessagesForSearch(ctx context.Context, companyID int64, ids []int64) ([]domain.MessageSearchItem, error) {
@@ -961,6 +967,42 @@ func TestSearchSnippetAndItems(t *testing.T) {
 	})
 }
 
+func TestIndexedSearchExcludesPersonalChats(t *testing.T) {
+	for _, mode := range []domain.SearchMode{domain.SearchModeFulltext, domain.SearchModeVector, domain.SearchModeHybrid, domain.SearchModeAuto} {
+		t.Run(string(mode), func(t *testing.T) {
+			f := newSearchFixture(true, true)
+			f.repo.personalIDs = []int64{501}
+			uc := f.usecase()
+			q := domain.MessageSearchQuery{Mode: mode, Query: "заказ", ChatID: searchI64(501)}
+			result, err := uc.Search(searchOwnerCtx(t), searchCompanyID, q)
+			if err != nil || result.Items == nil || len(result.Items) != 0 || len(f.index.filters) != 0 || f.embedCalls() != 0 {
+				t.Fatalf("explicit personal chat: result=%+v, err=%v, filters=%v, embeddings=%d", result, err, f.index.filters, f.embedCalls())
+			}
+
+			// Simulate an index and a storage snapshot that still return stale hits.
+			q.ChatID = nil
+			f.repo.loadItemsFn = searchDB(searchRow(1, 101, 501, "private"), searchRow(2, 101, 502, "visible"), searchRow(3, 101, 502, "visible"))
+			result, err = uc.Search(searchOwnerCtx(t), searchCompanyID, q)
+			if err != nil || len(result.Items) == 0 || len(f.index.filters) == 0 || len(f.logs.calls) != 1 || !slices.Equal(f.logs.calls[0].chatIDs, []int64{502}) {
+				t.Fatalf("unexpected result=%+v, err=%v, logs=%v", result, err, f.logs.calls)
+			}
+			for _, filter := range f.index.filters {
+				if filter.CompanyID != searchCompanyID || !slices.Equal(filter.ExcludedChatIDs, f.repo.personalIDs) {
+					t.Fatalf("missing pre-ranking exclusion: %+v", filter)
+				}
+			}
+		})
+	}
+	t.Run("classification unavailable", func(t *testing.T) {
+		f := newSearchFixture(true, true)
+		f.repo.personalErr = errors.New("classification unavailable")
+		_, err := f.usecase().Search(searchOwnerCtx(t), searchCompanyID, domain.MessageSearchQuery{Query: "заказ"})
+		if !errors.Is(err, f.repo.personalErr) || len(f.index.filters) != 0 || f.embedCalls() != 0 || f.repo.fallbackCalls != 0 {
+			t.Fatalf("search must fail closed: %v", err)
+		}
+	})
+}
+
 func TestSearchReindex(t *testing.T) {
 	t.Run("owner queues company messages", func(t *testing.T) {
 		f := newSearchFixture(true, false)
@@ -1057,6 +1099,72 @@ func searchOutboxFixture(embedderOn bool) *searchFixture {
 		}, nil
 	}
 	return f
+}
+
+func TestSearchPrivacyRecheckedBeforeRetriesAndBulk(t *testing.T) {
+	t.Run("confirmation during first embedding", func(t *testing.T) {
+		f, queue := searchQueueFixture(4, 0)
+		load := f.repo.loadDocsFn
+		f.repo.loadDocsFn = func(ctx context.Context, ids []int64) ([]domain.SearchDocument, error) {
+			docs, err := load(ctx, ids)
+			docs[0].ChatID, docs[0].Text = 502, "PRIVATE"
+			docs[3].ChatID, docs[3].Text = 503, "PRIVATE-LATER"
+			return docs, err
+		}
+		f.embedder.embedFn = func(_ context.Context, texts []string) ([][]float32, error) {
+			switch f.embedCalls() {
+			case 1:
+				f.repo.personalIDs = []int64{502}
+				return nil, domain.ErrBadGateway
+			case 2:
+				f.repo.personalIDs = []int64{502, 503}
+			}
+			vectors := make([][]float32, len(texts))
+			for i, text := range texts {
+				if strings.HasPrefix(text, "PRIVATE") {
+					t.Fatal("retry includes a personal message")
+				}
+				vectors[i] = []float32{1}
+			}
+			return vectors, nil
+		}
+		n, err := f.usecase().ProcessOutboxBatch(t.Context())
+		if err != nil || n != 4 || len(queue.events) != 0 || len(f.index.indexed) != 1 || len(f.index.indexed[0]) != 2 {
+			t.Fatalf("n=%d err=%v events=%v bulk=%v", n, err, queue.events, f.index.indexed)
+		}
+		for _, doc := range f.index.indexed[0] {
+			if doc.ChatID != 501 || doc.Embedding == nil {
+				t.Fatalf("expected only working documents with vectors, got %+v", doc)
+			}
+		}
+	})
+
+	t.Run("all confirmed during final ensure", func(t *testing.T) {
+		f, queue := searchQueueFixture(2, 0)
+		f.index.ensureFn = func(context.Context) error {
+			if f.index.ensureCalls == 2 {
+				f.repo.personalIDs = []int64{501}
+			}
+			return nil
+		}
+		_, err := f.usecase().ProcessOutboxBatch(t.Context())
+		if err != nil || len(f.index.indexed) != 0 || len(queue.events) != 0 {
+			t.Fatalf("err=%v indexed=%v remaining=%v", err, f.index.indexed, queue.events)
+		}
+	})
+
+	t.Run("classification failed", func(t *testing.T) {
+		f, queue := searchQueueFixture(2, 0)
+		f.embedder.embedFn = func(context.Context, []string) ([][]float32, error) {
+			f.repo.personalErr = errors.New("classification unavailable")
+			return nil, domain.ErrBadGateway
+		}
+		_, err := f.usecase().ProcessOutboxBatch(t.Context())
+		if !errors.Is(err, f.repo.personalErr) || f.embedCalls() != 1 || len(f.index.indexed) != 0 ||
+			len(queue.events) != 2 || len(f.repo.completed) != 0 || len(f.repo.failed) != 1 {
+			t.Fatalf("err=%v calls=%d bulk=%v remaining=%v", err, f.embedCalls(), f.index.indexed, queue.events)
+		}
+	})
 }
 
 func TestSearchProcessOutboxBatch(t *testing.T) {

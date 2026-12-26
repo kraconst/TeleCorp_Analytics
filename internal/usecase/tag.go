@@ -47,11 +47,14 @@ func (u *ChatUsecase) CreateTag(ctx context.Context, companyID int64, name, slug
 		return nil, err
 	}
 	if slug == "" {
-		slug = strings.Join(strings.FieldsFunc(name, func(r rune) bool { return !tagSlugRune(r) }), "-")
+		slug = domain.TagSlugFromName(name)
 	}
 	slug, err = normalizeTagSlug(slug)
 	if err != nil {
 		return nil, err
+	}
+	if !domain.ValidPersonalTagIdentity(name, slug) {
+		return nil, fmt.Errorf("%w: personal chat tag name and slug must match", domain.ErrValidation)
 	}
 	if color == "" {
 		color = domain.TagColorSlate

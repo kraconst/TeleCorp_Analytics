@@ -11,6 +11,52 @@ import (
 	"github.com/kraconst/GO_server/internal/storage/postgres"
 )
 
+func TestChatSummaryReverseImportPostgres(t *testing.T) {
+	f := newSearchTestDB(t)
+	repo := postgres.NewChatSummaryStorage(f.db)
+	sent := f.a2Sent.Add(48 * time.Hour)
+	insert := func(telegramID int64) int64 {
+		t.Helper()
+		var id int64
+		if err := f.db.GetContext(f.ctx, &id, `
+			INSERT INTO messages (chat_id, telegram_message_id, direction, sent_at)
+			VALUES ($1, $2, 'in', $3) RETURNING id
+		`, searchChatA, telegramID, sent); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	newer, older := insert(102), insert(101)
+	if newer >= older {
+		t.Fatal("fixture needs reverse import order")
+	}
+	save := func(s domain.ChatSummary) {
+		t.Helper()
+		if err := repo.Upsert(f.owner, searchCompanyA, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A previous release picked the larger local ID when timestamps matched.
+	save(domain.ChatSummary{ChatID: searchChatA, LastMessageID: older, Topic: "Manual", ManualEdit: true, GeneratedAt: sent})
+	updated := domain.ChatSummary{
+		ChatID: searchChatA, LastMessageID: newer, Topic: "AI", NextStep: "Current", GeneratedAt: sent.Add(time.Minute),
+	}
+	save(updated)
+	stale := updated
+	stale.LastMessageID, stale.NextStep = older, "Obsolete"
+	stale.GeneratedAt = updated.GeneratedAt.Add(time.Minute)
+	save(stale)
+	stale.ManualEdit, stale.BaseGeneratedAt = true, &updated.GeneratedAt
+	if err := repo.Upsert(f.owner, searchCompanyA, stale); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("stale manual message: %v, want conflict", err)
+	}
+	got, err := repo.GetByChatID(f.owner, searchCompanyA, searchChatA)
+	if err != nil || got.LastMessageID != newer || got.Topic != "Manual" || got.NextStep != updated.NextStep ||
+		!got.GeneratedAt.Equal(updated.GeneratedAt) {
+		t.Fatalf("unexpected summary after reverse import and late saves: %+v, %v", got, err)
+	}
+}
+
 func TestChatSummaryManualFieldsPostgres(t *testing.T) {
 	ctx, db := newAuthTestDB(t)
 	applyMigration := func(name string) {

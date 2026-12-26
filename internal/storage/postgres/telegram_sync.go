@@ -206,6 +206,15 @@ func importTelegramChat(ctx context.Context, tx *sqlx.Tx, accountID, contactID i
 }
 
 func importTelegramMessages(ctx context.Context, tx *sqlx.Tx, companyID, accountID, chatID int64, location *time.Location, newContact, searchOutbox bool, messages []domain.Message) (int, time.Time, error) {
+	// importTelegramChat holds the chat lock until commit. Check once per batch,
+	// so confirmation cannot race the enqueue decision for individual messages.
+	if searchOutbox && len(messages) > 0 {
+		personal, err := isPersonalChatLocked(ctx, tx, companyID, chatID)
+		if err != nil {
+			return 0, time.Time{}, err
+		}
+		searchOutbox = !personal
+	}
 	var first, last time.Time
 	inserted := 0
 	daily := make(map[string]*domain.AccountDailyStats)
@@ -290,54 +299,28 @@ func refreshAccountDailyMetrics(ctx context.Context, tx *sqlx.Tx, accountID int6
 	windowStart := minDay.AddDate(0, 0, -30).UTC()
 	windowEnd := maxDay.AddDate(0, 0, 1).UTC()
 	const query = `
-		WITH chat_msgs AS (
-			SELECT
-				m.chat_id,
-				m.direction,
-				m.sent_at,
-				(m.sent_at AT TIME ZONE $4)::date AS local_day,
-				LAG(m.direction) OVER (PARTITION BY m.chat_id ORDER BY m.sent_at ASC, m.telegram_message_id ASC) AS prev_direction,
-				COUNT(*) FILTER (WHERE m.direction = 'out') OVER (
-					PARTITION BY m.chat_id
-					ORDER BY m.sent_at ASC, m.telegram_message_id ASC
-					ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
-				) AS out_before
+		WITH message_context AS (
+			SELECT c.account_id, m.chat_id, m.telegram_message_id, m.direction, m.sent_at,
+			       (m.sent_at AT TIME ZONE $4)::date AS day
 			FROM messages m
 			JOIN chats c ON c.id = m.chat_id
 			WHERE c.account_id = $1
 			  AND m.sent_at >= $2
 			  AND m.sent_at < $3
-		), burst_starts AS (
+		), ` + responseDurationsCTE + `, day_metrics AS (
 			SELECT
-				chat_id,
-				out_before,
-				MIN(sent_at) AS first_in_at
-			FROM chat_msgs
-			WHERE direction = 'in'
-			GROUP BY chat_id, out_before
-		), day_metrics AS (
-			SELECT
-				cm.local_day AS day,
+				cm.day,
 				COUNT(DISTINCT cm.chat_id) AS active_chats,
-				COALESCE(
-					AVG(EXTRACT(EPOCH FROM (cm.sent_at - bs.first_in_at)) * 1000000000.0)
-					FILTER (
-						WHERE cm.direction = 'out'
-						  AND cm.prev_direction = 'in'
-						  AND bs.first_in_at IS NOT NULL
-						  AND cm.sent_at >= bs.first_in_at
-					),
-					0
-				)::BIGINT AS avg_response_time
-			FROM chat_msgs cm
-			LEFT JOIN burst_starts bs
-			  ON bs.chat_id = cm.chat_id AND bs.out_before = cm.out_before
-			WHERE cm.local_day = ANY(string_to_array($5, ',')::date[])
-			GROUP BY cm.local_day
+				COALESCE(AVG(EXTRACT(EPOCH FROM cm.duration) * 1000000000), 0)::BIGINT AS avg_response_time,
+				COUNT(cm.duration) AS response_count
+			FROM responses cm
+			WHERE cm.day = ANY(string_to_array($5, ',')::date[])
+			GROUP BY cm.day
 		)
 		UPDATE account_daily_stats ads
 		SET active_chats = dm.active_chats,
-		    avg_response_time = dm.avg_response_time
+		    avg_response_time = dm.avg_response_time,
+		    response_count = dm.response_count
 		FROM day_metrics dm
 		WHERE ads.account_id = $1 AND ads.day = dm.day
 	`

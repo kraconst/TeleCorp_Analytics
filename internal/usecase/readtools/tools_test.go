@@ -21,6 +21,47 @@ type alertsContent struct {
 	Truncated bool        `json:"truncated"`
 }
 
+func TestToolsExcludeConfirmedPersonalChat(t *testing.T) {
+	w := newWorld()
+	w.chats[0].Tags = []domain.Tag{{Slug: domain.PersonalChatTagSlug, Source: domain.TagSourceManual, State: domain.TagStateActive}}
+	w.chats[1].Tags = []domain.Tag{{Slug: domain.PersonalChatTagSlug, Source: domain.TagSourceAuto, State: domain.TagStateSuggested}}
+	w.messages[ownChat][0].Text = "W3-PRIVATE"
+	w.summaries[ownChat] = &domain.ChatSummary{Topic: "W3-PRIVATE"}
+	// Even a full page of service notifications must not displace working alerts.
+	for range maxAlerts {
+		w.alerts = append([]domain.Alert{{CompanyID: 1, ChatID: ownChat, Type: domain.AlertTypePersonalChat}}, w.alerts...)
+	}
+	catalog := w.catalog()
+	for _, source := range []domain.AccessSource{domain.AccessSourceAssistant, domain.AccessSourceMCP} {
+		t.Run(string(source), func(t *testing.T) {
+			ctx := domain.WithAccessSource(ownerCtx(1), source)
+			for tool, args := range map[string]string{
+				ToolSearchChats: "", ToolSearchMessages: `{"query":"сообщение"}`, ToolListAlerts: "",
+			} {
+				result := mustCall(t, catalog, ctx, tool, args)
+				if !slices.Equal(chatIDs(result), []int64{foreignChat}) {
+					t.Fatalf("%s: want only unconfirmed chat, got %+v", tool, result.Chats)
+				}
+				for _, hidden := range []string{"W3-PRIVATE", "Анна Первая", "anna_first", "101"} {
+					if strings.Contains(string(result.Content), hidden) || slices.Contains(result.SensitiveValues, hidden) {
+						t.Fatalf("%s: private data leaked in %+v", tool, result)
+					}
+				}
+				if tool == ToolListAlerts {
+					got := decodeContent[alertsContent](t, result)
+					if got.Total != 1 || len(got.Alerts) != 1 || got.Truncated {
+						t.Fatalf("private alerts affected counts: %+v", got)
+					}
+				}
+			}
+			result, err := catalog.Call(ctx, ToolGetChatDetails, json.RawMessage(`{"chat_id":101}`))
+			if !errors.Is(err, domain.ErrNotFound) || result.Content != nil || len(result.Chats) != 0 || len(w.readLog) != 0 {
+				t.Fatalf("direct personal chat read: %+v, %v, log=%v", result, err, w.readLog)
+			}
+		})
+	}
+}
+
 func TestSearchChats(t *testing.T) {
 	w := newWorld()
 	result := mustCall(t, w.catalog(), managerCtx(1, 10), ToolSearchChats, `{"query":" скидка ","status":"unhappy","tag":"vip","unanswered":true,

@@ -148,21 +148,21 @@ func TestClientReplyWaitStorageChecksTelegramOrderWithinASecond(t *testing.T) {
 		t.Fatal(err)
 	}
 	analyzed, err := messages.ListLatestByChat(ctx, 1, result.ChatID, 1)
-	if err != nil || len(analyzed) != 1 || analyzed[0].TelegramMessageID != 41 {
-		t.Fatalf("expected storage ordering to select the last inserted ID: %+v, %v", analyzed, err)
+	if err != nil || len(analyzed) != 1 || analyzed[0].TelegramMessageID != 42 {
+		t.Fatalf("expected the newest Telegram message despite backfill: %+v, %v", analyzed, err)
 	}
-	if err := alerts.CloseClientReplyWait(ctx, 1, result.ChatID, analyzed[0].ID); err != nil {
+	var backfillID int64
+	if err := db.GetContext(ctx, &backfillID, "SELECT id FROM messages WHERE chat_id = $1 AND telegram_message_id = 41", result.ChatID); err != nil {
+		t.Fatal(err)
+	}
+	if err := alerts.CloseClientReplyWait(ctx, 1, result.ChatID, backfillID); err != nil {
 		t.Fatal(err)
 	}
 	chat, err := postgres.NewChatStorage(db).GetByID(ctx, result.ChatID)
 	if err != nil || chat.AwaitingReplySince == nil || !chat.AwaitingReplySince.Equal(sentAt) {
 		t.Fatalf("closing a same-second backfill stopped the newer wait: %+v, %v", chat, err)
 	}
-	var newestID int64
-	if err := db.GetContext(ctx, &newestID, "SELECT id FROM messages WHERE chat_id = $1 AND telegram_message_id = 42", result.ChatID); err != nil {
-		t.Fatal(err)
-	}
-	if err := alerts.CloseClientReplyWait(ctx, 1, result.ChatID, newestID); err != nil {
+	if err := alerts.CloseClientReplyWait(ctx, 1, result.ChatID, analyzed[0].ID); err != nil {
 		t.Fatal(err)
 	}
 	chat, err = postgres.NewChatStorage(db).GetByID(ctx, result.ChatID)

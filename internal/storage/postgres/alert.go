@@ -255,6 +255,9 @@ WHERE al.company_id = $1
       SELECT 1 FROM confirmed_personal_chats p WHERE p.company_id = al.company_id AND p.chat_id = al.chat_id
   ))`)
 	qb.WriteString(resolvedClause)
+	if isToolRead(ctx) {
+		qb.WriteString(" AND al.type <> 'personal_chat'")
+	}
 
 	args := []any{companyID, managerID}
 	if filter.Type != nil {

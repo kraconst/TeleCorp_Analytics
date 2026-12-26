@@ -1,6 +1,10 @@
 package domain
 
-import "time"
+import (
+	"strings"
+	"time"
+	"unicode"
+)
 
 type TagColor string
 
@@ -31,6 +35,19 @@ const (
 
 // PersonalChatTagSlug identifies the company catalog tag used for personal chat suggestions.
 const PersonalChatTagSlug = "личный-чат"
+
+// TagSlugFromName generates the default catalog slug from a display name.
+func TagSlugFromName(name string) string {
+	parts := strings.FieldsFunc(name, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	return strings.ToLower(strings.Join(parts, "-"))
+}
+
+// ValidPersonalTagIdentity reserves the personal tag name and slug for each other.
+func ValidPersonalTagIdentity(name, slug string) bool {
+	return (TagSlugFromName(name) == PersonalChatTagSlug) == (slug == PersonalChatTagSlug)
+}
 
 // Tag is an entry in a company's chat tag catalog, with optional chat assignment metadata.
 type Tag struct {

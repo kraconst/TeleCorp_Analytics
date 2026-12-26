@@ -125,11 +125,11 @@ func TestTelegramSyncStorageBurstAvgResponseTime(t *testing.T) {
 		t.Fatalf("ImportDialog burst: %v", err)
 	}
 	var got domain.AccountDailyStats
-	if err := db.GetContext(ctx, &got, `SELECT active_chats, avg_response_time FROM account_daily_stats WHERE account_id = 10 AND day = '2026-11-28'`); err != nil {
+	if err := db.GetContext(ctx, &got, `SELECT active_chats, avg_response_time, response_count FROM account_daily_stats WHERE account_id = 10 AND day = '2026-11-28'`); err != nil {
 		t.Fatalf("select stats: %v", err)
 	}
-	if got.ActiveChats != 1 || got.AvgResponseTime != 20*time.Minute {
-		t.Fatalf("expected active_chats=1 avg_response_time=20m (from first incoming in burst), got active_chats=%d avg_response_time=%s", got.ActiveChats, got.AvgResponseTime)
+	if got.ActiveChats != 1 || got.ResponseCount != 1 || got.AvgResponseTime != 20*time.Minute {
+		t.Fatalf("expected one 20m response from the first incoming message in the burst, got %+v", got)
 	}
 }
 
@@ -325,6 +325,7 @@ func newTelegramSyncTestDB(t *testing.T) (context.Context, *sqlx.DB) {
 		"000019_message_search_outbox.up.sql",
 		"000021_custom_alert_rules.up.sql",
 		"000023_confirmed_personal_chats.up.sql",
+		"000024_response_count.up.sql",
 	} {
 		content, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", migration))
 		if err != nil {

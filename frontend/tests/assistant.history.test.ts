@@ -5,6 +5,7 @@ import {
   MAX_STORED_EXCHANGES,
   assistantOwnerKey,
   clearAssistantHistory,
+  excludePersonalChatFromHistory,
   limitExchanges,
   loadAssistantHistory,
   saveAssistantHistory,
@@ -30,6 +31,15 @@ const stored = () => sessionStorage.getItem(ASSISTANT_HISTORY_STORAGE_KEY);
 
 describe('assistant history', () => {
   beforeEach(() => sessionStorage.clear());
+
+  it('stops replaying an answer about a newly private chat and its follow-ups', () => {
+    const earlier = exchange(0, { chats: [] });
+    saveAssistantHistory('test', [earlier, exchange(1), exchange(2, { chats: [] })]);
+    excludePersonalChatFromHistory('test', 66);
+    expect(loadAssistantHistory('test')).toHaveLength(3);
+    excludePersonalChatFromHistory('test', 42);
+    expect(loadAssistantHistory('test')).toEqual([earlier]);
+  });
 
   it('separates users, companies and dev sessions', () => {
     const user = { id: 7, company_id: 1, email: 'a@example.invalid', role: 'manager' as const, employee_id: 2, created_at: '' };

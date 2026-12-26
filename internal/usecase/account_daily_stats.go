@@ -29,7 +29,7 @@ func (u *AccountDailyStatsUsecase) Upsert(ctx context.Context, stats domain.Acco
 	if stats.Day.IsZero() {
 		return fmt.Errorf("%w: day is required", domain.ErrValidation)
 	}
-	if stats.MessagesIn < 0 || stats.MessagesOut < 0 || stats.ActiveChats < 0 || stats.NewContacts < 0 || stats.AvgResponseTime < 0 {
+	if stats.MessagesIn < 0 || stats.MessagesOut < 0 || stats.ActiveChats < 0 || stats.NewContacts < 0 || stats.AvgResponseTime < 0 || stats.ResponseCount < 0 {
 		return fmt.Errorf("%w: metric values cannot be negative", domain.ErrValidation)
 	}
 	if u.accounts != nil {
@@ -163,8 +163,7 @@ func aggregateAccountMetrics(ctx context.Context, repo AccountDailyStatsReposito
 		return nil, err
 	}
 	metrics := &domain.AccountMetrics{}
-	var weightedSum, prod, term big.Int
-	var totalOut int64
+	var weightedSum, totalResponses, duration, weight big.Int
 	for _, row := range rows {
 		metrics.MessagesIn += row.MessagesIn
 		metrics.MessagesOut += row.MessagesOut
@@ -172,20 +171,18 @@ func aggregateAccountMetrics(ctx context.Context, repo AccountDailyStatsReposito
 			metrics.ActiveChats = row.ActiveChats
 		}
 		metrics.NewContacts += row.NewContacts
-		if row.MessagesOut > 0 {
-			totalOut += int64(row.MessagesOut)
-			if row.AvgResponseTime > 0 {
-				prod.SetInt64(int64(row.AvgResponseTime))
-				term.SetInt64(int64(row.MessagesOut))
-				prod.Mul(&prod, &term)
-				weightedSum.Add(&weightedSum, &prod)
-			}
+		count := row.ResponseCount
+		if count == 0 && row.AvgResponseTime > 0 {
+			// A positive legacy mean establishes at least one measured reply.
+			count = 1
 		}
+		weight.SetInt64(int64(count))
+		totalResponses.Add(&totalResponses, &weight)
+		duration.SetInt64(int64(row.AvgResponseTime))
+		weightedSum.Add(&weightedSum, duration.Mul(&duration, &weight))
 	}
-	if totalOut > 0 {
-		var denom big.Int
-		denom.SetInt64(totalOut)
-		weightedSum.Div(&weightedSum, &denom)
+	if totalResponses.Sign() > 0 {
+		weightedSum.Div(&weightedSum, &totalResponses)
 		metrics.AvgResponseTime = time.Duration(weightedSum.Int64())
 	}
 	return metrics, nil

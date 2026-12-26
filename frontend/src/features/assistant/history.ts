@@ -29,6 +29,15 @@ export function clearAssistantHistory(): void {
   removeStored();
 }
 
+/** Later replies can repeat details from an earlier turn without citing its chat again. */
+export function excludePersonalChatFromHistory(owner: string, chatId: number): void {
+  const exchanges = loadAssistantHistory(owner);
+  const first = exchanges.findIndex((item) => item.chats.some((chat) => chat.id === chatId));
+  if (first < 0) return;
+  clearAssistantHistory();
+  if (first > 0) saveAssistantHistory(owner, exchanges.slice(0, first));
+}
+
 export function loadAssistantHistory(owner: string): AssistantExchange[] {
   let raw: string | null;
   try {

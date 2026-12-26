@@ -5,6 +5,7 @@ import "time"
 // AccountDailyStats — метрики аккаунта за календарный день в часовом поясе компании.
 // Ключ — пара AccountID и Day. Day представляет дату (без времени суток).
 // AvgResponseTime задаётся как time.Duration, при JSON-кодировании — в наносекундах.
+// ResponseCount — число измеренных ответов, включая ответы с нулевой задержкой.
 type AccountDailyStats struct {
 	AccountID       int64         `json:"account_id" db:"account_id"`
 	Day             time.Time     `json:"day" db:"day"`
@@ -13,6 +14,7 @@ type AccountDailyStats struct {
 	ActiveChats     int           `json:"active_chats" db:"active_chats"`
 	NewContacts     int           `json:"new_contacts" db:"new_contacts"`
 	AvgResponseTime time.Duration `json:"avg_response_time" db:"avg_response_time"`
+	ResponseCount   int           `json:"-" db:"response_count"`
 }
 
 // DashboardStats — сводные агрегированные метрики компании за выбранный период.

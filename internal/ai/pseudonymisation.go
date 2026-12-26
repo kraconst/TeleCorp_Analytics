@@ -25,6 +25,9 @@ const (
 	labelSpace       = `[\p{Zs}\t\r\n\v\f\x{0085}\x{2028}\x{2029}]`
 	labelSeparator   = `(?:` + labelSpace + `*[:—-]` + labelSpace + `*|` + labelSpace + `+)`
 	properName       = `[\p{Lu}][\p{L}\p{M}’'-]*(?:[\p{Zs}\t]+[\p{Lu}][\p{L}\p{M}’'-]*){0,2}`
+
+	contractMarker    = `(?:` + labelSpace + `|[№#:\p{Pd}])`
+	contractSeparator = `(?:` + contractMarker + `*(?i:номер))?` + contractMarker + `+`
 )
 
 var (
@@ -36,7 +39,7 @@ var (
 	personValue        = regexp.MustCompile(`(?i:меня зовут|контакт(?:ное лицо)?|имя(?: клиента| менеджера)?|ФИО)` + labelSeparator + `(` + properName + `)`)
 	quotedCompanyValue = regexp.MustCompile(`(?i:ООО|ПАО|АО|ЗАО|ИП|компания|организация)` + labelSpace + `*[:—]?` + labelSpace + `*[«„"“]([^»“”"\r\n]+)[»“”"]`)
 	plainCompanyValue  = regexp.MustCompile(`(?i:ООО|ПАО|АО|ЗАО|ИП)` + labelSeparator + `(` + properName + `)`)
-	contractValue      = regexp.MustCompile(`(?i:договор(?:а|у|ом|е)?|контракт(?:а|у|ом|е)?|contract)` + labelSpace + `*(?:(?i:номер)` + labelSpace + `+|[№#:]` + labelSpace + `*|` + labelSpace + `+)([\p{L}\p{N}]+(?:[./_\p{Pd}]+[\p{L}\p{N}]+)*)`)
+	contractValue      = regexp.MustCompile(`(?i:договор(?:а|у|ом|е)?|контракт(?:а|у|ом|е)?|contract)` + contractSeparator + `([\p{L}\p{N}]+(?:[./_\p{Pd}]+[\p{L}\p{N}]+)*)`)
 )
 
 type textSpan struct {

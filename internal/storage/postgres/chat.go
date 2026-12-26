@@ -150,6 +150,16 @@ func (s *ChatStorage) ListByCompany(ctx context.Context, companyID int64, status
 	return chats, nil
 }
 
+// Queries using this predicate join chats c to accounts a.
+const excludePersonalChatSQL = ` AND NOT EXISTS (
+	SELECT 1 FROM confirmed_personal_chats p WHERE p.company_id = a.company_id AND p.chat_id = c.id
+)`
+
+func isToolRead(ctx context.Context) bool {
+	source, _ := domain.AccessSourceFrom(ctx)
+	return source == domain.AccessSourceAssistant || source == domain.AccessSourceMCP
+}
+
 // ListByFilter returns company chats matching optional filters, search query, sorting, and pagination.
 func (s *ChatStorage) ListByFilter(ctx context.Context, filter domain.ChatFilter) ([]domain.Chat, error) {
 	manager, err := domain.ManagerEmployee(ctx, filter.CompanyID)
@@ -170,7 +180,7 @@ LEFT JOIN LATERAL (
     SELECT m.text
     FROM messages m
     WHERE m.chat_id = c.id
-    ORDER BY m.sent_at DESC, m.id DESC
+    ORDER BY m.sent_at DESC, m.telegram_message_id DESC
     LIMIT 1
 ) lm ON TRUE`)
 	if filter.UnansweredOnly {
@@ -211,8 +221,8 @@ LEFT JOIN LATERAL (
 	if filter.UnansweredOnly {
 		qb.WriteString(" AND c.awaiting_reply_since IS NOT NULL AND comp.no_reply_threshold >= 0 AND NOW() - c.awaiting_reply_since > (comp.no_reply_threshold / 1000000000.0) * INTERVAL '1 second'")
 	}
-	if filter.UnansweredOnly || filter.ProblematicOnly {
-		qb.WriteString(" AND NOT EXISTS (SELECT 1 FROM confirmed_personal_chats p WHERE p.company_id = a.company_id AND p.chat_id = c.id)")
+	if filter.UnansweredOnly || filter.ProblematicOnly || strings.TrimSpace(filter.Query) != "" || isToolRead(ctx) {
+		qb.WriteString(excludePersonalChatSQL)
 	}
 	if filter.From != nil {
 		args = append(args, utcDayStart(*filter.From))

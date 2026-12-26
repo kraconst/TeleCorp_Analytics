@@ -345,16 +345,19 @@ type SearchRepository interface {
 	// (attempts = 0) раньше повторов, результат отсортирован по id. limit <= 0
 	// или lease <= 0 → ErrValidation. Внутренний вызов воркера без claims.
 	ClaimOutboxBatch(ctx context.Context, limit int, lease time.Duration) ([]domain.SearchOutboxEvent, error)
-	// LoadSearchDocuments читает документы для индексации; удалённых сообщений
-	// в результате нет. Внутренний вызов воркера без claims.
+	// LoadSearchDocuments пропускает удалённые сообщения и подтверждённые
+	// личные чаты до отправки на индексацию. Внутренний вызов воркера без claims.
 	LoadSearchDocuments(ctx context.Context, messageIDs []int64) ([]domain.SearchDocument, error)
 	// CompleteOutbox удаляет обработанные события.
 	CompleteOutbox(ctx context.Context, ids []int64) error
 	// FailOutbox увеличивает attempts, сохраняет reason и откладывает повтор с backoff.
 	FailOutbox(ctx context.Context, ids []int64, reason string) error
-	// EnqueueCompanyMessages ставит все сообщения компании в очередь; только owner
+	// EnqueueCompanyMessages ставит рабочие сообщения компании в очередь; только owner
 	// (или внутренний вызов без claims). Возвращает число поставленных событий.
 	EnqueueCompanyMessages(ctx context.Context, companyID int64) (int64, error)
+	// ListPersonalChatIDs возвращает подтверждённые личные чаты компании
+	// для исключения из кандидатов индекса до отбора top-k.
+	ListPersonalChatIDs(ctx context.Context, companyID int64) ([]int64, error)
 	// LoadMessagesForSearch повторно загружает кандидатов с ограничением компанией
 	// и, для менеджера, его текущими аккаунтами; недоступные ID отбрасываются,
 	// порядок результата произвольный, Snippet содержит полный текст.

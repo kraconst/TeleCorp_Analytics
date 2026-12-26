@@ -40,6 +40,7 @@ function SessionControls() {
 }
 
 function renderPage() {
+  server.use(http.get('*/api/chats/:id', ({ params }) => HttpResponse.json({ id: Number(params.id), tags: [] })));
   return render(
     <QueryClientProvider client={new QueryClient()}>
       <DevSessionProvider>

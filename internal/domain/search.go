@@ -56,8 +56,10 @@ type MessageSearchFilter struct {
 	CompanyID int64
 	// AccountIDs — nil означает все аккаунты компании; непустой срез — только эти аккаунты.
 	AccountIDs []int64
-	ChatID     *int64
-	From       *time.Time
+	// ExcludedChatIDs задаётся сервером для исключения личных чатов до ранжирования.
+	ExcludedChatIDs []int64
+	ChatID          *int64
+	From            *time.Time
 	// To — как в MessageSearchQuery: верхняя граница To+24h исключительно.
 	To *time.Time
 }

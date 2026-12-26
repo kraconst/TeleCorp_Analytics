@@ -74,7 +74,7 @@ func TestConfirmedPersonalChatLifecyclePostgres(t *testing.T) {
 		return active
 	}
 
-	personal, err := chats.CreateTag(owner, domain.Tag{CompanyID: 1, Name: "Personal", Slug: domain.PersonalChatTagSlug})
+	personal, err := chats.CreateTag(owner, domain.Tag{CompanyID: 1, Name: "Личный чат", Slug: domain.PersonalChatTagSlug})
 	if err != nil {
 		t.Fatal(err)
 	}

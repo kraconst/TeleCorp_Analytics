@@ -21,6 +21,16 @@ describe('chat view models', () => {
     expect(filterChats([item], { accountId: 9 })).toHaveLength(0);
   });
 
+  it('keeps confirmed personal chats in history but excludes them from search', () => {
+    const [item] = enrichChats([chat], [contact], [account], [employee]);
+    const tag = { id: 1, company_id: 1, slug: 'личный-чат', name: 'Личный чат', color: 'slate', created_at: '' } as const;
+    item.tags = [{ ...tag, source: 'auto', state: 'suggested' }];
+    expect(filterChats([item], { query: 'смир' })).toHaveLength(1);
+    item.tags = [{ ...tag, source: 'manual', state: 'active' }];
+    expect(filterChats([item], { query: 'смир' })).toHaveLength(0);
+    expect(filterChats([item], {})).toHaveLength(1);
+  });
+
   it('uses a strict overdue threshold and waits for threshold data', () => {
     const [item] = enrichChats([chat], [contact], [account], [employee]);
     const now = new Date('2026-11-25T11:00:00Z');

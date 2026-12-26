@@ -630,7 +630,7 @@ func TestChatStorage_ListByFilter(t *testing.T) {
 			"from chats c",
 			"join accounts a on c.account_id = a.id",
 			"join contacts ct on c.contact_id = ct.id and ct.company_id = a.company_id",
-			"left join lateral ( select m.text from messages m where m.chat_id = c.id order by m.sent_at desc, m.id desc limit 1 ) lm on true",
+			"left join lateral ( select m.text from messages m where m.chat_id = c.id order by m.sent_at desc, m.telegram_message_id desc limit 1 ) lm on true",
 			"where a.company_id = $1",
 			"order by c.last_message_at desc, c.id desc",
 			"limit $2",
@@ -713,7 +713,7 @@ func TestChatStorage_ListByFilter(t *testing.T) {
 		expectedClauses := []string{
 			"join accounts a on c.account_id = a.id",
 			"join contacts ct on c.contact_id = ct.id and ct.company_id = a.company_id",
-			"left join lateral ( select m.text from messages m where m.chat_id = c.id order by m.sent_at desc, m.id desc limit 1 ) lm on true",
+			"left join lateral ( select m.text from messages m where m.chat_id = c.id order by m.sent_at desc, m.telegram_message_id desc limit 1 ) lm on true",
 			"join companies comp on comp.id = a.company_id",
 			"where a.company_id = $1",
 			"and c.status = $2",

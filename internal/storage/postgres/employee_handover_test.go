@@ -22,6 +22,7 @@ func TestEmployeeHandoverPostgres(t *testing.T) {
 		"000008_account_constraints_and_assignments.up.sql",
 		"000015_client_reply_wait_boundary.up.sql",
 		"000018_account_first_imports.up.sql",
+		"000024_response_count.up.sql",
 	} {
 		content, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", migration))
 		if err != nil {

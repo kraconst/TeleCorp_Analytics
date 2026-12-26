@@ -357,6 +357,16 @@ func TestLive_AccessFiltersApplyBeforeTopK(t *testing.T) {
 		{"manager with account without messages", []int64{99}, 0},
 	}
 	for mode, run := range search {
+		t.Run(mode+"/personal chats excluded before top K", func(t *testing.T) {
+			ids := run(t, domain.MessageSearchFilter{
+				CompanyID:       liveCompany,
+				ExcludedChatIDs: []int64{colleague * 10, ownMany * 10},
+			})
+			slices.Sort(ids)
+			if !slices.Equal(ids, []int64{1, 2, 3}) {
+				t.Fatalf("working hits = %v, want only [1 2 3]", ids)
+			}
+		})
 		for _, tt := range tests {
 			t.Run(mode+"/"+tt.name, func(t *testing.T) {
 				ids := run(t, domain.MessageSearchFilter{CompanyID: liveCompany, AccountIDs: tt.accounts})

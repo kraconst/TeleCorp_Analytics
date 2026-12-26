@@ -94,6 +94,37 @@ func TestChatTagCatalogValidatesAndRestrictsWrites(t *testing.T) {
 	}
 }
 
+func TestCreateTagReservesPersonalNameAndSlug(t *testing.T) {
+	const companyID int64 = 8
+	owner := domain.WithAuthClaims(t.Context(), domain.AuthClaims{CompanyID: companyID, Role: domain.RoleOwner})
+	calls := 0
+	repo := &tagRepositoryStub{
+		createTag: func(tag domain.Tag) (*domain.Tag, error) {
+			calls++
+			return &tag, nil
+		},
+	}
+	uc := usecase.NewChatUsecase(repo, nil, nil, nil)
+	for _, tc := range []struct{ name, slug string }{
+		{"Личный чат", "vip"},
+		{"  ЛИЧНЫЙ   чат  ", "vip"},
+		{"VIP", " ЛИЧНЫЙ-ЧАТ "},
+	} {
+		if _, err := uc.CreateTag(owner, companyID, tc.name, tc.slug, ""); !errors.Is(err, domain.ErrValidation) {
+			t.Fatalf("create tag %+v: expected ErrValidation, got %v", tc, err)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("invalid personal identity reached storage %d times", calls)
+	}
+	for _, slug := range []string{"", " ЛИЧНЫЙ-ЧАТ "} {
+		created, err := uc.CreateTag(owner, companyID, "Личный чат", slug, "")
+		if err != nil || created == nil || created.Slug != domain.PersonalChatTagSlug {
+			t.Fatalf("create personal tag with slug %q: %+v, %v", slug, created, err)
+		}
+	}
+}
+
 func TestChatTagAssignmentChecksManagerAndPreservesIdempotence(t *testing.T) {
 	const companyID, chatID, tagID int64 = 8, 12, 16
 	employeeID := int64(20)

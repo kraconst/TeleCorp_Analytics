@@ -154,6 +154,19 @@ func (u *SearchUsecase) searchMessages(ctx context.Context, companyID int64, q d
 		From:       q.From,
 		To:         q.To,
 	}
+	// Индекс может хранить документы, добавленные до подтверждения тега.
+	// В режиме без индекса сам PostgreSQL исключает личные чаты до LIMIT.
+	if u.index != nil {
+		excluded, err := u.repo.ListPersonalChatIDs(ctx, companyID)
+		if err != nil {
+			return domain.MessageSearchResult{}, fmt.Errorf("list personal chats for search: %w", err)
+		}
+		if q.ChatID != nil && slices.Contains(excluded, *q.ChatID) {
+			mode, degraded := u.plannedSearchMode(q.Mode)
+			return domain.MessageSearchResult{ModeUsed: mode, Degraded: degraded, Items: []domain.MessageSearchItem{}}, nil
+		}
+		filter.ExcludedChatIDs = excluded
+	}
 	k := min(q.Limit*searchCandidatesPerResult, searchMaxCandidates)
 
 	switch q.Mode {
@@ -451,6 +464,9 @@ func (u *SearchUsecase) searchPostgres(ctx context.Context, companyID int64, q d
 // searchItemAllowed повторно проверяет строку выдачи по фильтру запроса, чтобы
 // устаревший или некорректный ответ индекса не расширил выдачу.
 func searchItemAllowed(item domain.MessageSearchItem, f domain.MessageSearchFilter) bool {
+	if slices.Contains(f.ExcludedChatIDs, item.ChatID) {
+		return false
+	}
 	if f.AccountIDs != nil && !slices.Contains(f.AccountIDs, item.AccountID) {
 		return false
 	}
@@ -685,21 +701,39 @@ func (u *SearchUsecase) processOutboxBatch(ctx context.Context, pass *searchInde
 		return result, errors.Join(errs...)
 	}
 	bulkCtx, cancel := context.WithTimeout(ctx, searchIndexerBulkTimeout)
-	err = u.index.IndexDocuments(bulkCtx, indexDocs)
-	cancel()
+	defer cancel()
+	// Подтверждение могло произойти во время эмбеддинга или EnsureIndex.
+	// Все события остаются на повтор, если область видимости проверить не удалось.
+	hidden, err := u.personalSearchDocuments(bulkCtx, searchDocumentRefs(indexDocs))
 	if err != nil {
-		err = searchBackendError(ctx, "index search documents", err)
-		errs = append(errs, err, embedErr, u.failSearchEvents(ctx, indexEventIDs, "index documents", err))
+		errs = append(errs, err, embedErr, u.failSearchEvents(ctx, indexEventIDs, "check personal chats", err))
 		return result, errors.Join(errs...)
 	}
+	indexDocs = slices.DeleteFunc(indexDocs, func(doc domain.SearchDocument) bool { return hidden[doc.MessageID] })
+	if len(indexDocs) != 0 {
+		if err := u.index.IndexDocuments(bulkCtx, indexDocs); err != nil {
+			err = searchBackendError(ctx, "index search documents", err)
+			errs = append(errs, err, embedErr, u.failSearchEvents(ctx, indexEventIDs, "index documents", err))
+			return result, errors.Join(errs...)
+		}
+	}
 
-	// Событие закрывается, только если документ проиндексирован полностью. Остальные
-	// остаются в очереди ради повторного построения эмбеддингов.
+	// Закрываем пропущенные личные и полностью проиндексированные рабочие
+	// сообщения. Остальные остаются в очереди для повторного построения векторов.
 	doneEventIDs := make([]int64, 0, len(indexEventIDs))
+	for _, event := range events {
+		if hidden[event.MessageID] {
+			doneEventIDs = append(doneEventIDs, event.ID)
+		}
+	}
 	pendingEventIDs := make([]int64, 0)
 	withoutVector := 0
 	for _, doc := range indexDocs {
-		if embedErr != nil && doc.Embedding == nil {
+		if u.embedder != nil && doc.Embedding == nil {
+			if embedErr == nil {
+				// Пока шли повторы, чат успели пометить личным и снова открыть.
+				embedErr = errors.New("search document became eligible after embedding")
+			}
 			withoutVector++
 			pendingEventIDs = append(pendingEventIDs, eventIDsByMessage[doc.MessageID]...)
 			continue
@@ -715,10 +749,48 @@ func (u *SearchUsecase) processOutboxBatch(ctx context.Context, pass *searchInde
 		errs = append(errs, err)
 	}
 	result.next = fullBatch && len(errs) == 0 && (embedErr == nil || allNew)
-	if embedErr != nil {
+	if withoutVector > 0 {
 		errs = append(errs, fmt.Errorf("partial success: %d of %d documents indexed without vectors: %w", withoutVector, len(indexDocs), embedErr))
 	}
 	return result, errors.Join(errs...)
+}
+
+func searchDocumentRefs(docs []domain.SearchDocument) []*domain.SearchDocument {
+	refs := make([]*domain.SearchDocument, len(docs))
+	for i := range docs {
+		refs[i] = &docs[i]
+	}
+	return refs
+}
+
+// Каждая проверка получает актуальные данные отдельно по каждой компании.
+// Кэш не переживает запрос к внешнему сервису.
+func (u *SearchUsecase) personalSearchDocuments(ctx context.Context, docs []*domain.SearchDocument) (map[int64]bool, error) {
+	chats := make(map[int64][]int64)
+	hidden := make(map[int64]bool)
+	for _, doc := range docs {
+		ids, ok := chats[doc.CompanyID]
+		if !ok {
+			var err error
+			ids, err = u.repo.ListPersonalChatIDs(ctx, doc.CompanyID)
+			if err != nil {
+				return nil, fmt.Errorf("check personal chats before indexing: %w", err)
+			}
+			chats[doc.CompanyID] = ids
+		}
+		if slices.Contains(ids, doc.ChatID) {
+			hidden[doc.MessageID] = true
+		}
+	}
+	return hidden, nil
+}
+
+func (u *SearchUsecase) workingSearchRetries(ctx context.Context, docs []*domain.SearchDocument) ([]*domain.SearchDocument, error) {
+	hidden, err := u.personalSearchDocuments(ctx, docs)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(docs, func(doc *domain.SearchDocument) bool { return hidden[doc.MessageID] }), nil
 }
 
 // embedSearchBatch строит векторы пачки с учётом состояния прохода: после общего
@@ -752,10 +824,7 @@ func (u *SearchUsecase) embedSearchDocuments(ctx context.Context, docs []domain.
 	defer cancel()
 
 	// rest — документы, которые ещё предстоит отправить после запроса всей пачки.
-	rest := make([]*domain.SearchDocument, len(docs))
-	for i := range docs {
-		rest[i] = &docs[i]
-	}
+	rest := searchDocumentRefs(docs)
 	batchErr := u.embedSearchPart(embedCtx, rest)
 	if batchErr == nil {
 		return nil
@@ -768,11 +837,16 @@ func (u *SearchUsecase) embedSearchDocuments(ctx context.Context, docs []domain.
 	probed := false
 	var rejected error
 	for range searchIndexerEmbedProbes {
+		var err error
+		rest, err = u.workingSearchRetries(embedCtx, rest)
+		if err != nil {
+			return err
+		}
 		if len(rest) == 0 {
 			break
 		}
 		probe := shortestSearchDocument(rest)
-		err := u.embedSearchPart(embedCtx, rest[probe:probe+1])
+		err = u.embedSearchPart(embedCtx, rest[probe:probe+1])
 		requests++
 		if err == nil {
 			probed = true
@@ -791,13 +865,20 @@ func (u *SearchUsecase) embedSearchDocuments(ctx context.Context, docs []domain.
 		return rejected
 	}
 
-	for parts := halveSearchDocuments(rest); len(parts) > 0; requests++ {
+	for parts := halveSearchDocuments(rest); len(parts) > 0; {
+		part, err := u.workingSearchRetries(embedCtx, parts[0])
+		if err != nil {
+			return err
+		}
+		parts = parts[1:]
+		if len(part) == 0 {
+			continue
+		}
 		if requests == searchIndexerMaxEmbedRequests {
 			return fmt.Errorf("%s: stopped after %d requests: %w", op, requests, batchErr)
 		}
-		part := parts[0]
-		parts = parts[1:]
-		err := u.embedSearchPart(embedCtx, part)
+		err = u.embedSearchPart(embedCtx, part)
+		requests++
 		switch {
 		case err == nil:
 		case !searchTextsRejected(err):

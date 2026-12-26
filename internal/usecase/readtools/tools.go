@@ -463,15 +463,23 @@ func (c *Catalog) listAlerts(ctx context.Context, companyID int64, raw json.RawM
 		filter.Type = &alertType
 	}
 
-	alerts, err := c.deps.Alerts.ListByCompany(ctx, companyID, filter)
+	allAlerts, err := c.deps.Alerts.ListByCompany(ctx, companyID, filter)
 	if err != nil {
 		return domain.ToolResult{}, err
 	}
-	total := len(alerts)
-	alerts = alerts[:min(total, maxAlerts)]
-	ids := make([]int64, 0, len(alerts))
-	for _, alert := range alerts {
-		ids = append(ids, alert.ChatID)
+	// Служебные уведомления владельца исключаем даже из общего счётчика.
+	total := 0
+	alerts := make([]domain.Alert, 0, min(len(allAlerts), maxAlerts))
+	ids := make([]int64, 0, cap(alerts))
+	for _, alert := range allAlerts {
+		if alert.Type == domain.AlertTypePersonalChat {
+			continue
+		}
+		total++
+		if len(alerts) < maxAlerts {
+			alerts = append(alerts, alert)
+			ids = append(ids, alert.ChatID)
+		}
 	}
 	details, err := c.loadChats(ctx, companyID, ids)
 	if err != nil {
@@ -634,7 +642,7 @@ func (c *Catalog) loadChat(ctx context.Context, companyID, id int64) (*usecase.C
 	if err != nil {
 		return nil, err
 	}
-	if d == nil {
+	if d == nil || slices.ContainsFunc(d.Tags, domain.Tag.IsConfirmedPersonal) {
 		return nil, fmt.Errorf("%w: chat not found", domain.ErrNotFound)
 	}
 	return d, nil

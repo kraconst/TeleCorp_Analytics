@@ -2,12 +2,14 @@ import { ArrowRight, Eraser, MessageCircleQuestionMark, Send, Square } from 'luc
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { queryAssistant } from '@/api/assistant';
+import { getChat } from '@/api/chats';
 import { ApiError } from '@/api/client';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Textarea } from '@/components/ui/Input';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/States';
 import { useDevSession } from '@/context/DevSessionContext';
+import { isConfirmedPersonalChat } from '@/lib/chatFilters';
 import { cn } from '@/lib/utils';
 import { chatStatusConfig, getStatusMeta } from '@/lib/statusConfig';
 import type { AssistantChatCard } from '@/types/api';
@@ -23,6 +25,25 @@ import {
 } from './history';
 
 const MAX_QUESTION_LENGTH = 2000;
+
+// A colleague may have confirmed a tag or reassigned an account in another session.
+// Recheck the cited conversations against the server before replaying any answer.
+async function currentHistory(companyId: number, exchanges: AssistantExchange[], signal: AbortSignal) {
+  const ids = [...new Set(exchanges.flatMap((exchange) => exchange.chats.map((chat) => chat.id)))];
+  for (let i = 0; i < ids.length; i += 6) {
+    const hidden = await Promise.all(ids.slice(i, i + 6).map(async (id) => {
+      try {
+        return isConfirmedPersonalChat(await getChat(companyId, id, signal)) ? id : null;
+      } catch (error) {
+        if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return id;
+        throw error;
+      }
+    }));
+    const first = exchanges.findIndex((exchange) => exchange.chats.some((chat) => hidden.includes(chat.id)));
+    if (first >= 0) return exchanges.slice(0, first);
+  }
+  return exchanges;
+}
 
 function assistantErrorText(error: unknown): string {
   if (!(error instanceof ApiError)) return 'Не удалось получить ответ. Повторите попытку.';
@@ -155,16 +176,22 @@ function AssistantDialog({ owner, companyId }: { owner: string; companyId: numbe
     setCurrent({ question, error: null });
     field.current?.focus();
     try {
+      const history = await currentHistory(companyId, exchanges, controller.signal);
+      if (controller.signal.aborted || generation !== assistantHistoryGeneration()) return;
+      if (history !== exchanges) {
+        setExchanges(history);
+        saveAssistantHistory(owner, history);
+      }
       const { answer, chats, degraded, history_truncated } = await queryAssistant(
         companyId,
-        { question, history: toAssistantTurns(exchanges) },
+        { question, history: toAssistantTurns(history) },
         controller.signal,
       );
       if (controller.signal.aborted) return;
       setCurrent(null);
       // The session may have ended before this component is unmounted.
       if (generation !== assistantHistoryGeneration()) return;
-      const next = limitExchanges([...exchanges, { id: nextId, question, answer, chats, degraded, history_truncated }]);
+      const next = limitExchanges([...history, { id: nextId, question, answer, chats, degraded, history_truncated }]);
       setExchanges(next);
       saveAssistantHistory(owner, next);
     } catch (error) {

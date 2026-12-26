@@ -125,6 +125,16 @@ func (u *MessageUsecase) readHistory(ctx context.Context, companyID, chatID int6
 	if err != nil {
 		return nil, err
 	}
+	// A personal tag can be confirmed between loading the card and reading
+	// its messages. Ordinary chat history remains accessible to its users.
+	if source, _ := domain.AccessSourceFrom(ctx); source == domain.AccessSourceAssistant || source == domain.AccessSourceMCP {
+		if err := requireWorkingChat(ctx, u.chats, companyID, chatID); err != nil {
+			if errors.Is(err, errConfirmedPersonalChat) {
+				return nil, domain.ErrNotFound
+			}
+			return nil, err
+		}
+	}
 	if authenticated {
 		if err := recheckManagerChatAccess(ctx, u.chats, u.accounts, companyID, chatID); err != nil {
 			return nil, err

@@ -112,17 +112,14 @@ func TestListLatestByChatPostgres(t *testing.T) {
 		)
 	}
 	// The newest message is inserted first, so it has the smallest id: ordering
-	// must be driven by sent_at, with id used only as a tie-break.
+	// must be driven by sent_at, with Telegram ID used only as a tie-break.
 	newest := insertMsg(chatA, 100, domain.MessageDirectionIn, "newest", base.Add(5*time.Minute))
 	m1 := insertMsg(chatA, 101, domain.MessageDirectionIn, "m1", base.Add(1*time.Minute))
 	m2 := insertMsg(chatA, 102, domain.MessageDirectionOut, "m2", base.Add(2*time.Minute))
 	m3 := insertMsg(chatA, 103, domain.MessageDirectionIn, "m3", base.Add(3*time.Minute))
-	// Two messages with the same sent_at; tieHigh has the larger id.
-	tieLow := insertMsg(chatA, 104, domain.MessageDirectionOut, "tie-low", base.Add(4*time.Minute))
+	// Import equal timestamps in reverse Telegram order.
 	tieHigh := insertMsg(chatA, 105, domain.MessageDirectionIn, "tie-high", base.Add(4*time.Minute))
-	if tieHigh <= tieLow {
-		t.Fatalf("fixture precondition: expected increasing ids, got %d <= %d", tieHigh, tieLow)
-	}
+	tieLow := insertMsg(chatA, 104, domain.MessageDirectionOut, "tie-low", base.Add(4*time.Minute))
 	insertMsg(chatB, 200, domain.MessageDirectionIn, "other company", base.Add(10*time.Minute))
 
 	repo := postgres.NewMessageStorage(db)
@@ -146,7 +143,7 @@ func TestListLatestByChatPostgres(t *testing.T) {
 		latestMsgAssertChronological(t, label, got)
 	}
 
-	// limit=3: latest by (sent_at DESC, id DESC) are newest, tieHigh, tieLow; returned ASC.
+	// limit=3 includes both tied messages in chronological order.
 	got, err := repo.ListLatestByChat(ctx, companyA, chatA, 3)
 	if err != nil {
 		t.Fatalf("list latest (limit 3): %v", err)
@@ -159,7 +156,7 @@ func TestListLatestByChatPostgres(t *testing.T) {
 		t.Fatalf("unexpected column mapping: %+v", got[0])
 	}
 
-	// limit=2 cuts between two messages with equal sent_at: the id tie-break must keep tieHigh.
+	// limit=2 cuts between two messages with equal sent_at and must keep tieHigh.
 	got, err = repo.ListLatestByChat(ctx, companyA, chatA, 2)
 	if err != nil {
 		t.Fatalf("list latest (limit 2): %v", err)
@@ -172,6 +169,19 @@ func TestListLatestByChatPostgres(t *testing.T) {
 		t.Fatalf("list latest (limit 100): %v", err)
 	}
 	assertIDs("limit 100", got, m1, m2, m3, tieLow, tieHigh, newest)
+
+	got, err = repo.ListByChat(ctx, companyA, chatA, 1, 3)
+	if err != nil {
+		t.Fatalf("list paged history: %v", err)
+	}
+	assertIDs("history order", got, tieLow)
+
+	insertMsg(chatA, 99, domain.MessageDirectionOut, "late import", base.Add(5*time.Minute))
+	got, err = repo.ListLatestByChat(ctx, companyA, chatA, 1)
+	if err != nil {
+		t.Fatalf("list latest (limit 1): %v", err)
+	}
+	assertIDs("last Telegram message after late import", got, newest)
 
 	// A chat of company A requested in the scope of company B is invisible.
 	got, err = repo.ListLatestByChat(ctx, companyB, chatA, 10)
@@ -221,13 +231,13 @@ func latestMsgApplyMigrations(ctx context.Context, t *testing.T, db *sqlx.DB) {
 	}
 }
 
-// latestMsgAssertChronological checks the (sent_at ASC, id ASC) ordering.
+// latestMsgAssertChronological checks the (sent_at ASC, telegram_message_id ASC) ordering.
 func latestMsgAssertChronological(t *testing.T, label string, msgs []domain.Message) {
 	t.Helper()
 	for i := 1; i < len(msgs); i++ {
 		prev, cur := msgs[i-1], msgs[i]
-		if cur.SentAt.Before(prev.SentAt) || (cur.SentAt.Equal(prev.SentAt) && cur.ID <= prev.ID) {
-			t.Fatalf("%s: messages are not in (sent_at, id) ASC order at %d: %+v", label, i, msgs)
+		if cur.SentAt.Before(prev.SentAt) || (cur.SentAt.Equal(prev.SentAt) && cur.TelegramMessageID <= prev.TelegramMessageID) {
+			t.Fatalf("%s: messages are not in (sent_at, telegram_message_id) ASC order at %d: %+v", label, i, msgs)
 		}
 	}
 }

@@ -66,6 +66,9 @@ test('owner manages tags, applies them to chats and filters both views', async (
   await catalog.getByRole('button', { name: 'Создать тег' }).click();
   await expect(catalog.getByText('VIP', { exact: true })).toBeVisible();
   await catalog.getByRole('button', { name: 'Переименовать тег «VIP»' }).click();
+  await catalog.getByLabel('Новое название тега', { exact: true }).fill('Личный чат');
+  await expect(catalog.getByRole('alert')).toContainText('системным тегом');
+  await expect(catalog.getByRole('button', { name: 'Сохранить тег' })).toBeDisabled();
   const catalogRow = catalog.getByRole('listitem').filter({ hasText: 'VIP' });
   await catalogRow.getByLabel('Новое название тега', { exact: true }).fill('Приоритет');
   await catalog.getByRole('button', { name: 'Сохранить тег' }).click();

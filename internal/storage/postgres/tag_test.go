@@ -43,6 +43,49 @@ func newTagTestDB(t *testing.T) (context.Context, *sqlx.DB) {
 	return ctx, db
 }
 
+func TestTagStoragePersonalIdentityPostgres(t *testing.T) {
+	ctx, db := newTagTestDB(t)
+	storage := postgres.NewChatStorage(db)
+	owner := domain.WithAuthClaims(ctx, domain.AuthClaims{CompanyID: 1, Role: domain.RoleOwner})
+	const personal = "Личный чат"
+	for _, tag := range []domain.Tag{
+		{CompanyID: 1, Name: personal, Slug: "vip"},
+		{CompanyID: 1, Name: "VIP", Slug: domain.PersonalChatTagSlug},
+	} {
+		if _, err := storage.CreateTag(owner, tag); !errors.Is(err, domain.ErrValidation) {
+			t.Fatalf("create mismatched tag %+v: %v", tag, err)
+		}
+	}
+	for _, tc := range []struct{ name, slug, rename string }{
+		{"VIP", "vip", "ЛИЧНЫЙ   чат"},
+		{personal, domain.PersonalChatTagSlug, "VIP"},
+	} {
+		tag, err := storage.CreateTag(owner, domain.Tag{CompanyID: 1, Name: tc.name, Slug: tc.slug})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := storage.AttachTag(owner, 1, 301, tag.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := storage.UpdateTag(owner, 1, tag.ID, domain.TagPatch{Name: &tc.rename}); !errors.Is(err, domain.ErrValidation) {
+			t.Fatalf("rename %q to %q: %v", tc.name, tc.rename, err)
+		}
+		color := domain.TagColorOrange
+		updated, err := storage.UpdateTag(owner, 1, tag.ID, domain.TagPatch{Color: &color})
+		if err != nil || updated.Name != tc.name || updated.Slug != tc.slug || updated.Color != color {
+			t.Fatalf("recolor after rejected rename: %+v, %v", updated, err)
+		}
+	}
+	foreign, err := storage.CreateTag(ctx, domain.Tag{CompanyID: 2, Name: "Foreign", Slug: "foreign"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := personal
+	if _, err := storage.UpdateTag(owner, 1, foreign.ID, domain.TagPatch{Name: &name}); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("foreign tag must stay invisible: %v", err)
+	}
+}
+
 func TestTagStorageManualLifecyclePostgres(t *testing.T) {
 	ctx, db := newTagTestDB(t)
 	storage := postgres.NewChatStorage(db)

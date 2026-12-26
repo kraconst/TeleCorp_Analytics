@@ -27,6 +27,7 @@ export function filterChats(chats: ChatListItem[], filters: ChatFilters, now = n
     if (filters.employeeId && chat.account?.employee_id !== filters.employeeId) return false;
     if (filters.accountId && chat.account_id !== filters.accountId) return false;
     if (query) {
+      if (isConfirmedPersonalChat(chat)) return false;
       const haystack = `${chat.contact?.name ?? ''} ${chat.contact?.username ?? ''}`.toLocaleLowerCase('ru-RU');
       if (!haystack.includes(query)) return false;
     }

@@ -143,6 +143,7 @@ func TestAccountDailyStatsStorage_Upsert(t *testing.T) {
 		ActiveChats:     5,
 		NewContacts:     2,
 		AvgResponseTime: 45 * time.Second,
+		ResponseCount:   3,
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -155,8 +156,8 @@ func TestAccountDailyStatsStorage_Upsert(t *testing.T) {
 	if !strings.Contains(cleanQ, "on conflict (account_id, day)") {
 		t.Errorf("query missing 'on conflict (account_id, day)': %s", capturedQuery)
 	}
-	if len(capturedArgs) != 7 {
-		t.Fatalf("expected 7 args, got %d", len(capturedArgs))
+	if len(capturedArgs) != 8 || capturedArgs[7] != int64(3) {
+		t.Fatalf("expected response_count as eighth argument, got %#v", capturedArgs)
 	}
 	if capturedArgs[0] != int64(42) || capturedArgs[1] != "2026-11-10" {
 		t.Errorf("unexpected args: %#v", capturedArgs)

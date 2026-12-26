@@ -93,6 +93,35 @@ func TestAnalyzeChat_PseudonymisesMessagesAndPreviousThenRestores(t *testing.T) 
 	}
 }
 
+func TestAnalyzeChat_PseudonymisesContractAfterCombinedMarkers(t *testing.T) {
+	const number = "АБ-42"
+	for _, label := range []string{"Договор № ", "Договор: № ", "Договор номер: ", "К договору — №", "Contract:#"} {
+		t.Run(label, func(t *testing.T) {
+			client := pseudonymTestClient(t, testMaxChars, func(content string) map[string]string {
+				tokens := pseudonymToken.FindAllString(content, -1)
+				if strings.Contains(content, number) || len(tokens) != 2 || tokens[0] != tokens[1] {
+					t.Error("contract number must be replaced by the same token in the message and previous summary")
+					return nil
+				}
+				if !strings.Contains(content, label+tokens[0]+". Договор: подписан.") {
+					t.Error("contract label or adjacent text without digits changed")
+				}
+				return map[string]string{"topic": tokens[0]}
+			})
+			result, err := client.AnalyzeChat(t.Context(), usecase.AnalyzeChatInput{
+				Messages: []domain.Message{msg(1, domain.MessageDirectionIn, label+number+". Договор: подписан.", baseTime)},
+				Previous: &domain.ChatSummary{Topic: number},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Topic != number {
+				t.Error("contract number was not restored")
+			}
+		})
+	}
+}
+
 func TestAnalyzeChat_PseudonymisesCompleteEmailAddresses(t *testing.T) {
 	tests := []string{
 		"ali&ce/team?tag@example.invalid",

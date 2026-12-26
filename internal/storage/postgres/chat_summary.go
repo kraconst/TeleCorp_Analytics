@@ -53,7 +53,15 @@ func (s *ChatSummaryStorage) Upsert(ctx context.Context, companyID int64, summar
 				| CASE WHEN stored.open_questions IS DISTINCT FROM EXCLUDED.open_questions THEN 8 ELSE 0 END
 				| CASE WHEN stored.risk IS DISTINCT FROM EXCLUDED.risk THEN 16 ELSE 0 END
 				ELSE stored.manual_fields END
-		WHERE stored.last_message_id <= EXCLUDED.last_message_id
+		-- Local IDs reflect import order. Only fall back to them if a legacy
+		-- summary cannot be matched to both messages in this chat.
+		WHERE COALESCE((
+			SELECT (prev.sent_at, prev.telegram_message_id) <= (incoming.sent_at, incoming.telegram_message_id)
+			FROM messages prev
+			JOIN messages incoming ON incoming.chat_id = prev.chat_id
+			WHERE prev.chat_id = stored.chat_id AND prev.id = stored.last_message_id
+			  AND incoming.id = EXCLUDED.last_message_id
+		), stored.last_message_id <= EXCLUDED.last_message_id)
 			AND ($11::timestamptz IS NULL OR stored.generated_at = $11)
 	`
 	genAt := summary.GeneratedAt

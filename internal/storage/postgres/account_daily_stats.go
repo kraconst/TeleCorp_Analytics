@@ -21,15 +21,16 @@ func NewAccountDailyStatsStorage(db *sqlx.DB) *AccountDailyStatsStorage {
 
 func (s *AccountDailyStatsStorage) Upsert(ctx context.Context, stats domain.AccountDailyStats) error {
 	query := `
-		INSERT INTO account_daily_stats (account_id, day, messages_in, messages_out, active_chats, new_contacts, avg_response_time)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		INSERT INTO account_daily_stats (account_id, day, messages_in, messages_out, active_chats, new_contacts, avg_response_time, response_count)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT (account_id, day)
 		DO UPDATE SET
 			messages_in = EXCLUDED.messages_in,
 			messages_out = EXCLUDED.messages_out,
 			active_chats = EXCLUDED.active_chats,
 			new_contacts = EXCLUDED.new_contacts,
-			avg_response_time = EXCLUDED.avg_response_time
+			avg_response_time = EXCLUDED.avg_response_time,
+			response_count = EXCLUDED.response_count
 	`
 	_, err := s.db.ExecContext(ctx, query,
 		stats.AccountID,
@@ -39,6 +40,7 @@ func (s *AccountDailyStatsStorage) Upsert(ctx context.Context, stats domain.Acco
 		stats.ActiveChats,
 		stats.NewContacts,
 		int64(stats.AvgResponseTime),
+		stats.ResponseCount,
 	)
 	if err != nil {
 		return mapPgError(fmt.Errorf("upsert account daily stats: %w", err))
@@ -75,7 +77,7 @@ func incrementAccountDailyStats(ctx context.Context, db sqlx.ExecerContext, acco
 
 func (s *AccountDailyStatsStorage) GetByAccountAndDateRange(ctx context.Context, companyID, accountID int64, from, to time.Time) ([]domain.AccountDailyStats, error) {
 	query := effectiveAccountDailyStatsCTE + `
-		SELECT s.account_id, s.day, s.messages_in, s.messages_out, s.active_chats, s.new_contacts, s.avg_response_time
+		SELECT s.account_id, s.day, s.messages_in, s.messages_out, s.active_chats, s.new_contacts, s.avg_response_time, s.response_count
 		FROM effective_account_daily_stats s
 		ORDER BY s.day ASC
 	`
@@ -89,7 +91,7 @@ func (s *AccountDailyStatsStorage) GetByAccountAndDateRange(ctx context.Context,
 
 func (s *AccountDailyStatsStorage) GetByCompanyAndDateRange(ctx context.Context, companyID int64, from, to time.Time) ([]domain.AccountDailyStats, error) {
 	query := effectiveAccountDailyStatsCTE + `
-		SELECT s.account_id, s.day, s.messages_in, s.messages_out, s.active_chats, s.new_contacts, s.avg_response_time
+		SELECT s.account_id, s.day, s.messages_in, s.messages_out, s.active_chats, s.new_contacts, s.avg_response_time, s.response_count
 		FROM effective_account_daily_stats s
 		ORDER BY s.day ASC, s.account_id ASC
 	`
@@ -100,6 +102,13 @@ func (s *AccountDailyStatsStorage) GetByCompanyAndDateRange(ctx context.Context,
 	}
 	return stats, nil
 }
+
+// Cast before multiplying to avoid bigint overflow. DIV truncates partial
+// nanoseconds consistently with the per-account calculation.
+const weightedResponseTimeSQL = `COALESCE(DIV(
+				SUM(s.avg_response_time::numeric * s.response_count),
+				NULLIF(SUM(s.response_count), 0)
+			), 0)::bigint`
 
 func (s *AccountDailyStatsStorage) GetDashboard(ctx context.Context, companyID int64, from, to time.Time) (*domain.DashboardStats, error) {
 	query := effectiveAccountDailyStatsCTE + `
@@ -115,12 +124,7 @@ func (s *AccountDailyStatsStorage) GetDashboard(ctx context.Context, companyID i
 				) daily_totals
 			), 0) AS active_chats,
 			COALESCE(SUM(s.new_contacts), 0) AS new_contacts,
-			COALESCE(
-				CASE
-					WHEN SUM(s.messages_out) > 0
-					THEN SUM(s.avg_response_time::NUMERIC * s.messages_out) / SUM(s.messages_out)
-					ELSE 0
-				END, 0)::BIGINT AS avg_response_time,
+			` + weightedResponseTimeSQL + ` AS avg_response_time,
 			(
 				SELECT COUNT(*)
 				FROM chats c
@@ -157,12 +161,7 @@ func (s *AccountDailyStatsStorage) GetAccountRatings(ctx context.Context, compan
 			COALESCE(SUM(s.messages_in + s.messages_out), 0) AS total_messages,
 			COALESCE(MAX(s.active_chats), 0) AS active_chats,
 			COALESCE(SUM(s.new_contacts), 0) AS new_contacts,
-			COALESCE(
-				CASE
-					WHEN SUM(s.messages_out) > 0
-					THEN SUM(s.avg_response_time::NUMERIC * s.messages_out) / SUM(s.messages_out)
-					ELSE 0
-				END, 0)::BIGINT AS avg_response_time
+			` + weightedResponseTimeSQL + ` AS avg_response_time
 		FROM accounts a
 		LEFT JOIN employees e ON a.employee_id = e.id AND e.company_id = a.company_id
 		LEFT JOIN effective_account_daily_stats s ON s.account_id = a.id
