@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/Button';
 import { downloadCsv } from '@/lib/csv';
 import { formatDuration } from '@/lib/formatters';
 import { formatFormula } from './FormulaEditor';
+import { filterGroups, type FilterOptions } from './filters';
 import { MetricChats, type Detail } from './MetricChats';
 import { dateRange, headings, periodRows } from './periods';
 import { groupNotes, metrics, operators, unavailableReason, type Draft, type Preview } from './widgets';
@@ -13,10 +14,7 @@ const formatNumber = new Intl.NumberFormat('ru-RU', { maximumSignificantDigits: 
 const signed = new Intl.NumberFormat('ru-RU', { maximumSignificantDigits: 8, signDisplay: 'exceptZero' }).format;
 const percent = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2, signDisplay: 'exceptZero' }).format;
 
-export interface FilterOptions {
-  account_ids: { id: number; label: string }[];
-  employee_ids: { id: number; label: string }[];
-}
+export type { FilterOptions } from './filters';
 
 export function MetricResult({ draft, result, options }: { draft: Draft; result: Preview; options: FilterOptions }) {
   const { query, chart_type: chart } = draft;
@@ -27,13 +25,14 @@ export function MetricResult({ draft, result, options }: { draft: Draft; result:
   const heading = headings[group];
   const keys = Object.keys({ ...operands, ...comparison?.operands });
   const headline = query.formula ? formatFormula(query.formula) : metrics[query.metric ?? ''];
-  const dates = query.metric === 'unanswered_chats' ? 'Текущий срез' : dateRange(query);
+  const dates = query.metric === 'unanswered_chats'
+    ? 'Текущий срез' + (query.filters?.alert_types?.length ? ' · Алерты за ' + dateRange(query) : '')
+    : dateRange(query);
   const seconds = unit === 'seconds' ? ' (с)' : '';
   const value = (n: number | null) => n === null ? '—' : unit === 'seconds' ? formatDuration(n) : formatNumber(n);
   const caption = (key: string) => metrics[key] + (key === 'avg_response_time' ? ' (с)' : '');
-  const filters = (['employee_ids', 'account_ids'] as const).flatMap((key) =>
-    query.filters?.[key]?.map((id) => options[key].find((item) => item.id === id)?.label ?? '#' + id) ?? [],
-  );
+  const filters = filterGroups(options, query.filters).filter(({ selected }) => selected.length)
+    .map(({ title, selected, choices }) => title + ' · ' + selected.map((id) => choices.get(id)).join(', '));
   function open(previous: boolean, point?: Detail['group'], employees = false) {
     const { from, to } = previous && comparison ? comparison : query;
     setDetail({

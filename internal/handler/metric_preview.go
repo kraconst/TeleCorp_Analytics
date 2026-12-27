@@ -35,27 +35,38 @@ func (f *metricComparisonFlag) UnmarshalJSON(data []byte) error {
 }
 
 // Non-pointer fields distinguish omitted filters from explicit nulls, which
-// would otherwise silently widen a query to all employees or accounts.
+// would otherwise silently widen a query.
 type metricFiltersRequest struct {
 	value *domain.MetricFilters
 }
 
-type metricFilterIDs []int64
+type metricFilterList[T int64 | string] []T
 
-func (ids *metricFilterIDs) UnmarshalJSON(data []byte) error {
-	if err := json.Unmarshal(data, (*[]int64)(ids)); err != nil {
+func (list *metricFilterList[T]) UnmarshalJSON(data []byte) error {
+	var values []*T
+	if err := json.Unmarshal(data, &values); err != nil {
 		return err
 	}
-	if *ids == nil {
-		return errors.New("metric filter IDs must be an array")
+	if values == nil {
+		return errors.New("metric filter must be an array")
+	}
+	*list = make([]T, len(values))
+	for i, value := range values {
+		if value == nil {
+			return errors.New("metric filter values cannot be null")
+		}
+		(*list)[i] = *value
 	}
 	return nil
 }
 
 func (f *metricFiltersRequest) UnmarshalJSON(data []byte) error {
 	var fields *struct {
-		EmployeeIDs metricFilterIDs `json:"employee_ids"`
-		AccountIDs  metricFilterIDs `json:"account_ids"`
+		EmployeeIDs metricFilterList[int64]  `json:"employee_ids"`
+		AccountIDs  metricFilterList[int64]  `json:"account_ids"`
+		Statuses    metricFilterList[string] `json:"statuses"`
+		TagIDs      metricFilterList[int64]  `json:"tag_ids"`
+		AlertTypes  metricFilterList[string] `json:"alert_types"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -65,7 +76,10 @@ func (f *metricFiltersRequest) UnmarshalJSON(data []byte) error {
 	if fields == nil {
 		return errors.New("filters must be an object")
 	}
-	f.value = &domain.MetricFilters{EmployeeIDs: fields.EmployeeIDs, AccountIDs: fields.AccountIDs}
+	f.value = &domain.MetricFilters{
+		EmployeeIDs: fields.EmployeeIDs, AccountIDs: fields.AccountIDs,
+		Statuses: fields.Statuses, TagIDs: fields.TagIDs, AlertTypes: fields.AlertTypes,
+	}
 	return nil
 }
 

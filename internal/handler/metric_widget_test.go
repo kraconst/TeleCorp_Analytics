@@ -49,6 +49,9 @@ func (r *widgetHTTPRepo) UpdateMetricWidget(_ context.Context, companyID, id int
 	if p.Position != nil {
 		r.saved.Position = *p.Position
 	}
+	if p.Query != nil {
+		r.saved.Query = *p.Query
+	}
 	return r.saved, nil
 }
 
@@ -88,7 +91,9 @@ func TestMetricWidgetHTTPOwnerLifecycle(t *testing.T) {
 	if empty := check("GET", "", "", owner, 200); strings.TrimSpace(empty.Body.String()) != "[]" {
 		t.Fatal(empty.Body.String())
 	}
-	created := decodeAuthResponse[domain.MetricWidget](t, check("POST", "", widgetJSON, owner, 201))
+	withFilters := strings.Replace(widgetJSON, `"account_ids":[30]`, `"account_ids":[30],`+metricChatFilters, 1)
+	created := decodeAuthResponse[domain.MetricWidget](t, check("POST", "", withFilters, owner, 201))
+	assertMetricChatFilters(t, created.Query.Filters)
 	if !created.Query.ComparePrevious {
 		t.Fatal("comparison flag missing from saved widget")
 	}
@@ -99,9 +104,17 @@ func TestMetricWidgetHTTPOwnerLifecycle(t *testing.T) {
 	check("DELETE", "/0", "", owner, 400)
 	check("PATCH", "/bad", `{"position":1}`, owner, 400)
 	check("PATCH", "/7", `{"title":"Updated","position":0}`, owner, 200)
+	check("PATCH", "/7", `{"query":{"from":"2026-11-01","to":"2026-11-30","metric":"messages_in","filters":{"statuses":null}}}`, owner, 400)
 	listed := decodeAuthResponse[[]domain.MetricWidget](t, check("GET", "", "", owner, 200))
 	if len(listed) != 1 || listed[0].Title != "Updated" || listed[0].Position != 0 || listed[0].Query.Formula == nil || !listed[0].Query.ComparePrevious {
 		t.Fatalf("listed: %+v", listed)
+	}
+	assertMetricChatFilters(t, listed[0].Query.Filters)
+	updated := decodeAuthResponse[domain.MetricWidget](t, check("PATCH", "/7",
+		`{"query":{"from":"2026-11-01","to":"2026-11-30","metric":"messages_in","filters":{`+metricChatFilters+`}}}`, owner, 200))
+	assertMetricChatFilters(t, updated.Query.Filters)
+	if updated.Query.Filters.AccountIDs != nil {
+		t.Fatal("replaced query retained previous account filter")
 	}
 	if deleted := check("DELETE", "/7", "", owner, 204); deleted.Body.Len() != 0 {
 		t.Fatal("unexpected delete body")

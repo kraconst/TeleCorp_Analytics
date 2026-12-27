@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -29,7 +30,9 @@ func TestPreviewMetric_GroupedFormulaComparison(t *testing.T) {
 			calls := 0
 			repo := &groupedPreviewRepo{read: func(ctx context.Context, id int64, from, to time.Time, by string, filters domain.MetricFilters) (*domain.MetricGroups, error) {
 				deadline, ok := ctx.Deadline()
-				if !ok || id != 71 || by != group || len(filters.AccountIDs) != 1 || filters.AccountIDs[0] != 17 || filters.IncludeCurrentOverdue {
+				if !ok || id != 71 || by != group || len(filters.AccountIDs) != 1 || filters.AccountIDs[0] != 17 || filters.IncludeCurrentOverdue ||
+					!slices.Equal(filters.Statuses, []string{"negotiation", "new_lead"}) || !slices.Equal(filters.TagIDs, []int64{15, 18}) ||
+					!slices.Equal(filters.AlertTypes, []string{"custom", "no_reply"}) {
 					t.Fatalf("invalid query: %d %s %+v", id, by, filters)
 				}
 				calls++
@@ -52,7 +55,8 @@ func TestPreviewMetric_GroupedFormulaComparison(t *testing.T) {
 			}}
 			uc := usecase.NewAccountDailyStatsUsecase(repo, nil)
 			input := usecase.MetricPreviewInput{From: day, To: day.AddDate(0, 0, 1), GroupBy: group, ComparePrevious: true,
-				Filters: &domain.MetricFilters{AccountIDs: []int64{17}},
+				Filters: &domain.MetricFilters{AccountIDs: []int64{17}, Statuses: []string{"negotiation", "new_lead"},
+					TagIDs: []int64{15, 18}, AlertTypes: []string{"custom", "no_reply"}},
 				Formula: &domain.MetricFormula{Op: domain.MetricSubtract, Left: &domain.MetricFormula{Metric: domain.MetricMessagesIn}, Right: &domain.MetricFormula{Metric: domain.MetricMessagesOut}}}
 			got, err := uc.PreviewMetric(ctx, 71, input)
 			if err != nil || calls != 2 || got.Comparison == nil || *got.Total != -1 || len(got.Series) != 1 || *got.Series[0].Value != 3 {
@@ -311,15 +315,23 @@ func TestPreviewMetric_EmployeeValidationAndAccess(t *testing.T) {
 	for _, filter := range []domain.MetricFilters{
 		{}, {EmployeeIDs: []int64{}}, {AccountIDs: []int64{-2}}, {EmployeeIDs: []int64{1, 1}},
 		{EmployeeIDs: []int64{3}, AccountIDs: []int64{}}, {AccountIDs: make([]int64, 201)},
+		{Statuses: []string{}}, {Statuses: []string{"invalid"}}, {Statuses: []string{"lost", "lost"}},
+		{TagIDs: []int64{}}, {TagIDs: []int64{0}}, {TagIDs: []int64{1, 1}}, {TagIDs: make([]int64, 201)},
+		{AlertTypes: []string{}}, {AlertTypes: []string{"custom", "personal_chat"}}, {AlertTypes: []string{"urgent", "urgent"}},
+		{EmployeeIDs: []int64{2}, AlertTypes: []string{"unknown"}}, {TagIDs: []int64{1}, Statuses: []string{""}},
 	} {
 		input.Filters = &filter
 		if _, err := uc.PreviewMetric(ctx, 71, input); !errors.Is(err, domain.ErrValidation) {
 			t.Fatalf("expected validation error for %+v, got %v", filter, err)
 		}
 	}
-	input.Filters = &domain.MetricFilters{EmployeeIDs: []int64{3}}
-	if _, err := uc.PreviewMetric(ctx, 71, input); !errors.Is(err, domain.ErrNotFound) || calls != 1 {
-		t.Fatalf("unexpected error %v or calls %d", err, calls)
+	for i, filter := range []domain.MetricFilters{
+		{EmployeeIDs: []int64{3}}, {TagIDs: []int64{8}}, {Statuses: []string{"lost"}}, {AlertTypes: []string{"custom"}},
+	} {
+		input.Filters = &filter
+		if _, err := uc.PreviewMetric(ctx, 71, input); !errors.Is(err, domain.ErrNotFound) || calls != i+1 {
+			t.Fatalf("filter %+v: unexpected error %v or calls %d", filter, err, calls)
+		}
 	}
 }
 

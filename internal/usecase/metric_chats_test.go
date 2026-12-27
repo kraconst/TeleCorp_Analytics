@@ -24,7 +24,8 @@ func TestMetricChats_FormulaScopeAndCursor(t *testing.T) {
 	ctx := domain.WithAuthClaims(t.Context(), domain.AuthClaims{UserID: 2, CompanyID: 71, Role: domain.RoleOwner})
 	day := time.Date(2024, 3, 1, 1, 0, 0, 0, time.FixedZone("east", 3*3600))
 	input := usecase.MetricPreviewInput{From: day, To: day, GroupBy: "employee",
-		Filters: &domain.MetricFilters{AccountIDs: []int64{17}, EmployeeIDs: []int64{42, 43}},
+		Filters: &domain.MetricFilters{AccountIDs: []int64{17}, EmployeeIDs: []int64{42, 43},
+			Statuses: []string{"interested"}, TagIDs: []int64{11}, AlertTypes: []string{"complaint"}},
 		Formula: &domain.MetricFormula{Op: domain.MetricAdd,
 			Left:  &domain.MetricFormula{Metric: domain.MetricUnansweredChats},
 			Right: &domain.MetricFormula{Metric: domain.MetricMessagesIn}}}
@@ -34,6 +35,8 @@ func TestMetricChats_FormulaScopeAndCursor(t *testing.T) {
 		if _, ok := ctx.Deadline(); !ok || id != 71 || q.Limit != 51 || q.GroupBy != "employee" || q.GroupKey != "42" ||
 			q.From != time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC) || q.To != q.From ||
 			!slices.Equal(q.Filters.AccountIDs, input.Filters.AccountIDs) || !slices.Equal(q.Filters.EmployeeIDs, input.Filters.EmployeeIDs) ||
+			!slices.Equal(q.Filters.TagIDs, input.Filters.TagIDs) || !slices.Equal(q.Filters.Statuses, input.Filters.Statuses) ||
+			!slices.Equal(q.Filters.AlertTypes, input.Filters.AlertTypes) ||
 			!q.Filters.IncludeCurrentOverdue || !slices.Equal(q.Metrics, []domain.MetricKey{domain.MetricMessagesIn, domain.MetricUnansweredChats}) {
 			t.Fatalf("unexpected query for company %d: %+v", id, q)
 		}

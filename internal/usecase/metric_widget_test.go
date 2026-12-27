@@ -57,6 +57,7 @@ func TestMetricWidgetCRUD(t *testing.T) {
 	}
 	title := strings.Repeat("Я", 120)
 	query := domain.MetricWidgetQuery{From: "2026-12-01", To: "2026-12-31", GroupBy: "week", Metric: domain.MetricMessagesIn, ComparePrevious: true}
+	query.Filters = &domain.MetricFilters{TagIDs: []int64{3}, AlertTypes: []string{"no_reply"}, Statuses: []string{"negotiation"}}
 	for _, chart := range []string{"kpi", "bar", "line", "table"} {
 		w, err := uc.CreateMetricWidget(ctx, domain.MetricWidget{CompanyID: 71, Title: " " + title + " ", ChartType: chart, Query: query})
 		if err != nil || w.Title != title || w.ChartType != chart || w.Query != query {
@@ -110,6 +111,9 @@ func TestMetricWidgetRejectsInvalidRequestsAndScope(t *testing.T) {
 			w.Query.ComparePrevious = true
 		},
 		func(w *domain.MetricWidget) { w.Query.Filters = &domain.MetricFilters{AccountIDs: []int64{-1}} },
+		func(w *domain.MetricWidget) {
+			w.Query.Filters = &domain.MetricFilters{AlertTypes: []string{"personal_chat"}}
+		},
 		func(w *domain.MetricWidget) {
 			w.Query.Formula = &domain.MetricFormula{Metric: domain.MetricMessagesOut}
 		},

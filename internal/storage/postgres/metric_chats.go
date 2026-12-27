@@ -14,12 +14,11 @@ import (
 const metricChatsSQL = metricEventsSQL + `, selected AS (
     SELECT day, chat_id, kind, duration FROM expanded
     WHERE group_key IS NOT DISTINCT FROM
-          CASE WHEN $6 <> 'employee' THEN NULLIF($9, '') END
+          CASE WHEN $6 <> 'employee' THEN NULLIF($12, '') END
  ), cached AS (
     -- Match GetDashboard's effective_account_daily_stats. With personal chats
     -- it rebuilds daily counts from the same working messages as selected.
-    SELECT 1 WHERE $6 = 'none' AND COALESCE(cardinality($4), 0) = 0
-      AND COALESCE(cardinality($5), 0) = 0
+    SELECT 1 WHERE $6 = 'none' AND ` + metricUnfilteredSQL + `
       AND NOT EXISTS (SELECT 1 FROM confirmed_personal_chats WHERE company_id = $1)
  ), daily_active AS (
     SELECT s.day, SUM(s.active_chats) AS active
@@ -32,21 +31,21 @@ const metricChatsSQL = metricEventsSQL + `, selected AS (
     GROUP BY day
  ), peak AS (
     SELECT day FROM daily_active
-    WHERE 'active_chats' = ANY($10::text[]) AND active > 0
+    WHERE 'active_chats' = ANY($13::text[]) AND active > 0
     ORDER BY active DESC, day LIMIT 1
  ), sources AS (
     SELECT DISTINCT chat_id FROM selected
-    WHERE chat_id > $11 AND (
-        (kind = 'in' AND 'messages_in' = ANY($10))
-        OR (kind = 'out' AND 'messages_out' = ANY($10))
-        OR (kind IN ('in','out') AND 'total_messages' = ANY($10))
+    WHERE chat_id > $14 AND (
+        (kind = 'in' AND 'messages_in' = ANY($13))
+        OR (kind = 'out' AND 'messages_out' = ANY($13))
+        OR (kind IN ('in','out') AND 'total_messages' = ANY($13))
         OR (kind IN ('in','out') AND day = (SELECT day FROM peak))
-        OR (duration IS NOT NULL AND 'avg_response_time' = ANY($10))
-        OR (kind = 'contact' AND 'new_contacts' = ANY($10))
-        OR (kind = 'overdue' AND 'unanswered_chats' = ANY($10))
-        OR (kind = 'alert' AND 'alerts_count' = ANY($10))
+        OR (duration IS NOT NULL AND 'avg_response_time' = ANY($13))
+        OR (kind = 'contact' AND 'new_contacts' = ANY($13))
+        OR (kind = 'overdue' AND 'unanswered_chats' = ANY($13))
+        OR (kind = 'alert' AND 'alerts_count' = ANY($13))
     )
-    ORDER BY chat_id LIMIT $12
+    ORDER BY chat_id LIMIT $15
  )
  SELECT s.chat_id, c.name AS contact_name, w.account_label
  FROM sources s JOIN working w ON w.id = s.chat_id
@@ -61,6 +60,7 @@ func (s *AccountDailyStatsStorage) GetMetricChats(ctx context.Context, companyID
 	}
 	err := s.db.SelectContext(ctx, &chats, metricChatsSQL, companyID, q.From.Format(time.DateOnly), q.To.Format(time.DateOnly),
 		q.Filters.AccountIDs, q.Filters.EmployeeIDs, q.GroupBy, slices.Contains(q.Metrics, domain.MetricUnansweredChats),
+		q.Filters.Statuses, q.Filters.TagIDs, q.Filters.AlertTypes,
 		slices.Contains(q.Metrics, domain.MetricAlertsCount), q.GroupKey, keys, q.AfterID, q.Limit)
 	if err != nil {
 		return nil, mapPgError(fmt.Errorf("get metric chats: %w", err))

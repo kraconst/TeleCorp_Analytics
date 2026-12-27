@@ -177,9 +177,12 @@ func (t MetricThreshold) Matches(value *float64) bool {
 }
 
 type MetricFilters struct {
-	EmployeeIDs           []int64 `json:"employee_ids,omitempty"`
-	AccountIDs            []int64 `json:"account_ids,omitempty"`
-	IncludeCurrentOverdue bool    `json:"-"`
+	EmployeeIDs           []int64  `json:"employee_ids,omitempty"`
+	AccountIDs            []int64  `json:"account_ids,omitempty"`
+	Statuses              []string `json:"statuses,omitempty"`
+	TagIDs                []int64  `json:"tag_ids,omitempty"`
+	AlertTypes            []string `json:"alert_types,omitempty"`
+	IncludeCurrentOverdue bool     `json:"-"`
 }
 
 // AssignmentMetrics counts events within the selected dates and [FromTime, ToTime).

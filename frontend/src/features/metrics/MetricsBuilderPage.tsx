@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, ChartNoAxesCombined, Pencil, Plus, Trash2 } from 'lucide-react';
-import { useAccounts, useEmployees } from '@/api/hooks';
+import { useAccounts, useEmployees, useTags } from '@/api/hooks';
+import { personalChatTagSlug } from '@/lib/chatFilters';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
@@ -52,9 +53,11 @@ function Builder({ company }: { company: number }) {
   const { showToast } = useToast();
   const accounts = useAccounts(company);
   const employees = useEmployees(company);
+  const tags = useTags(company);
   const options: FilterOptions = {
     account_ids: (accounts.data ?? []).map(({ id, username, phone }) => ({ id, label: username || phone })),
     employee_ids: (employees.data ?? []).map(({ id, name }) => ({ id, label: name })),
+    tag_ids: tags.data?.filter((tag) => tag.slug !== personalChatTagSlug).map(({ id, name }) => ({ id, label: name })),
   };
   const list = useQuery({
     queryKey: widgetsKey(company),
@@ -82,7 +85,7 @@ function Builder({ company }: { company: number }) {
     setEditor(undefined);
     showToast('Виджет сохранён');
   };
-  const filterError = accounts.error || employees.error;
+  const filterError = accounts.error || employees.error || tags.error;
   return (
     <div className="mx-auto max-w-[1440px] space-y-6 p-4 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -96,7 +99,7 @@ function Builder({ company }: { company: number }) {
         })}><Plus className="size-4" />Добавить виджет</Button>
       </div>
       {filterError && <ErrorState title="Не удалось загрузить фильтры" description={filterError.message}
-        onRetry={() => { void accounts.refetch(); void employees.refetch(); }} />}
+        onRetry={() => { void accounts.refetch(); void employees.refetch(); void tags.refetch(); }} />}
       {list.isLoading ? <LoadingState /> : list.isError ? (
         <ErrorState description={list.error.message} onRetry={() => void list.refetch()} />
       ) : widgets.length === 0 ? (

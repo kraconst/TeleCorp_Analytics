@@ -4263,7 +4263,8 @@ components:
           description: >-
             Day and Monday-based week include empty buckets. Only events inside the selected
             dates count. Status and active tags reflect current classification in both periods.
-            A chat with multiple tags contributes to each tag and only once to the total.
+            A chat with multiple tags contributes to each matching tag and only once to
+            the total. With tag_ids, only selected active tags appear as groups.
             Active chats are the maximum daily distinct chat count in each group or period.
         compare_previous:
           type: boolean
@@ -4273,12 +4274,37 @@ components:
           type: object
           additionalProperties: false
           minProperties: 1
-          description: When both lists are supplied, assignments must match both filters.
+          description: >-
+            Match any value within a list and all supplied lists together. Any filter
+            requires an employee assignment at the time of the measured event.
+            Statuses and active tags are current in both periods. Only active links
+            to tags in the same company qualify. Confirmed personal chats are excluded.
           properties:
             employee_ids:
               $ref: '#/components/schemas/MetricFilterIDs'
             account_ids:
               $ref: '#/components/schemas/MetricFilterIDs'
+            statuses:
+              type: array
+              minItems: 1
+              maxItems: 200
+              uniqueItems: true
+              items:
+                $ref: '#/components/schemas/ChatStatus'
+            tag_ids:
+              $ref: '#/components/schemas/MetricFilterIDs'
+            alert_types:
+              type: array
+              minItems: 1
+              maxItems: 200
+              uniqueItems: true
+              description: >-
+                For alerts_count, count only selected types. Other metrics use chats
+                with at least one matching alert created in the respective period,
+                including resolved alerts. Multiple matches do not duplicate events.
+              items:
+                type: string
+                enum: [no_reply, complaint, refusal, negative, urgent, custom]
         metric:
           $ref: '#/components/schemas/MetricKey'
         formula:

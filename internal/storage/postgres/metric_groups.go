@@ -10,7 +10,7 @@ import (
 
 // Grouping uses the current chat classification. Determine first contacts and
 // response times before filtering by the assignment at each event's timestamp.
-// $8 selects the alerts stream. $9 is an optional group key for source chats.
+// $11 selects the alerts stream. $12 is an optional group key for source chats.
 const metricEventsSQL = `
  WITH bounds AS (
     SELECT id, timezone, no_reply_threshold,
@@ -21,7 +21,8 @@ const metricEventsSQL = `
     SELECT c.id, c.contact_id, c.status, a.id AS account_id,
            COALESCE(NULLIF(a.username, ''), a.phone) AS account_label,
            c.last_message_at, c.awaiting_reply_since, b.no_reply_threshold,
-           b.timezone, b.start_at, b.end_at
+           b.timezone, b.start_at, b.end_at,
+           ` + metricChatMatchesSQL + ` AS matches_filter
     FROM bounds b
     JOIN accounts a ON a.company_id = b.id
     JOIN chats c ON c.account_id = a.id
@@ -35,13 +36,13 @@ const metricEventsSQL = `
     LEFT JOIN LATERAL (
         SELECT sent_at FROM messages WHERE chat_id = w.id ORDER BY sent_at LIMIT 1
     ) m ON true
-    WHERE NOT $8::boolean
+    WHERE NOT $11::boolean
     ORDER BY w.contact_id, COALESCE(m.sent_at, w.last_message_at), w.id
  ), message_context AS (
     SELECT w.account_id, m.chat_id, m.telegram_message_id, m.direction, m.sent_at,
            (m.sent_at AT TIME ZONE w.timezone)::date AS day
     FROM working w JOIN messages m ON m.chat_id = w.id
-    WHERE NOT $8
+    WHERE NOT $11 AND w.matches_filter
       AND m.sent_at >= (($2::date - 30)::timestamp AT TIME ZONE w.timezone)
       AND m.sent_at < w.end_at
       AND (COALESCE(cardinality($4::bigint[]), 0) = 0 OR w.account_id = ANY($4))
@@ -60,22 +61,23 @@ const metricEventsSQL = `
     UNION ALL
     SELECT a.chat_id, a.created_at, 'alert', NULL, a.type
     FROM alerts a JOIN bounds b ON a.company_id = b.id
-    WHERE $8 AND a.type <> 'personal_chat'
+    WHERE $11 AND a.type <> 'personal_chat'
+      AND (COALESCE(cardinality($10), 0) = 0 OR a.type = ANY($10))
       AND a.created_at >= b.start_at AND a.created_at < b.end_at
  ), eligible AS (
     SELECT ev.chat_id, ev.kind, ev.duration, ev.alert_type,
            (ev.sent_at AT TIME ZONE w.timezone)::date AS day,
            w.status, w.account_id, w.account_label
     FROM events ev JOIN working w ON w.id = ev.chat_id
-    WHERE (COALESCE(cardinality($4), 0) = 0 OR w.account_id = ANY($4))
-      AND (($6 <> 'employee' AND COALESCE(cardinality($4), 0) = 0 AND COALESCE(cardinality($5::bigint[]), 0) = 0)
+    WHERE w.matches_filter AND (COALESCE(cardinality($4), 0) = 0 OR w.account_id = ANY($4))
+      AND (($6 <> 'employee' AND ` + metricUnfilteredSQL + `)
            OR EXISTS (
                SELECT 1 FROM account_assignments h
                JOIN employees emp ON emp.id = h.employee_id AND emp.company_id = $1
                WHERE h.account_id = w.account_id
                  AND ev.sent_at >= h.from_time AND (h.to_time IS NULL OR ev.sent_at < h.to_time)
                  AND (COALESCE(cardinality($5), 0) = 0 OR h.employee_id = ANY($5))
-                 AND ($6 <> 'employee' OR $9::text = '' OR h.employee_id::text = $9)
+                 AND ($6 <> 'employee' OR $12::text = '' OR h.employee_id::text = $12)
            ))
  ), expanded AS (
     -- The total branch sees each event only once even with several active tags.
@@ -95,7 +97,7 @@ const metricEventsSQL = `
     LEFT JOIN (
         SELECT ct.chat_id, t.id, t.name FROM chat_tags ct
         JOIN tags t ON t.id = ct.tag_id AND t.company_id = $1
-        WHERE ct.state = 'active'
+        WHERE ct.state = 'active' AND (COALESCE(cardinality($9), 0) = 0 OR t.id = ANY($9))
     ) tag ON $6 = 'tag' AND tag.chat_id = e.chat_id
     WHERE $6 NOT IN ('none', 'employee')
  )`
@@ -116,7 +118,7 @@ const metricGroupsSQL = metricEventsSQL + `, daily AS (
         SUM(new_contacts) AS new_contacts, SUM(responses) AS response_count,
         COALESCE(SUM(response_seconds) / NULLIF(SUM(responses), 0), 0)::float8 AS avg_response_seconds,
         SUM(unanswered) AS unanswered_chats, SUM(alerts_count) AS alerts_count
- FROM daily GROUP BY group_key ORDER BY group_key LIMIT $10`
+ FROM daily GROUP BY group_key ORDER BY group_key LIMIT $13`
 
 const maxMetricGroups = 200
 
@@ -150,7 +152,8 @@ func (s *AccountDailyStatsStorage) GetMetricGroups(ctx context.Context, companyI
 	}
 	alerts := groupBy == "none" || groupBy == "alert_type"
 	err := s.db.SelectContext(ctx, &rows, metricGroupsSQL, companyID, from.Format(time.DateOnly), to.Format(time.DateOnly),
-		filters.AccountIDs, filters.EmployeeIDs, groupBy, filters.IncludeCurrentOverdue && !alerts, alerts, "", maxMetricGroups+2)
+		filters.AccountIDs, filters.EmployeeIDs, groupBy, filters.IncludeCurrentOverdue && !alerts,
+		filters.Statuses, filters.TagIDs, filters.AlertTypes, alerts, "", maxMetricGroups+2)
 	if err != nil {
 		return nil, mapPgError(fmt.Errorf("get metric groups: %w", err))
 	}

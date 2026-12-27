@@ -36,7 +36,8 @@ const employeeMetricsSQL = `
 		WHERE COALESCE(cardinality($5::bigint[]), 0) = 0 OR employee_id = ANY($5)
 	), working AS MATERIALIZED (
 		SELECT c.id, c.contact_id, a.id AS account_id, c.last_message_at,
-		       c.awaiting_reply_since, b.timezone, b.no_reply_threshold, b.start_at, b.end_at
+		       c.awaiting_reply_since, b.timezone, b.no_reply_threshold, b.start_at, b.end_at,
+		       ` + metricChatMatchesSQL + ` AS matches_filter
 		FROM bounds b
 		JOIN accounts a ON a.company_id = b.id
 		JOIN chats c ON c.account_id = a.id
@@ -45,7 +46,7 @@ const employeeMetricsSQL = `
 			SELECT 1 FROM confirmed_personal_chats p WHERE p.company_id = b.id AND p.chat_id = c.id
 		)
 	), first_contacts AS (
-		SELECT DISTINCT ON (w.contact_id) w.account_id, COALESCE(m.sent_at, w.last_message_at) AS first_at
+		SELECT DISTINCT ON (w.contact_id) w.account_id, w.matches_filter, COALESCE(m.sent_at, w.last_message_at) AS first_at
 		FROM working w
 		LEFT JOIN LATERAL (
 			SELECT sent_at FROM messages WHERE chat_id = w.id ORDER BY sent_at LIMIT 1
@@ -55,7 +56,7 @@ const employeeMetricsSQL = `
 		SELECT w.account_id, m.chat_id, m.telegram_message_id, m.direction, m.sent_at,
 		       (m.sent_at AT TIME ZONE w.timezone)::date AS day
 		FROM working w JOIN messages m ON m.chat_id = w.id
-		WHERE w.account_id IN (SELECT account_id FROM periods WHERE in_range)
+		WHERE w.matches_filter AND w.account_id IN (SELECT account_id FROM periods WHERE in_range)
 		  AND m.sent_at >= (($2::date - 30)::timestamp AT TIME ZONE w.timezone)
 		  AND m.sent_at < w.end_at
 	), ` + responseDurationsCTE + `, events AS (
@@ -64,11 +65,11 @@ const employeeMetricsSQL = `
 		UNION ALL
 		SELECT f.account_id, f.first_at, NULL, NULL, NULL, NULL, true, false
 		FROM first_contacts f CROSS JOIN bounds b
-		WHERE f.first_at >= b.start_at AND f.first_at < b.end_at
+		WHERE f.matches_filter AND f.first_at >= b.start_at AND f.first_at < b.end_at
 		UNION ALL
 		SELECT account_id, NOW(), NULL, NULL, NULL, NULL, false, true
 		FROM working
-		WHERE NOW() - awaiting_reply_since > (no_reply_threshold / 1000000000.0) * INTERVAL '1 second'
+		WHERE matches_filter AND NOW() - awaiting_reply_since > (no_reply_threshold / 1000000000.0) * INTERVAL '1 second'
 	), daily AS (
 		-- Count distinct chats independently at each level: one transfer
 		-- must not count the same chat twice in the daily company total.
@@ -106,7 +107,8 @@ func (s *AccountDailyStatsStorage) GetEmployeeMetrics(ctx context.Context, compa
 	}
 	// One overall total plus two independently bounded lists and one overflow row.
 	err := s.db.SelectContext(ctx, &rows, employeeMetricsSQL, companyID, from.Format(time.DateOnly),
-		to.Format(time.DateOnly), filters.AccountIDs, filters.EmployeeIDs, 2*maxEmployeeMetricRows+2, filters.IncludeCurrentOverdue)
+		to.Format(time.DateOnly), filters.AccountIDs, filters.EmployeeIDs, 2*maxEmployeeMetricRows+2, filters.IncludeCurrentOverdue,
+		filters.Statuses, filters.TagIDs, filters.AlertTypes)
 	if err != nil {
 		return nil, mapPgError(fmt.Errorf("get employee metrics: %w", err))
 	}

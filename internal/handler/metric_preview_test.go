@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,15 @@ import (
 )
 
 const metricPreviewPath = "/analytics/metrics/query"
+const metricChatFilters = `"statuses":["new_lead","negotiation"],"tag_ids":[3,7],"alert_types":["urgent","custom"]`
+
+func assertMetricChatFilters(t *testing.T, filters *domain.MetricFilters) {
+	t.Helper()
+	if filters == nil || !slices.Equal(filters.Statuses, []string{"new_lead", "negotiation"}) ||
+		!slices.Equal(filters.TagIDs, []int64{3, 7}) || !slices.Equal(filters.AlertTypes, []string{"urgent", "custom"}) {
+		t.Fatalf("unexpected chat filters: %+v", filters)
+	}
+}
 
 func metricPreviewTestHandler(stats *usecase.AccountDailyStatsUsecase) *handler.Handler {
 	gin.SetMode(gin.TestMode)
@@ -91,7 +101,7 @@ func TestMetricPreviewHTTPEmployeeAssignments(t *testing.T) {
 	}
 	h.SetAuth(usecase.NewAuthUsecase(authRepo, httpAuthCompanyRepo{auth: authRepo}, jwt), true, nil)
 	router := h.InitRoutes()
-	const request = `{"from":"2026-11-01","to":"2026-11-30","metric":"total_messages","group_by":"employee","compare_previous":true,"filters":{"employee_ids":[12],"account_ids":[9]}}`
+	const request = `{"from":"2026-11-01","to":"2026-11-30","metric":"total_messages","group_by":"employee","compare_previous":true,"filters":{"employee_ids":[12],"account_ids":[9],` + metricChatFilters + `}}`
 	const path = metricPreviewPath + "?company_id=999"
 	manager := authTestLogin(t, router, authRepo.manager.Email)
 	assertAuthStatus(t, authHTTPRequest(router, http.MethodPost, path, request, "", "Bearer "+manager), http.StatusForbidden)
@@ -101,6 +111,7 @@ func TestMetricPreviewHTTPEmployeeAssignments(t *testing.T) {
 	owner := authTestLogin(t, router, authRepo.owner.Email)
 	response := authHTTPRequest(router, http.MethodPost, path, request, "", "Bearer "+owner)
 	assertAuthStatus(t, response, http.StatusOK)
+	assertMetricChatFilters(t, &repo.filters)
 	if repo.companyID != authCompanyID || len(repo.filters.EmployeeIDs) != 1 || repo.filters.EmployeeIDs[0] != 12 ||
 		len(repo.filters.AccountIDs) != 1 || repo.filters.AccountIDs[0] != 9 {
 		t.Fatalf("unexpected company %d and filters %+v", repo.companyID, repo.filters)
@@ -142,6 +153,13 @@ func TestMetricPreviewHTTPValidatesRequest(t *testing.T) {
 		{"null filters", base + `,"filters":null}`, http.StatusBadRequest},
 		{"null employee filter", base + `,"filters":{"employee_ids":null,"account_ids":[30]}}`, http.StatusBadRequest},
 		{"null account filter", base + `,"filters":{"account_ids":null,"employee_ids":[12]}}`, http.StatusBadRequest},
+		{"null statuses", base + `,"filters":{"account_ids":[9],"statuses":null}}`, http.StatusBadRequest},
+		{"null tag filter", base + `,"filters":{"account_ids":[9],"tag_ids":null}}`, http.StatusBadRequest},
+		{"null alert types", base + `,"filters":{"account_ids":[9],"alert_types":null}}`, http.StatusBadRequest},
+		{"null entry", base + `,"filters":{"statuses":["negotiation",null]}}`, http.StatusBadRequest},
+		{"wrong tag type", base + `,"filters":{"tag_ids":["7"]}}`, http.StatusBadRequest},
+		{"invalid alert type", base + `,"filters":{"alert_types":["personal_chat"]}}`, http.StatusBadRequest},
+		{"empty statuses", base + `,"filters":{"statuses":[],"tag_ids":[7]}}`, http.StatusBadRequest},
 		{"unknown filter", base + `,"filters":{"account_ids":[9],"other":true}}`, http.StatusBadRequest},
 		{"invalid employee ID", base + `,"filters":{"employee_ids":[0]}}`, http.StatusBadRequest},
 		{"duplicate account ID", base + `,"filters":{"account_ids":[9,9]}}`, http.StatusBadRequest},

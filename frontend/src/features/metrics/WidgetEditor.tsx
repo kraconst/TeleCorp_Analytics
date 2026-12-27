@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import { ErrorState, LoadingState } from '@/components/ui/States';
 import { FormulaEditor } from './FormulaEditor';
+import { filterGroups } from './filters';
 import { MetricResult, type FilterOptions } from './MetricResult';
 import {
   calculate, charts, groupNotes, groups, metrics, operators, queryMetrics, ratio, saveWidget, templates, validateQuery,
@@ -18,25 +19,30 @@ function FilterList({ options, filters, onChange }: {
   filters: MetricQuery['filters'];
   onChange: (value: MetricQuery['filters']) => void;
 }) {
-  const count = (filters?.employee_ids?.length ?? 0) + (filters?.account_ids?.length ?? 0);
-  function toggle(key: keyof FilterOptions, id: number) {
-    const curr = filters?.[key] ?? [];
+  const sections = filterGroups(options, filters);
+  const count = sections.reduce((sum, { selected }) => sum + selected.length, 0);
+  function toggle(key: keyof NonNullable<MetricQuery['filters']>, id: number | string) {
+    const curr: (number | string)[] = filters?.[key] ?? [];
     const ids = curr.includes(id) ? curr.filter((n) => n !== id) : [...curr, id];
     const next = { ...filters, [key]: ids.length ? ids : undefined };
-    onChange(next.account_ids || next.employee_ids ? next : undefined);
+    onChange(Object.values(next).some(Boolean) ? next : undefined);
   }
   return (
     <details className="rounded-xl border border-stone-200 p-3 text-sm">
       <summary className="cursor-pointer font-medium"><SlidersHorizontal className="mr-2 inline size-4" />Фильтры{count ? ' · ' + count : ''}</summary>
+      <p className="mt-2 text-xs text-stone-500">
+        В каждой группе достаточно одного совпадения. Все выбранные группы учитываются вместе.
+        Используются текущие статусы и активные теги.
+      </p>
       <div className="mt-3 grid gap-4 sm:grid-cols-2">
-        {(['employee_ids', 'account_ids'] as const).map((key) => (
+        {sections.map(({ key, title, choices, selected }) => (
           <fieldset key={key} className="min-w-0">
-            <legend className="mb-1 text-xs text-stone-500">{key === 'employee_ids' ? 'Сотрудники' : 'Аккаунты'}</legend>
+            <legend className="mb-1 text-xs text-stone-500">{title}</legend>
             <div className="max-h-36 space-y-1 overflow-auto">
-              {!options[key].length && <p className="text-xs">Список пуст</p>}
-              {options[key].map(({ id, label }) => (
-                <label key={id} className="flex cursor-pointer items-start gap-2 break-all">
-                  <input type="checkbox" className="mt-1" checked={filters?.[key]?.includes(id) ?? false} onChange={() => toggle(key, id)} />
+              {!choices.size && <p className="text-xs">Список пуст</p>}
+              {Array.from(choices, ([id, label]) => (
+                <label key={id} className="flex cursor-pointer items-start gap-2 [overflow-wrap:anywhere]">
+                  <input type="checkbox" className="mt-1" checked={selected.includes(id)} onChange={() => toggle(key, id)} />
                   {label}
                 </label>
               ))}
@@ -44,6 +50,9 @@ function FilterList({ options, filters, onChange }: {
           </fieldset>
         ))}
       </div>
+      {!!filters?.alert_types?.length && <p className="mt-3 text-xs text-stone-500">
+        Учитываются алерты, созданные за период, включая закрытые. Для остальных показателей выбираются чаты с такими алертами.
+      </p>}
       <Button size="sm" variant="ghost" className="mt-2" onClick={() => onChange(undefined)}>Сбросить фильтры</Button>
     </details>
   );

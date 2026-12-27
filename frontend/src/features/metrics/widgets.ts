@@ -39,7 +39,7 @@ export interface MetricQuery {
   compare_previous?: boolean;
   metric?: string;
   formula?: FormulaNode;
-  filters?: { account_ids?: number[]; employee_ids?: number[] };
+  filters?: { account_ids?: number[]; employee_ids?: number[]; statuses?: string[]; tag_ids?: number[]; alert_types?: string[] };
   threshold?: { op: keyof typeof operators; value: number };
 }
 export interface Draft {
@@ -133,6 +133,9 @@ export function queryMetrics(query: MetricQuery) {
 }
 
 export function validateQuery(query: MetricQuery): string | undefined {
+  if (Object.values(query.filters ?? {}).some((values) => values && values.length > 200)) {
+    return 'В одной группе фильтров можно выбрать до 200 значений.';
+  }
   const days = (Date.parse(query.to) - Date.parse(query.from)) / 86_400_000;
   if (!Number.isFinite(days) || days < 0 || days >= 366) return 'Выберите период от 1 до 366 дней.';
   if (query.threshold && !Number.isFinite(query.threshold.value)) return 'Введите значение порога.';

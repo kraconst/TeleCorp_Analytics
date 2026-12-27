@@ -79,8 +79,7 @@ func (input MetricPreviewInput) validChatGroupKey(key string) bool {
 	case "status":
 		return isValidChatStatus(domain.ChatStatus(key))
 	case "alert_type":
-		t := domain.AlertType(key)
-		return t == domain.AlertTypeCustom || isValidAlertType(t)
+		return validMetricAlertType(key)
 	case "employee", "account", "tag":
 		if input.GroupBy == "tag" && key == "untagged" {
 			return true

@@ -95,7 +95,9 @@ export function MetricChats({ detail, close }: { detail: Detail; close: () => vo
   const { query, employees } = detail;
   const group = employee ?? detail.group;
   const choosing = employees && !employee;
-  const period = query.metric === 'unanswered_chats' ? 'Текущий срез' : dateRange(query);
+  const period = query.metric === 'unanswered_chats'
+    ? 'Текущий срез' + (query.filters?.alert_types?.length ? ' · Алерты за ' + dateRange(query) : '')
+    : dateRange(query);
   return (
     <Dialog open side="right" title={choosing ? 'По сотрудникам' : 'Чаты в расчёте'}
       description={group ? group.label + ' · ' + period : period} onOpenChange={(open) => { if (!open) close(); }}>

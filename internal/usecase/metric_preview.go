@@ -259,13 +259,23 @@ func (input *MetricPreviewInput) validate() error {
 		return fmt.Errorf("%w: unsupported metric grouping %q", domain.ErrValidation, input.GroupBy)
 	}
 	if f := input.Filters; f != nil {
-		if f.EmployeeIDs == nil && f.AccountIDs == nil {
-			return fmt.Errorf("%w: filters require employee_ids or account_ids", domain.ErrValidation)
+		if f.EmployeeIDs == nil && f.AccountIDs == nil && f.TagIDs == nil && f.Statuses == nil && f.AlertTypes == nil {
+			return fmt.Errorf("%w: filters require at least one list", domain.ErrValidation)
 		}
-		if err := validateMetricIDs("employee_ids", f.EmployeeIDs); err != nil {
+		positive := func(id int64) bool { return id > 0 }
+		if err := validateMetricFilter("employee_ids", f.EmployeeIDs, positive); err != nil {
 			return err
 		}
-		if err := validateMetricIDs("account_ids", f.AccountIDs); err != nil {
+		if err := validateMetricFilter("account_ids", f.AccountIDs, positive); err != nil {
+			return err
+		}
+		if err := validateMetricFilter("tag_ids", f.TagIDs, positive); err != nil {
+			return err
+		}
+		if err := validateMetricFilter("statuses", f.Statuses, func(s string) bool { return isValidChatStatus(domain.ChatStatus(s)) }); err != nil {
+			return err
+		}
+		if err := validateMetricFilter("alert_types", f.AlertTypes, validMetricAlertType); err != nil {
 			return err
 		}
 	}
@@ -296,19 +306,24 @@ func (input *MetricPreviewInput) validate() error {
 	return nil
 }
 
-func validateMetricIDs(name string, ids []int64) error {
-	if ids == nil {
+func validMetricAlertType(value string) bool {
+	t := domain.AlertType(value)
+	return t == domain.AlertTypeCustom || isValidAlertType(t)
+}
+
+func validateMetricFilter[T comparable](name string, values []T, valid func(T) bool) error {
+	if values == nil {
 		return nil
 	}
-	if len(ids) == 0 || len(ids) > 200 {
-		return fmt.Errorf("%w: %s must contain between 1 and 200 IDs", domain.ErrValidation, name)
+	if len(values) == 0 || len(values) > 200 {
+		return fmt.Errorf("%w: %s must contain between 1 and 200 values", domain.ErrValidation, name)
 	}
-	seen := make(map[int64]bool, len(ids))
-	for _, id := range ids {
-		if id <= 0 || seen[id] {
-			return fmt.Errorf("%w: %s requires distinct positive IDs", domain.ErrValidation, name)
+	seen := make(map[T]bool, len(values))
+	for _, value := range values {
+		if !valid(value) || seen[value] {
+			return fmt.Errorf("%w: invalid or duplicate value in %s", domain.ErrValidation, name)
 		}
-		seen[id] = true
+		seen[value] = true
 	}
 	return nil
 }

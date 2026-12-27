@@ -14,6 +14,10 @@ async function metricsBackend(page: Page, role: 'owner' | 'manager') {
       user: { id: 1, company_id: 1, role, employee_id: 1, email: 'metrics@example.invalid' },
     });
     if (path === '/companies/1') return respond(company);
+    if (path === '/tags') return respond([
+      { id: 7, name: 'Доставка', slug: 'доставка' },
+      { id: 8, name: 'Личный чат', slug: 'личный-чат' },
+    ]);
     if (!path.startsWith('/analytics/metrics/')) return respond([]);
     const key = request.method() + ' ' + path;
     requests.push(key);
@@ -106,8 +110,16 @@ test('tag grouping and comparison survive saving and reloading a widget', async 
   await editor.getByLabel('Группировка', { exact: true }).selectOption('tag');
   await editor.getByLabel('Начало периода').fill('2026-11-08');
   await editor.getByLabel('Конец периода').fill('2026-11-14');
+  await editor.getByText('Фильтры', { exact: true }).click();
+  await expect(editor.getByRole('checkbox', { name: 'Личный чат' })).toHaveCount(0);
+  for (const name of ['Доставка', 'Переговоры', 'Новый лид', 'Срочно', 'Кастомный']) {
+    await editor.getByRole('checkbox', { name, exact: true }).check();
+  }
+  const filters = { tag_ids: [7], statuses: ['negotiation', 'new_lead'], alert_types: ['urgent', 'custom'] };
   await editor.getByRole('checkbox', { name: 'Сравнить с предыдущим периодом' }).check();
+  const calculation = page.waitForRequest('**/analytics/metrics/query*');
   await editor.getByRole('button', { name: 'Рассчитать' }).click();
+  expect((await calculation).postDataJSON().filters).toEqual(filters);
   await expect(editor.getByRole('columnheader', { name: 'Тег', exact: true })).toBeVisible();
   await expect(editor.getByRole('row').filter({ hasText: 'Доставка' })).toContainText('8');
   await editor.getByRole('button', { name: 'Сохранить', exact: true }).click();
@@ -115,7 +127,7 @@ test('tag grouping and comparison survive saving and reloading a widget', async 
   await expect(card).toBeVisible();
   expect(backend.saved).toMatchObject([{
     chart_type: 'table',
-    query: { metric: 'total_messages', group_by: 'tag', compare_previous: true, from: '2026-11-08', to: '2026-11-14' },
+    query: { metric: 'total_messages', group_by: 'tag', compare_previous: true, from: '2026-11-08', to: '2026-11-14', filters },
   }]);
   await page.reload();
   const row = card.getByRole('row').filter({ hasText: 'Доставка' });
@@ -123,13 +135,14 @@ test('tag grouping and comparison survive saving and reloading a widget', async 
   await expect(row.getByRole('cell', { name: '8', exact: true })).toBeVisible();
   await expect(card).toContainText('Предыдущий период · 01.11.2026 — 07.11.2026');
   await expect(card).toContainText('Изменение +4 (+50 %)');
+  await expect(card).toContainText('Типы алертов · Срочно, Кастомный');
   await page.route('**/analytics/metrics/chats?**', (route) => route.fulfill({ json: { chats: [] } }));
   const previous = page.waitForRequest('**/analytics/metrics/chats?**');
   await row.getByRole('button', { name: '8', exact: true }).click();
   const request = await previous;
   expect(new URL(request.url()).searchParams.get('group_key')).toBe('7');
   expect(request.postDataJSON()).toMatchObject({
-    metric: 'total_messages', group_by: 'tag', compare_previous: false, from: '2026-11-01', to: '2026-11-07',
+    metric: 'total_messages', group_by: 'tag', compare_previous: false, from: '2026-11-01', to: '2026-11-07', filters,
   });
   const details = page.getByRole('dialog', { name: 'Чаты в расчёте' });
   await expect(details.getByText('Нет доступных чатов')).toBeVisible();
@@ -138,6 +151,12 @@ test('tag grouping and comparison survive saving and reloading a widget', async 
   const edit = page.getByRole('dialog', { name: 'Изменить виджет' });
   await expect(edit.getByLabel('Группировка', { exact: true })).toHaveValue('tag');
   await expect(edit.getByRole('checkbox', { name: 'Сравнить с предыдущим периодом' })).toBeChecked();
+  await edit.getByText('Фильтры · 5', { exact: true }).click();
+  await expect(edit.getByRole('checkbox', { name: 'Доставка' })).toBeChecked();
+  await edit.getByRole('button', { name: 'Сбросить фильтры' }).click();
+  const reset = page.waitForRequest('**/analytics/metrics/query*');
+  await edit.getByRole('button', { name: 'Рассчитать' }).click();
+  expect((await reset).postDataJSON()).not.toHaveProperty('filters');
 });
 
 test('owner drills down from average reply time through an employee and retries pagination before opening a chat', async ({ page }) => {

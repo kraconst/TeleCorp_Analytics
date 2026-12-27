@@ -13,7 +13,7 @@ import (
 )
 
 const metricChatsPath = "/analytics/metrics/chats"
-const metricChatsBody = `{"from":"2026-11-01","to":"2026-11-30","metric":"avg_response_time","group_by":"employee","filters":{"account_ids":[9]}}`
+const metricChatsBody = `{"from":"2026-11-01","to":"2026-11-30","metric":"avg_response_time","group_by":"employee","filters":{"account_ids":[9],` + metricChatFilters + `}}`
 
 type metricChatsHTTPRepo struct {
 	*mockDailyStatsRepoForHandler
@@ -53,6 +53,7 @@ func TestMetricChatsHTTPSourceSelection(t *testing.T) {
 	response := authHTTPRequest(router, http.MethodPost, path, metricChatsBody, "", owner)
 	assertAuthStatus(t, response, http.StatusOK)
 	q := repo.query
+	assertMetricChatFilters(t, &q.Filters)
 	if repo.companyID != authCompanyID || q.GroupKey != "12" || q.GroupBy != "employee" || q.AfterID != 7 || q.Limit != 51 ||
 		len(q.Metrics) != 1 || q.Metrics[0] != domain.MetricAvgResponseTime || len(q.Filters.AccountIDs) != 1 || q.Filters.AccountIDs[0] != 9 ||
 		q.From.Format(time.DateOnly) != "2026-11-01" || q.To.Format(time.DateOnly) != "2026-11-30" {
@@ -79,6 +80,10 @@ func TestMetricChatsHTTPValidationAndErrors(t *testing.T) {
 		})
 	}
 	for _, body := range []string{"{", metricChatsBody + " {}", strings.Replace(metricChatsBody, `"filters"`, `"compare_previous":true,"filters"`, 1), strings.Replace(metricChatsBody, `"account_ids"`, `"account_id"`, 1)} {
+		assertAuthStatus(t, authHTTPRequest(router, http.MethodPost, metricChatsPath, body, ""), http.StatusBadRequest)
+	}
+	for _, filters := range []string{`"statuses":null`, `"tag_ids":[7,null]`, `"alert_types":null`} {
+		body := strings.Replace(metricChatsBody, metricChatFilters, filters, 1)
 		assertAuthStatus(t, authHTTPRequest(router, http.MethodPost, metricChatsPath, body, ""), http.StatusBadRequest)
 	}
 	if repo.companyID != 0 {
