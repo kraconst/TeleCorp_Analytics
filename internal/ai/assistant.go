@@ -266,7 +266,7 @@ func (s *AssistantSession) maskMessages(ctx context.Context, messages []domain.A
 		part := maskedPart{dst: dst, fragments: splitFragments(text, structured)}
 		for i := range part.fragments {
 			if f := &part.fragments[i]; !f.fixed {
-				f.replace(s.concealTokens(f.text, ownTokens))
+				f.replace(s.concealTokens(f.text, ownTokens, role == domain.AssistantRoleAssistant))
 			}
 		}
 		parts = append(parts, part)
@@ -388,8 +388,13 @@ func (s *AssistantSession) appendWordSpans(spans []textSpan, text string) []text
 
 // concealTokens убирает чужие метки. Метки этой сессии сохраняются только в исходных ответах
 // модели (own): в тексте пользователя или инструмента метка не может быть настоящей.
-func (s *AssistantSession) concealTokens(text string, own bool) string {
-	return pseudonymToken.ReplaceAllStringFunc(text, func(token string) string {
+func (s *AssistantSession) concealTokens(text string, own, assistant bool) string {
+	// В сохранённом ответе модели может быть исходный испорченный маркер.
+	pattern := pseudonymToken
+	if assistant {
+		pattern = pseudonymCandidate
+	}
+	return pattern.ReplaceAllStringFunc(text, func(token string) string {
 		if _, ok := s.pseudonyms.originals[token]; own && ok {
 			return token
 		}

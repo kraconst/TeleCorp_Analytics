@@ -33,8 +33,17 @@ const (
 var (
 	errPseudonymisationLimit = errors.New("ai: pseudonymisation input exceeds the processing limit")
 	pseudonymToken           = regexp.MustCompile(`⟦PS_[A-P]{24}_[0-9]{6,}⟧`)
-	emailValue               = regexp.MustCompile(`(?:"(?:[^"\\\r\n]|\\[^\r\n])*"|` + emailAtom + `(?:\.` + emailAtom + `)*)@(?:` + emailDomainLabel + `\.)+` + emailDomainLabel)
-	telegramValue            = regexp.MustCompile(`(?i)(?:@|(?:https?://)?(?:www\.)?(?:t\.me|telegram\.me)/)[a-z0-9_]{4,}`)
+	// Models sometimes drop a letter, change brackets or truncate a marker.
+	// This wider matcher is for redaction only. Only an exact dictionary key
+	// can restore a value. Without the reserved brackets require a long nonce
+	// and a counter so ordinary identifiers such as PS_VERSION survive.
+	pseudonymCandidate = regexp.MustCompile(`(?i)(?:` +
+		`⟦[ \t]*PS[ \t]*_[a-z0-9_ \t….-]{0,80}(?:⟧|】|\]{1,2})|` +
+		`(?:(?:【|\[{1,2})[ \t]*|\b)PS_[a-z]{16,40}_[0-9]{4,}(?:⟧|】|\]{1,2}|\b)|` +
+		`⟦PS_[a-z0-9_]*` +
+		`)`)
+	emailValue    = regexp.MustCompile(`(?:"(?:[^"\\\r\n]|\\[^\r\n])*"|` + emailAtom + `(?:\.` + emailAtom + `)*)@(?:` + emailDomainLabel + `\.)+` + emailDomainLabel)
+	telegramValue = regexp.MustCompile(`(?i)(?:@|(?:https?://)?(?:www\.)?(?:t\.me|telegram\.me)/)[a-z0-9_]{4,}`)
 
 	personValue        = regexp.MustCompile(`(?i:меня зовут|контакт(?:ное лицо)?|имя(?: клиента| менеджера)?|ФИО)` + labelSeparator + `(` + properName + `)`)
 	quotedCompanyValue = regexp.MustCompile(`(?i:ООО|ПАО|АО|ЗАО|ИП|компания|организация)` + labelSpace + `*[:—]?` + labelSpace + `*[«„"“]([^»“”"\r\n]+)[»“”"]`)
@@ -219,7 +228,7 @@ func (p *pseudonymiser) onlySent(prompt string) {
 }
 
 func (p *pseudonymiser) restore(text string) string {
-	return pseudonymToken.ReplaceAllStringFunc(text, func(token string) string {
+	return pseudonymCandidate.ReplaceAllStringFunc(text, func(token string) string {
 		if original, ok := p.originals[token]; ok {
 			return original
 		}

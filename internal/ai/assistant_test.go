@@ -293,6 +293,42 @@ func TestChatWithTools_MasksNonJSONAndRejectsForgedTokens(t *testing.T) {
 	}
 }
 
+func TestChatWithTools_DamagedMarkerIsConcealedAcrossSteps(t *testing.T) {
+	const broken = "⟦PS_PKEPFHAHKOPJGAMNPODAAEM_000001⟧"
+	const email = "lead@example.invalid"
+	var token string
+	session := scriptedSession(t,
+		func(_ string, sent []assistantMessage) map[string]any {
+			token = *sent[0].Content
+			reply := toolCallReply("c", "search_messages", `{"query":"`+broken+` / `+token+`"}`)
+			reply["content"] = broken + " / " + token
+			return reply
+		},
+		func(body string, sent []assistantMessage) map[string]any {
+			if strings.Contains(body, email) || strings.Contains(body, broken) {
+				t.Error("replay exposed an original value or a damaged marker")
+			}
+			want := concealedValue + " / " + token
+			if *sent[1].Content != want || sent[1].ToolCalls[0].Function.Arguments != `{"query":"`+want+`"}` {
+				t.Error("replay must keep the valid marker and conceal the damaged one")
+			}
+			return textReply(broken + " / " + token)
+		},
+	)
+	question := userMessage(email)
+	first := mustChat(t, session, question)
+	want := concealedValue + " / " + email
+	if first.Content != want || first.ToolCalls[0].Arguments != `{"query":"`+want+`"}` {
+		t.Fatal("wrong restoration in assistant text or tool arguments")
+	}
+	second := mustChat(t, session, question, domain.AssistantMessage{
+		Role: domain.AssistantRoleAssistant, Content: first.Content, ToolCalls: first.ToolCalls,
+	}, toolMessage("c", "{}"))
+	if second.Content != want {
+		t.Errorf("final answer = %q", second.Content)
+	}
+}
+
 func TestChatWithTools_InvalidArgumentsAreReturnedAsText(t *testing.T) {
 	session := scriptedSession(t, func(_ string, sent []assistantMessage) map[string]any {
 		return toolCallReply("c", "n", `{"query":"`+*sent[0].Content+` `+examplePseudonym)

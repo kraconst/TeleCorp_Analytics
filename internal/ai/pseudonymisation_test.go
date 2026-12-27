@@ -189,6 +189,50 @@ func TestAnalyzeChat_PseudonymisesValuesBelowLabels(t *testing.T) {
 	}
 }
 
+func TestAnalyzeChat_DamagedPseudonymIsConcealed(t *testing.T) {
+	client := pseudonymTestClient(t, testMaxChars, func(content string) map[string]string {
+		token := pseudonymToken.FindString(content)
+		if token == "" {
+			t.Error("expected a pseudonym")
+			return nil
+		}
+		// Drop the first letter of the nonce, keeping the correct counter.
+		broken := "⟦PS_" + token[len("⟦PS_")+1:]
+		return map[string]string{"topic": broken + " / " + token}
+	})
+	result, err := client.AnalyzeChat(context.Background(), usecase.AnalyzeChatInput{
+		Messages: []domain.Message{msg(1, domain.MessageDirectionIn, "mail@example.invalid", baseTime)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Topic != concealedValue+" / mail@example.invalid" {
+		t.Errorf("unexpected topic %q", result.Topic)
+	}
+}
+
+func TestPseudonymiser_DamagedMarkers(t *testing.T) {
+	p, err := newPseudonymiser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := p.token("valid")
+	for _, marker := range []string{
+		"⟦PS_PKEPFHAHKOPJGAMNPODAAEM_000001⟧",
+		"⟦PS_" + p.prefix + "_01⟧",
+		"⟦PS_" + p.prefix + "_0000O1⟧",
+		"⟦ PS_ " + p.prefix + " _000001 ⟧",
+		"⟦PS_" + p.prefix[:13],
+		"[[PS_" + p.prefix + "_000001]]",
+		"PS_" + p.prefix + "_000001",
+	} {
+		text := "PS_VERSION [PS_1] " + marker + ", " + token + "!"
+		if got := p.restore(text); got != "PS_VERSION [PS_1] "+concealedValue+", valid!" {
+			t.Errorf("unexpected restoration %q", got)
+		}
+	}
+}
+
 func TestAnalyzeChat_DroppedPseudonymCannotBeRestored(t *testing.T) {
 	client := pseudonymTestClient(t, len([]rune(examplePseudonym)), func(content string) map[string]string {
 		tokens := pseudonymToken.FindAllString(content, -1)
