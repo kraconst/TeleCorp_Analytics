@@ -1,5 +1,6 @@
 import {
   BellRing,
+  ChartNoAxesCombined,
   KeyRound,
   LayoutDashboard,
   LogIn,
@@ -32,6 +33,7 @@ const navigation = [
   { to: '/chats', label: 'Чаты', icon: MessagesSquare, roles: ['owner', 'manager'] },
   { to: '/assistant', label: 'AI-помощник', icon: MessageCircleQuestionMark, roles: ['owner', 'manager'] },
   { to: '/dashboard', label: 'Дашборд', icon: LayoutDashboard, roles: ['owner'] },
+  { to: '/metrics', label: 'Метрики', icon: ChartNoAxesCombined, roles: ['owner'] },
   { to: '/alerts', label: 'Алерты', icon: BellRing, roles: ['owner', 'manager'] },
   { to: '/accounts', label: 'Аккаунты', icon: WalletCards, roles: ['owner', 'manager'] },
   { to: '/employees', label: 'Сотрудники', icon: UsersRound, roles: ['owner'] },
@@ -42,6 +44,7 @@ const pageTitles: Record<string, string> = {
   '/chats': 'Рабочая зона чатов',
   '/assistant': 'AI-помощник',
   '/dashboard': 'Состояние отдела',
+  '/metrics': 'Метрики',
   '/alerts': 'Очередь алертов',
   '/accounts': 'Telegram-аккаунты',
   '/employees': 'Сотрудники',

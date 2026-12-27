@@ -74,12 +74,14 @@ func (u *AccountDailyStatsUsecase) previewEmployeeMetrics(ctx context.Context, c
 		return result, err
 	}
 	for _, employee := range rows.Employees {
-		value, err := input.evaluate(assignmentMetricValues(employee))
+		values := assignmentMetricValues(employee)
+		value, err := input.evaluate(values)
 		if err != nil {
 			return nil, err
 		}
 		result.Series = append(result.Series, domain.MetricSeriesPoint{
 			Key: strconv.FormatInt(employee.EmployeeID, 10), Label: employee.EmployeeName, Value: value,
+			Operands: formulaOperands(input.Formula, values),
 		})
 	}
 	if len(filters.AccountIDs) == 1 {
@@ -91,6 +93,31 @@ func (u *AccountDailyStatsUsecase) previewEmployeeMetrics(ctx context.Context, c
 func formulaUsesCurrentOverdue(f *domain.MetricFormula) bool {
 	return f != nil && (f.Metric == domain.MetricUnansweredChats ||
 		formulaUsesCurrentOverdue(f.Left) || formulaUsesCurrentOverdue(f.Right))
+}
+
+func formulaOperands(formula *domain.MetricFormula, values map[domain.MetricKey]float64) map[domain.MetricKey]*float64 {
+	if formula == nil {
+		return nil
+	}
+	operands := make(map[domain.MetricKey]*float64)
+	var visit func(*domain.MetricFormula)
+	visit = func(f *domain.MetricFormula) {
+		if f == nil {
+			return
+		}
+		if f.Metric != "" {
+			if value, ok := values[f.Metric]; ok {
+				operands[f.Metric] = &value
+			} else {
+				operands[f.Metric] = nil
+			}
+			return
+		}
+		visit(f.Left)
+		visit(f.Right)
+	}
+	visit(formula)
+	return operands
 }
 
 func (input MetricPreviewInput) evaluate(values map[domain.MetricKey]float64) (*float64, error) {
@@ -117,6 +144,7 @@ func (input MetricPreviewInput) preview(values map[domain.MetricKey]float64) (*d
 	}
 	if input.Formula != nil {
 		result.Unit = "number"
+		result.Operands = formulaOperands(input.Formula, values)
 	} else if input.Metric == domain.MetricAvgResponseTime {
 		result.Unit = "seconds"
 	}
@@ -197,8 +225,10 @@ func dashboardMetricValues(stats *domain.DashboardStats) map[domain.MetricKey]fl
 		MessagesIn: stats.MessagesIn, MessagesOut: stats.MessagesOut,
 		ActiveChats: stats.ActiveChats, NewContacts: stats.NewContacts, UnansweredChats: stats.UnansweredChats,
 	})
-	// The legacy dashboard always supplies a numeric average.
-	values[domain.MetricAvgResponseTime] = stats.AvgResponseTime.Seconds()
+	// A positive legacy average is evidence of a measured reply even without a count.
+	if stats.ResponseCount > 0 || stats.AvgResponseTime > 0 {
+		values[domain.MetricAvgResponseTime] = stats.AvgResponseTime.Seconds()
+	}
 	return values
 }
 

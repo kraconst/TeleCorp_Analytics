@@ -2344,6 +2344,8 @@ paths:
         Employee grouping or filters count events within an assignment [from_time, to_time).
         Unassigned events and confirmed personal chats are excluded from that calculation.
         Response time is measured in seconds and attributed at the time of the reply.
+        A response average without measurements is null even without grouping.
+        A preview evaluates the threshold against the total without sending notifications.
         `unanswered_chats` is a live count attributed to the current assignee.
         More than 200 employees or 200 assignment rows returns 400.
       parameters:
@@ -2369,6 +2371,109 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /analytics/metrics/widgets:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIDQuery'
+    get:
+      tags: [Analytics]
+      summary: List saved widgets in position and ID order (owner only)
+      responses:
+        '200':
+          description: List saved widgets in position and ID order
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetricWidgetList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    post:
+      tags: [Analytics]
+      summary: Create a widget within the 50-widget company limit (owner only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MetricWidgetCreate'
+      responses:
+        '201':
+          description: Create a widget within the 50-widget company limit
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetricWidget'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /analytics/metrics/widgets/{id}:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIDQuery'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+    patch:
+      tags: [Analytics]
+      summary: Update selected widget fields and replace any supplied query in full (owner only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MetricWidgetPatch'
+      responses:
+        '200':
+          description: Update selected widget fields and replace any supplied query in full
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetricWidget'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    delete:
+      tags: [Analytics]
+      summary: Delete a saved widget (owner only)
+      responses:
+        '204':
+          description: Delete a saved widget
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -4012,8 +4117,67 @@ components:
         format: int64
         minimum: 1
 
+    MetricWidgetList:
+      type: array
+      maxItems: 50
+      description: Empty array when no widgets are saved.
+      items:
+        $ref: '#/components/schemas/MetricWidget'
+
+    MetricWidgetPatch:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      description: Omitted fields are unchanged. Supplying query replaces the whole query, including dates and filters. Explicit nulls are rejected at any depth.
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Trimmed before checking the length.
+        chart_type:
+          type: string
+          enum: [kpi, bar, line, table]
+        position:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 2147483647
+          description: Defaults to zero on creation.
+        query:
+          $ref: '#/components/schemas/MetricPreviewRequest'
+
+    MetricWidgetCreate:
+      allOf:
+        - $ref: '#/components/schemas/MetricWidgetPatch'
+        - type: object
+          required: [title, chart_type, query]
+
+    MetricWidget:
+      type: object
+      required: [id, company_id, title, chart_type, position, query, created_at, updated_at]
+      properties:
+        id: {type: integer, format: int64}
+        company_id: {type: integer, format: int64}
+        title: {type: string, minLength: 1, maxLength: 120}
+        chart_type: {type: string, enum: [kpi, bar, line, table]}
+        position: {type: integer, format: int32, minimum: 0, maximum: 2147483647}
+        query:
+          $ref: '#/components/schemas/MetricPreviewRequest'
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+
+    MetricOperands:
+      type: object
+      description: Values of metric leaves keyed by MetricKey for a formula. A missing measurement is null. Numeric constants are omitted.
+      additionalProperties:
+        type: number
+        format: double
+        nullable: true
+
     MetricPreviewRequest:
       type: object
+      description: Inclusive absolute company dates, up to 366 days. Saved queries retain these dates.
       additionalProperties: false
       required: [from, to]
       oneOf:
@@ -4069,7 +4233,9 @@ components:
           type: number
           format: double
           nullable: true
-          description: Null for undefined arithmetic or an assignment-based average without measured replies.
+          description: Null for undefined arithmetic or an average without measured replies.
+        operands:
+          $ref: '#/components/schemas/MetricOperands'
         series:
           type: array
           maxItems: 200
@@ -4089,6 +4255,8 @@ components:
                 type: number
                 format: double
                 nullable: true
+              operands:
+                $ref: '#/components/schemas/MetricOperands'
         assignments:
           type: array
           maxItems: 200

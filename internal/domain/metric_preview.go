@@ -204,16 +204,18 @@ type EmployeeMetricRows struct {
 }
 
 type MetricSeriesPoint struct {
-	Key   string   `json:"key"`
-	Label string   `json:"label"`
-	Value *float64 `json:"value"`
+	Key      string                 `json:"key"`
+	Label    string                 `json:"label"`
+	Value    *float64               `json:"value"`
+	Operands map[MetricKey]*float64 `json:"operands,omitempty"`
 }
 
 type MetricPreview struct {
-	Metric             MetricKey           `json:"metric,omitempty"`
-	Unit               string              `json:"unit"`
-	Total              *float64            `json:"total"`
-	Series             []MetricSeriesPoint `json:"series"`
-	Assignments        []AssignmentMetrics `json:"assignments,omitempty"`
-	ThresholdTriggered *bool               `json:"threshold_triggered,omitempty"`
+	Metric             MetricKey              `json:"metric,omitempty"`
+	Unit               string                 `json:"unit"`
+	Total              *float64               `json:"total"`
+	Operands           map[MetricKey]*float64 `json:"operands,omitempty"`
+	Series             []MetricSeriesPoint    `json:"series"`
+	Assignments        []AssignmentMetrics    `json:"assignments,omitempty"`
+	ThresholdTriggered *bool                  `json:"threshold_triggered,omitempty"`
 }

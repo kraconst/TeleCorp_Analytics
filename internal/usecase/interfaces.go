@@ -246,6 +246,14 @@ type EmployeeMetricsRepository interface {
 	GetEmployeeMetrics(ctx context.Context, companyID int64, from, to time.Time, filters domain.MetricFilters) (*domain.EmployeeMetricRows, error)
 }
 
+// MetricWidgetRepository хранит виджеты в пределах одной компании.
+type MetricWidgetRepository interface {
+	ListMetricWidgets(ctx context.Context, companyID int64) ([]domain.MetricWidget, error)
+	CreateMetricWidget(ctx context.Context, w domain.MetricWidget) (*domain.MetricWidget, error)
+	UpdateMetricWidget(ctx context.Context, companyID, id int64, patch domain.MetricWidgetPatch) (*domain.MetricWidget, error)
+	DeleteMetricWidget(ctx context.Context, companyID, id int64) error
+}
+
 // AlertRepository хранит уведомления и ограничивает операции компанией.
 type AlertRepository interface {
 	Create(ctx context.Context, alert domain.Alert) (int64, error)

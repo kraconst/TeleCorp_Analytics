@@ -51,6 +51,10 @@ func TestPreviewMetric_EmployeeSeriesAndAssignmentDetails(t *testing.T) {
 		len(got.Assignments) != 1 || got.Assignments[0].EmployeeID != 101 {
 		t.Fatalf("employee ratio: %+v, %v", got, err)
 	}
+	if len(got.Operands) != 2 || got.Operands[domain.MetricMessagesIn] == nil || *got.Operands[domain.MetricMessagesIn] != 4 ||
+		len(got.Series[1].Operands) != 2 || got.Series[1].Operands[domain.MetricMessagesIn] == nil || *got.Series[1].Operands[domain.MetricMessagesIn] != 0 {
+		t.Fatalf("unexpected operands: %+v", got)
+	}
 	input.Metric, input.Formula = domain.MetricAvgResponseTime, nil
 	got, err = uc.PreviewMetric(ctx, 71, input)
 	if err != nil || got.Unit != "seconds" || got.Total == nil || *got.Total != 10 || len(got.Series) != 3 ||
@@ -64,6 +68,35 @@ func TestPreviewMetric_EmployeeSeriesAndAssignmentDetails(t *testing.T) {
 	if err != nil || got.Total != nil || got.ThresholdTriggered == nil || *got.ThresholdTriggered ||
 		got.Series == nil || len(got.Series) != 0 || len(got.Assignments) != 0 {
 		t.Fatalf("empty filtered total: %+v, %v", got, err)
+	}
+}
+
+func TestPreviewMetric_ResponseMeasurementAndOperands(t *testing.T) {
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for _, count := range []int{0, 1} {
+		repo := &mockAccountDailyStatsRepo{getDashboardFunc: func(context.Context, int64, time.Time, time.Time) (*domain.DashboardStats, error) {
+			return &domain.DashboardStats{ResponseCount: count}, nil
+		}}
+		uc := usecase.NewAccountDailyStatsUsecase(repo, nil)
+		input := usecase.MetricPreviewInput{From: day, To: day, Metric: domain.MetricAvgResponseTime,
+			Threshold: &domain.MetricThreshold{Op: domain.MetricLessThan, Value: 1}}
+		for _, formula := range []bool{false, true} {
+			if formula {
+				two := 2.0
+				input.Metric = ""
+				input.Formula = &domain.MetricFormula{Op: domain.MetricMultiply,
+					Left: &domain.MetricFormula{Metric: domain.MetricAvgResponseTime}, Right: &domain.MetricFormula{Value: &two}}
+			}
+			got, err := uc.PreviewMetric(context.Background(), 71, input)
+			if err != nil || got.ThresholdTriggered == nil || *got.ThresholdTriggered != (count > 0) ||
+				(got.Total == nil) != (count == 0) || (got.Total != nil && *got.Total != 0) {
+				t.Fatalf("count %d formula %v: %+v, %v", count, formula, got, err)
+			}
+			value, ok := got.Operands[domain.MetricAvgResponseTime]
+			if !formula && got.Operands != nil || formula && (len(got.Operands) != 1 || !ok || (value == nil) != (count == 0) || value != nil && *value != 0) {
+				t.Fatalf("unexpected operands: %+v", got.Operands)
+			}
+		}
 	}
 }
 

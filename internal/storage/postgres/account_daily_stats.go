@@ -125,6 +125,7 @@ func (s *AccountDailyStatsStorage) GetDashboard(ctx context.Context, companyID i
 			), 0) AS active_chats,
 			COALESCE(SUM(s.new_contacts), 0) AS new_contacts,
 			` + weightedResponseTimeSQL + ` AS avg_response_time,
+			COALESCE(SUM(s.response_count), 0) AS response_count,
 			(
 				SELECT COUNT(*)
 				FROM chats c
