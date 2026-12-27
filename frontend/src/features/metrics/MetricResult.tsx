@@ -1,9 +1,11 @@
-import { Download } from 'lucide-react';
+import { useState } from 'react';
+import { Download, MessagesSquare, Users } from 'lucide-react';
 import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Button } from '@/components/ui/Button';
 import { downloadCsv } from '@/lib/csv';
 import { formatDuration } from '@/lib/formatters';
 import { formatFormula } from './FormulaEditor';
+import { MetricChats, type Detail } from './MetricChats';
 import { dateRange, headings, periodRows } from './periods';
 import { groupNotes, metrics, operators, unavailableReason, type Draft, type Preview } from './widgets';
 
@@ -20,6 +22,7 @@ export function MetricResult({ draft, result, options }: { draft: Draft; result:
   const { query, chart_type: chart } = draft;
   const { total, unit, comparison, operands, threshold_triggered: triggered } = result;
   const group = query.group_by ?? 'none';
+  const [detail, setDetail] = useState<Detail>();
   const { current, prior, rows } = periodRows(query, result);
   const heading = headings[group];
   const keys = Object.keys({ ...operands, ...comparison?.operands });
@@ -31,6 +34,35 @@ export function MetricResult({ draft, result, options }: { draft: Draft; result:
   const filters = (['employee_ids', 'account_ids'] as const).flatMap((key) =>
     query.filters?.[key]?.map((id) => options[key].find((item) => item.id === id)?.label ?? '#' + id) ?? [],
   );
+  function open(previous: boolean, point?: Detail['group'], employees = false) {
+    const { from, to } = previous && comparison ? comparison : query;
+    setDetail({
+      query: { ...query, from, to, compare_previous: false, group_by: employees ? 'employee' : group },
+      group: point, employees,
+    });
+  }
+  function actions(previous: boolean) {
+    const suffix = previous ? ' за предыдущий период' : '';
+    return (
+      <div className="mt-1 flex flex-wrap gap-1">
+        <Button size="sm" variant="ghost" className="text-blue-700" aria-label={'Чаты' + suffix} onClick={() => open(previous)}>
+          <MessagesSquare className="size-3.5" />Чаты
+        </Button>
+        {query.metric === 'avg_response_time' && group !== 'employee' &&
+          <Button size="sm" variant="ghost" className="text-blue-700" aria-label={'По сотрудникам' + suffix} onClick={() => open(previous, undefined, true)}>
+            <Users className="size-3.5" />По сотрудникам
+          </Button>}
+      </div>
+    );
+  }
+  function pointValue(point: Preview['series'][number], previous: boolean) {
+    return (
+      <button type="button" className="cursor-pointer py-1 text-right text-blue-700 underline decoration-blue-300 underline-offset-2 hover:text-blue-900"
+        title={'Чаты в расчёте · ' + point.label + (previous ? ' · предыдущий период' : '')} onClick={() => open(previous, point)}>
+        {point.value === null ? unavailableReason(query.formula, point.operands) : value(point.value)}
+      </button>
+    );
+  }
   function exportCsv() {
     const missingCurrent = new Set(rows.filter((row) => row.priorOnly).map((row) => row.priorPoint?.key));
     const missingPrior = new Set(rows.filter((row) => !row.priorPoint).map((row) => row.key));
@@ -61,6 +93,7 @@ export function MetricResult({ draft, result, options }: { draft: Draft; result:
         <p className="text-stone-600">{headline}</p>
         <strong className="font-display text-3xl font-medium tabular-nums text-stone-950">{value(total)}</strong>
         {total === null && <p className="text-xs text-stone-500">{unavailableReason(query.formula, operands)}</p>}
+        {actions(false)}
       </div>
       {comparison && (
         <div className="space-y-1 rounded-lg bg-blue-50 p-3 tabular-nums">
@@ -70,6 +103,7 @@ export function MetricResult({ draft, result, options }: { draft: Draft; result:
           <p>Изменение {comparison.delta === null ? '—' : signed(comparison.delta) + (seconds ? ' с' : '')}
             {comparison.percent !== null && ' (' + percent(comparison.percent) + ' %)'}</p>
           {comparison.total === 0 && <p className="text-xs">При нулевой базе процент не рассчитывается.</p>}
+          {actions(true)}
         </div>
       )}
       {keys.length > 0 && (
@@ -127,8 +161,8 @@ export function MetricResult({ draft, result, options }: { draft: Draft; result:
                 <tr key={row.key} className="border-t border-stone-100">
                   <td className="min-w-24 p-2 text-left">{row.label}</td>
                   {keys.map((key) => <td key={key} className="p-2">{row.operands?.[key] == null ? '—' : formatNumber(row.operands[key])}</td>)}
-                  <td className="min-w-20 p-2 font-medium">{row.priorOnly ? 'Нет строки' : row.value === null ? unavailableReason(query.formula, row.operands) : value(row.value)}</td>
-                  {comparison && <td className="p-2">{!row.priorPoint ? 'Нет строки' : row.previous === null ? unavailableReason(query.formula, row.priorPoint.operands) : value(row.previous)}
+                  <td className="min-w-20 p-2 font-medium">{row.priorOnly ? 'Нет строки' : pointValue(row, false)}</td>
+                  {comparison && <td className="p-2">{row.priorPoint ? pointValue(row.priorPoint, true) : 'Нет строки'}
                     {row.previousLabel && !row.priorOnly && <span className="block text-stone-500">{row.previousLabel}</span>}
                   </td>}
                 </tr>
@@ -137,6 +171,7 @@ export function MetricResult({ draft, result, options }: { draft: Draft; result:
           </div>
         </>
       ))}
+      {detail && <MetricChats detail={detail} close={() => setDetail(undefined)} />}
     </div>
   );
 }

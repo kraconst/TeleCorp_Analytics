@@ -75,10 +75,25 @@ type metricThresholdRequest struct {
 }
 
 func (h *Handler) PreviewMetric(c *gin.Context) {
-	companyID, err := h.requestCompany(c)
+	companyID, input := h.metricRequest(c)
+	if input == nil {
+		return
+	}
+	result, err := h.accountDailyStatsUsecase.PreviewMetric(c.Request.Context(), companyID, *input)
 	if err != nil {
 		handleUsecaseError(c, err, "")
 		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+// metricRequest shares the same strict body and tenant handling between
+// previews and their source chats. A nil input means the error was sent.
+func (h *Handler) metricRequest(c *gin.Context) (int64, *usecase.MetricPreviewInput) {
+	companyID, err := h.requestCompany(c)
+	if err != nil {
+		handleUsecaseError(c, err, "")
+		return 0, nil
 	}
 
 	request, err := decodeMetricPreviewRequest(c.Request.Body)
@@ -86,20 +101,20 @@ func (h *Handler) PreviewMetric(c *gin.Context) {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
 			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "request body too large"})
-			return
+			return 0, nil
 		}
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
+		return 0, nil
 	}
 	from, err := time.Parse(time.DateOnly, request.From)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "from is required in YYYY-MM-DD format"})
-		return
+		return 0, nil
 	}
 	to, err := time.Parse(time.DateOnly, request.To)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "to is required in YYYY-MM-DD format"})
-		return
+		return 0, nil
 	}
 	input := usecase.MetricPreviewInput{
 		From:            from,
@@ -113,21 +128,16 @@ func (h *Handler) PreviewMetric(c *gin.Context) {
 	if request.Threshold != nil {
 		if request.Threshold.Value == nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "threshold.value is required"})
-			return
+			return 0, nil
 		}
 		input.Threshold = &domain.MetricThreshold{Op: request.Threshold.Op, Value: *request.Threshold.Value}
 	}
 
 	if h.accountDailyStatsUsecase == nil {
 		handleUsecaseError(c, errors.New("metrics preview usecase is not configured"), "")
-		return
+		return 0, nil
 	}
-	result, err := h.accountDailyStatsUsecase.PreviewMetric(c.Request.Context(), companyID, input)
-	if err != nil {
-		handleUsecaseError(c, err, "")
-		return
-	}
-	c.JSON(http.StatusOK, result)
+	return companyID, &input
 }
 
 func decodeMetricPreviewRequest(body io.Reader) (*metricPreviewRequest, error) {

@@ -2375,6 +2375,65 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /analytics/metrics/chats:
+    post:
+      tags: [Analytics]
+      summary: List source chats for a metric total or series point (owner only)
+      description: >-
+        Supply the dates of exactly one period, the original grouping and filters.
+        For a previous period use comparison.from and comparison.to. Results contain
+        distinct working chats within the company, ordered by chat_id ascending.
+        Confirmed personal chats are excluded. Formula results use the union of
+        operand sources. active_chats uses the first day with the peak chat count
+        in the selected group or total. avg_response_time requires a measured reply
+        and attributes it at reply time. Historical daily aggregates may have
+        incomplete underlying events, so the available list can be partial.
+      parameters:
+        - $ref: '#/components/parameters/CompanyIDQuery'
+        - in: query
+          name: group_key
+          description: Key of a series point from the selected period. Omit or leave empty for the total.
+          schema:
+            type: string
+        - in: query
+          name: after_id
+          description: Pass next_after_id from the preceding page with the same selection.
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/MetricPreviewRequest'
+                - type: object
+                  properties:
+                    compare_previous:
+                      type: boolean
+                      enum: [false]
+      responses:
+        '200':
+          description: One page of chat references without message bodies
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetricChatPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
   /analytics/metrics/widgets:
     parameters:
       - $ref: '#/components/parameters/CompanyIDQuery'
@@ -4235,6 +4294,30 @@ components:
             value:
               type: number
               format: double
+
+    MetricChatPage:
+      type: object
+      required: [chats]
+      properties:
+        chats:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            required: [chat_id, contact_name, account_label]
+            properties:
+              chat_id:
+                type: integer
+                format: int64
+              contact_name:
+                type: string
+              account_label:
+                type: string
+        next_after_id:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Last chat ID on this page. Omitted when there are no further results.
 
     MetricPreview:
       type: object

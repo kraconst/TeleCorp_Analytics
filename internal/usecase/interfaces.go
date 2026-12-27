@@ -251,6 +251,11 @@ type MetricGroupsRepository interface {
 	GetMetricGroups(ctx context.Context, companyID int64, from, to time.Time, groupBy string, filters domain.MetricFilters) (*domain.MetricGroups, error)
 }
 
+// MetricChatsRepository returns distinct contributing chats in ascending chat ID order.
+type MetricChatsRepository interface {
+	GetMetricChats(ctx context.Context, companyID int64, query domain.MetricChatQuery) ([]domain.MetricChat, error)
+}
+
 // MetricWidgetRepository хранит виджеты в пределах одной компании.
 type MetricWidgetRepository interface {
 	ListMetricWidgets(ctx context.Context, companyID int64) ([]domain.MetricWidget, error)

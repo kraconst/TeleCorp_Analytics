@@ -10,7 +10,8 @@ import (
 
 // Grouping uses the current chat classification. Determine first contacts and
 // response times before filtering by the assignment at each event's timestamp.
-const metricGroupsSQL = `
+// $8 selects the alerts stream. $9 is an optional group key for source chats.
+const metricEventsSQL = `
  WITH bounds AS (
     SELECT id, timezone, no_reply_threshold,
            $2::date::timestamp AT TIME ZONE timezone AS start_at,
@@ -34,13 +35,13 @@ const metricGroupsSQL = `
     LEFT JOIN LATERAL (
         SELECT sent_at FROM messages WHERE chat_id = w.id ORDER BY sent_at LIMIT 1
     ) m ON true
-    WHERE $6::text NOT IN ('alert_type', 'none')
+    WHERE NOT $8::boolean
     ORDER BY w.contact_id, COALESCE(m.sent_at, w.last_message_at), w.id
  ), message_context AS (
     SELECT w.account_id, m.chat_id, m.telegram_message_id, m.direction, m.sent_at,
            (m.sent_at AT TIME ZONE w.timezone)::date AS day
     FROM working w JOIN messages m ON m.chat_id = w.id
-    WHERE $6 NOT IN ('alert_type', 'none')
+    WHERE NOT $8
       AND m.sent_at >= (($2::date - 30)::timestamp AT TIME ZONE w.timezone)
       AND m.sent_at < w.end_at
       AND (COALESCE(cardinality($4::bigint[]), 0) = 0 OR w.account_id = ANY($4))
@@ -54,12 +55,12 @@ const metricGroupsSQL = `
     UNION ALL
     SELECT id, NOW(), 'overdue', NULL, NULL
     FROM working
-    WHERE $7::boolean AND $6 IN ('status','account','tag')
+    WHERE $7::boolean AND $6::text IN ('status','account','tag','employee','none')
       AND NOW() - awaiting_reply_since > (no_reply_threshold / 1000000000.0) * INTERVAL '1 second'
     UNION ALL
     SELECT a.chat_id, a.created_at, 'alert', NULL, a.type
     FROM alerts a JOIN bounds b ON a.company_id = b.id
-    WHERE $6 IN ('alert_type','none') AND a.type <> 'personal_chat'
+    WHERE $8 AND a.type <> 'personal_chat'
       AND a.created_at >= b.start_at AND a.created_at < b.end_at
  ), eligible AS (
     SELECT ev.chat_id, ev.kind, ev.duration, ev.alert_type,
@@ -67,13 +68,14 @@ const metricGroupsSQL = `
            w.status, w.account_id, w.account_label
     FROM events ev JOIN working w ON w.id = ev.chat_id
     WHERE (COALESCE(cardinality($4), 0) = 0 OR w.account_id = ANY($4))
-      AND ((COALESCE(cardinality($4), 0) = 0 AND COALESCE(cardinality($5::bigint[]), 0) = 0)
+      AND (($6 <> 'employee' AND COALESCE(cardinality($4), 0) = 0 AND COALESCE(cardinality($5::bigint[]), 0) = 0)
            OR EXISTS (
                SELECT 1 FROM account_assignments h
                JOIN employees emp ON emp.id = h.employee_id AND emp.company_id = $1
                WHERE h.account_id = w.account_id
                  AND ev.sent_at >= h.from_time AND (h.to_time IS NULL OR ev.sent_at < h.to_time)
                  AND (COALESCE(cardinality($5), 0) = 0 OR h.employee_id = ANY($5))
+                 AND ($6 <> 'employee' OR $9::text = '' OR h.employee_id::text = $9)
            ))
  ), expanded AS (
     -- The total branch sees each event only once even with several active tags.
@@ -95,8 +97,10 @@ const metricGroupsSQL = `
         JOIN tags t ON t.id = ct.tag_id AND t.company_id = $1
         WHERE ct.state = 'active'
     ) tag ON $6 = 'tag' AND tag.chat_id = e.chat_id
-    WHERE $6 <> 'none'
- ), daily AS (
+    WHERE $6 NOT IN ('none', 'employee')
+ )`
+
+const metricGroupsSQL = metricEventsSQL + `, daily AS (
     SELECT group_key, MAX(label) AS label,
            COUNT(*) FILTER (WHERE kind = 'in') AS incoming,
            COUNT(*) FILTER (WHERE kind = 'out') AS outgoing,
@@ -112,7 +116,7 @@ const metricGroupsSQL = `
         SUM(new_contacts) AS new_contacts, SUM(responses) AS response_count,
         COALESCE(SUM(response_seconds) / NULLIF(SUM(responses), 0), 0)::float8 AS avg_response_seconds,
         SUM(unanswered) AS unanswered_chats, SUM(alerts_count) AS alerts_count
- FROM daily GROUP BY group_key ORDER BY group_key LIMIT $8`
+ FROM daily GROUP BY group_key ORDER BY group_key LIMIT $10`
 
 const maxMetricGroups = 200
 
@@ -144,7 +148,9 @@ func (s *AccountDailyStatsStorage) GetMetricGroups(ctx context.Context, companyI
 		Key   string `db:"group_key"`
 		Label string `db:"label"`
 	}
-	err := s.db.SelectContext(ctx, &rows, metricGroupsSQL, companyID, from.Format(time.DateOnly), to.Format(time.DateOnly), filters.AccountIDs, filters.EmployeeIDs, groupBy, filters.IncludeCurrentOverdue, maxMetricGroups+2)
+	alerts := groupBy == "none" || groupBy == "alert_type"
+	err := s.db.SelectContext(ctx, &rows, metricGroupsSQL, companyID, from.Format(time.DateOnly), to.Format(time.DateOnly),
+		filters.AccountIDs, filters.EmployeeIDs, groupBy, filters.IncludeCurrentOverdue && !alerts, alerts, "", maxMetricGroups+2)
 	if err != nil {
 		return nil, mapPgError(fmt.Errorf("get metric groups: %w", err))
 	}

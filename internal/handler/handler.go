@@ -335,6 +335,7 @@ func (h *Handler) InitRoutes() *gin.Engine {
 	r.GET("/analytics/dashboard", ownerOnly, h.GetDashboard)
 	r.GET("/analytics/accounts", ownerOnly, h.GetAccountRatings)
 	r.POST("/analytics/metrics/query", ownerOnly, h.PreviewMetric)
+	r.POST("/analytics/metrics/chats", ownerOnly, h.MetricChats)
 	r.GET("/analytics/metrics/widgets", ownerOnly, h.ListMetricWidgets)
 	r.POST("/analytics/metrics/widgets", ownerOnly, h.CreateMetricWidget)
 	r.PATCH("/analytics/metrics/widgets/:id", ownerOnly, h.UpdateMetricWidget)

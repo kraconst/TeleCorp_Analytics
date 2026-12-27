@@ -19,7 +19,12 @@ async function metricsBackend(page: Page, role: 'owner' | 'manager') {
     requests.push(key);
     if (key === 'GET /analytics/metrics/widgets') return respond(saved);
     if (key === 'POST /analytics/metrics/query') {
-      const { formula, group_by, compare_previous } = request.postDataJSON();
+      const { formula, metric, group_by, compare_previous } = request.postDataJSON();
+      if (metric === 'avg_response_time') return respond({
+        unit: 'seconds', total: 90, series: group_by === 'employee' ? [
+          { key: '12', label: 'Анна', value: 90 }, { key: '13', label: 'Пётр', value: null },
+        ] : [],
+      });
       if (group_by === 'tag') return respond({
         unit: 'count', total: 12,
         series: [{ key: '7', label: 'Доставка', value: 12 }],
@@ -118,10 +123,56 @@ test('tag grouping and comparison survive saving and reloading a widget', async 
   await expect(row.getByRole('cell', { name: '8', exact: true })).toBeVisible();
   await expect(card).toContainText('Предыдущий период · 01.11.2026 — 07.11.2026');
   await expect(card).toContainText('Изменение +4 (+50 %)');
+  await page.route('**/analytics/metrics/chats?**', (route) => route.fulfill({ json: { chats: [] } }));
+  const previous = page.waitForRequest('**/analytics/metrics/chats?**');
+  await row.getByRole('button', { name: '8', exact: true }).click();
+  const request = await previous;
+  expect(new URL(request.url()).searchParams.get('group_key')).toBe('7');
+  expect(request.postDataJSON()).toMatchObject({
+    metric: 'total_messages', group_by: 'tag', compare_previous: false, from: '2026-11-01', to: '2026-11-07',
+  });
+  const details = page.getByRole('dialog', { name: 'Чаты в расчёте' });
+  await expect(details.getByText('Нет доступных чатов')).toBeVisible();
+  await details.getByRole('button', { name: 'Закрыть' }).click();
   await card.getByRole('button', { name: 'Изменить' }).click();
   const edit = page.getByRole('dialog', { name: 'Изменить виджет' });
   await expect(edit.getByLabel('Группировка', { exact: true })).toHaveValue('tag');
   await expect(edit.getByRole('checkbox', { name: 'Сравнить с предыдущим периодом' })).toBeChecked();
+});
+
+test('owner drills down from average reply time through an employee and retries pagination before opening a chat', async ({ page }) => {
+  await metricsBackend(page, 'owner');
+  let failed = false;
+  await page.route('**/analytics/metrics/chats?**', (route) => {
+    const request = route.request();
+    const params = new URL(request.url()).searchParams;
+    expect(params.get('company_id')).toBe('1');
+    expect(params.get('group_key')).toBe('12');
+    expect(request.postDataJSON()).toMatchObject({ metric: 'avg_response_time', group_by: 'employee', compare_previous: false });
+    if (!params.has('after_id')) return route.fulfill({
+      json: { chats: [{ chat_id: 20, contact_name: 'Виктор', account_label: 'Продажи' }], next_after_id: 20 },
+    });
+    expect(params.get('after_id')).toBe('20');
+    if (!failed) {
+      failed = true;
+      return route.fulfill({ status: 503, json: { error: 'busy' } });
+    }
+    return route.fulfill({ json: { chats: [{ chat_id: 27, contact_name: 'Ирина', account_label: 'Продажи' }] } });
+  });
+  await page.goto('/metrics');
+  await page.getByRole('button', { name: 'Среднее время ответа', exact: true }).click();
+  await page.getByRole('button', { name: 'Рассчитать' }).click();
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+  const card = page.getByRole('article', { name: 'Среднее время ответа' });
+  await card.getByRole('button', { name: 'По сотрудникам' }).click();
+  await expect(page.getByRole('button', { name: /Пётр/ })).toBeDisabled();
+  await page.getByRole('button', { name: /Анна/ }).click();
+  const details = page.getByRole('dialog', { name: 'Чаты в расчёте' });
+  await details.getByRole('button', { name: 'Показать ещё' }).click();
+  await details.getByRole('button', { name: 'Повторить' }).click();
+  await expect(details.getByRole('link', { name: /Виктор/ })).toHaveCount(1);
+  await details.getByRole('link', { name: /Ирина/ }).click();
+  await expect(page).toHaveURL(/\/chats\?view=split&chat_id=27$/);
 });
 
 test('manager cannot load metrics by direct URL or navigation', async ({ page }) => {
