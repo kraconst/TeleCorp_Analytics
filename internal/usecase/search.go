@@ -9,14 +9,17 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/kraconst/GO_server/internal/domain"
 )
 
 const (
-	// searchRRFK — константа k формулы Reciprocal Rank Fusion: score = Σ 1/(k + rank).
-	searchRRFK = 60
+	// При единственном источнике сохраняем прежнюю шкалу оценок.
+	searchRRFK             = 60
+	searchHybridK          = 1
+	searchHybridTextWeight = 0.25
 	// Кандидатов из индекса на один список: min(limit*3, 100).
 	searchCandidatesPerResult = 3
 	searchMaxCandidates       = 100
@@ -175,13 +178,13 @@ func (u *SearchUsecase) searchMessages(ctx context.Context, companyID int64, q d
 		if err != nil {
 			return domain.MessageSearchResult{}, err
 		}
-		return u.rankedResult(ctx, companyID, q.Limit, filter, domain.SearchModeFulltext, false, hits)
+		return u.rankedResult(ctx, companyID, q, filter, domain.SearchModeFulltext, false, hits)
 	case domain.SearchModeVector:
 		hits, err := u.vectorHits(ctx, q.Query, filter, k)
 		if err != nil {
 			return domain.MessageSearchResult{}, err
 		}
-		return u.rankedResult(ctx, companyID, q.Limit, filter, domain.SearchModeVector, false, hits)
+		return u.rankedResult(ctx, companyID, q, filter, domain.SearchModeVector, false, hits)
 	case domain.SearchModeHybrid:
 		textHits, err := u.fulltextHits(ctx, q.Query, filter, k)
 		if err != nil {
@@ -191,7 +194,7 @@ func (u *SearchUsecase) searchMessages(ctx context.Context, companyID int64, q d
 		if err != nil {
 			return domain.MessageSearchResult{}, err
 		}
-		return u.rankedResult(ctx, companyID, q.Limit, filter, domain.SearchModeHybrid, false, textHits, vectorHits)
+		return u.rankedResult(ctx, companyID, q, filter, domain.SearchModeHybrid, false, textHits, vectorHits)
 	default:
 		return u.searchAuto(ctx, companyID, q, filter, k)
 	}
@@ -212,7 +215,7 @@ func (u *SearchUsecase) searchAuto(ctx context.Context, companyID int64, q domai
 		return u.searchPostgres(ctx, companyID, q, filter)
 	}
 	if u.embedder == nil {
-		return u.rankedResult(ctx, companyID, q.Limit, filter, domain.SearchModeFulltext, true, textHits)
+		return u.rankedResult(ctx, companyID, q, filter, domain.SearchModeFulltext, true, textHits)
 	}
 	vectorHits, err := u.vectorHits(ctx, q.Query, filter, k)
 	if err != nil {
@@ -220,9 +223,9 @@ func (u *SearchUsecase) searchAuto(ctx context.Context, companyID int64, q domai
 			return domain.MessageSearchResult{}, ctxErr
 		}
 		slog.Warn("Message search degraded to full-text", "company_id", companyID, "error", err)
-		return u.rankedResult(ctx, companyID, q.Limit, filter, domain.SearchModeFulltext, true, textHits)
+		return u.rankedResult(ctx, companyID, q, filter, domain.SearchModeFulltext, true, textHits)
 	}
-	return u.rankedResult(ctx, companyID, q.Limit, filter, domain.SearchModeHybrid, false, textHits, vectorHits)
+	return u.rankedResult(ctx, companyID, q, filter, domain.SearchModeHybrid, false, textHits, vectorHits)
 }
 
 // normalizeMessageSearchQuery проверяет запрос и подставляет значения по умолчанию.
@@ -375,12 +378,19 @@ func searchBackendError(ctx context.Context, op string, err error) error {
 	return fmt.Errorf("%s: %w", op, err)
 }
 
-// mergeSearchHitsRRF объединяет списки кандидатов по Reciprocal Rank Fusion:
-// score = Σ 1/(60 + rank), rank с 1 по уникальным кандидатам каждого списка.
-// Порядок — по убыванию score, при равенстве — message_id по убыванию.
-func mergeSearchHitsRRF(lists ...[]domain.SearchHit) []domain.SearchHit {
+// В гибридном режиме первым передаётся полнотекстовый список, вторым —
+// векторный. Совпадение отдельных слов не должно вытеснять лучший ответ
+// по смыслу. Ранг отсчитывается с 1 по уникальным кандидатам списка.
+func mergeSearchHitsRRF(hybrid bool, lists ...[]domain.SearchHit) []domain.SearchHit {
 	scores := make(map[int64]float64)
-	for _, list := range lists {
+	for i, list := range lists {
+		k, weight := searchRRFK, 1.0
+		if hybrid {
+			k = searchHybridK
+			if i == 0 {
+				weight = searchHybridTextWeight
+			}
+		}
 		seen := make(map[int64]struct{}, len(list))
 		rank := 0
 		for _, hit := range list {
@@ -392,7 +402,7 @@ func mergeSearchHitsRRF(lists ...[]domain.SearchHit) []domain.SearchHit {
 			}
 			seen[hit.MessageID] = struct{}{}
 			rank++
-			scores[hit.MessageID] += 1 / float64(searchRRFK+rank)
+			scores[hit.MessageID] += weight / float64(k+rank)
 		}
 	}
 	merged := make([]domain.SearchHit, 0, len(scores))
@@ -408,10 +418,55 @@ func mergeSearchHitsRRF(lists ...[]domain.SearchHit) []domain.SearchHit {
 	return merged
 }
 
+func searchSeparator(r rune) bool {
+	return r != '-' && r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
+}
+
+// Проверяем исходный текст до обрезки сниппета. Код может быть частью
+// вопроса, но ТН-123 не должен совпасть с ТН-1234 или ТН-123-А.
+func exactSearchMatch(query string) func(string) bool {
+	query = strings.ToLower(query)
+	phrase := query
+	if utf8.RuneCountInString(phrase) < 4 {
+		phrase = ""
+	}
+	codes := make(map[string]struct{})
+	for token := range strings.FieldsFuncSeq(query, searchSeparator) {
+		if strings.Contains(token, "-") && !strings.HasPrefix(token, "-") && !strings.HasSuffix(token, "-") && strings.ContainsFunc(token, unicode.IsDigit) {
+			codes[token] = struct{}{}
+		}
+	}
+	return func(text string) bool {
+		text = strings.ToLower(text)
+		if len(codes) > 0 {
+			for token := range strings.FieldsFuncSeq(text, searchSeparator) {
+				if _, ok := codes[token]; ok {
+					return true
+				}
+			}
+		}
+		for start := 0; phrase != "" && start < len(text); {
+			i := strings.Index(text[start:], phrase)
+			if i < 0 {
+				break
+			}
+			i += start
+			before, _ := utf8.DecodeLastRuneInString(text[:i])
+			after, _ := utf8.DecodeRuneInString(text[i+len(phrase):])
+			if searchSeparator(before) && searchSeparator(after) {
+				return true
+			}
+			start = i + 1
+		}
+		return false
+	}
+}
+
 // rankedResult сливает списки кандидатов и собирает выдачу из PostgreSQL.
-func (u *SearchUsecase) rankedResult(ctx context.Context, companyID int64, limit int, filter domain.MessageSearchFilter, mode domain.SearchMode, degraded bool, lists ...[]domain.SearchHit) (domain.MessageSearchResult, error) {
-	ranked := mergeSearchHitsRRF(lists...)
-	items := make([]domain.MessageSearchItem, 0, min(limit, len(ranked)))
+func (u *SearchUsecase) rankedResult(ctx context.Context, companyID int64, q domain.MessageSearchQuery, filter domain.MessageSearchFilter, mode domain.SearchMode, degraded bool, lists ...[]domain.SearchHit) (domain.MessageSearchResult, error) {
+	hybrid := mode == domain.SearchModeHybrid && len(lists) == 2 && len(lists[0]) > 0 && len(lists[1]) > 0
+	ranked := mergeSearchHitsRRF(hybrid, lists...)
+	items := make([]domain.MessageSearchItem, 0, len(ranked))
 	if len(ranked) > 0 {
 		ids := make([]int64, len(ranked))
 		for i, hit := range ranked {
@@ -425,16 +480,35 @@ func (u *SearchUsecase) rankedResult(ctx context.Context, companyID int64, limit
 		for _, row := range rows {
 			byID[row.MessageID] = row
 		}
+		var exact func(string) bool
+		if hybrid {
+			exact = exactSearchMatch(q.Query)
+		}
 		for _, hit := range ranked {
-			if len(items) == limit {
-				break
-			}
 			item, ok := byID[hit.MessageID]
 			if !ok || !searchItemAllowed(item, filter) {
 				continue
 			}
 			item.Score = hit.Score
-			items = append(items, finishSearchItem(item))
+			if exact != nil && exact(item.Snippet) {
+				item.Score++
+			}
+			items = append(items, item)
+		}
+		if hybrid {
+			slices.SortFunc(items, func(a, b domain.MessageSearchItem) int {
+				if order := cmp.Compare(b.Score, a.Score); order != 0 {
+					return order
+				}
+				return cmp.Compare(b.MessageID, a.MessageID)
+			})
+		}
+		if len(items) > q.Limit {
+			clear(items[q.Limit:])
+			items = items[:q.Limit:q.Limit]
+		}
+		for i := range items {
+			items[i] = finishSearchItem(items[i])
 		}
 	}
 	return domain.MessageSearchResult{ModeUsed: mode, Degraded: degraded, Items: items}, nil
@@ -785,7 +859,7 @@ func (u *SearchUsecase) personalSearchDocuments(ctx context.Context, docs []*dom
 	return hidden, nil
 }
 
-func (u *SearchUsecase) workingSearchRetries(ctx context.Context, docs []*domain.SearchDocument) ([]*domain.SearchDocument, error) {
+func (u *SearchUsecase) workingSearchDocuments(ctx context.Context, docs []*domain.SearchDocument) ([]*domain.SearchDocument, error) {
 	hidden, err := u.personalSearchDocuments(ctx, docs)
 	if err != nil {
 		return nil, err
@@ -823,8 +897,12 @@ func (u *SearchUsecase) embedSearchDocuments(ctx context.Context, docs []domain.
 	embedCtx, cancel := context.WithTimeout(ctx, searchIndexerEmbedTimeout)
 	defer cancel()
 
-	// rest — документы, которые ещё предстоит отправить после запроса всей пачки.
-	rest := searchDocumentRefs(docs)
+	// С момента загрузки документов и закрытия пропущенных событий чат
+	// могли подтвердить как личный. Проверяем и первую отправку, и повторы.
+	rest, err := u.workingSearchDocuments(embedCtx, searchDocumentRefs(docs))
+	if err != nil || len(rest) == 0 {
+		return err
+	}
 	batchErr := u.embedSearchPart(embedCtx, rest)
 	if batchErr == nil {
 		return nil
@@ -837,8 +915,7 @@ func (u *SearchUsecase) embedSearchDocuments(ctx context.Context, docs []domain.
 	probed := false
 	var rejected error
 	for range searchIndexerEmbedProbes {
-		var err error
-		rest, err = u.workingSearchRetries(embedCtx, rest)
+		rest, err = u.workingSearchDocuments(embedCtx, rest)
 		if err != nil {
 			return err
 		}
@@ -866,7 +943,7 @@ func (u *SearchUsecase) embedSearchDocuments(ctx context.Context, docs []domain.
 	}
 
 	for parts := halveSearchDocuments(rest); len(parts) > 0; {
-		part, err := u.workingSearchRetries(embedCtx, parts[0])
+		part, err := u.workingSearchDocuments(embedCtx, parts[0])
 		if err != nil {
 			return err
 		}

@@ -323,6 +323,16 @@ func TestEmbed_TruncatesLongInputsByRunes(t *testing.T) {
 	}
 }
 
+func TestEmbed_SparseVector(t *testing.T) {
+	want := []float32{0, 0, -1, 0}
+	s := newStubServer(t, respondWith(http.StatusOK, embeddingsBody(t, datum(0, want)), nil))
+	c := newTestEmbeddingClient(t, s.srv.URL, testEmbeddingModel, len(want), testTimeout)
+	got, err := c.Embed(context.Background(), []string{"текст"})
+	if err != nil || !reflect.DeepEqual(got, [][]float32{want}) {
+		t.Fatalf("sparse vector: got %v, err %v", got, err)
+	}
+}
+
 // --- Невалидный ответ → ErrBadGateway (RFC 09: неверная длина вектора → 502) ---
 
 func TestEmbed_InvalidResponseIsBadGateway(t *testing.T) {
@@ -338,6 +348,8 @@ func TestEmbed_InvalidResponseIsBadGateway(t *testing.T) {
 		{"short vector", embeddingsBody(t, datum(0, good(1)), datum(1, testVector(2, testEmbeddingDims-1)))},
 		{"long vector", embeddingsBody(t, datum(0, testVector(1, testEmbeddingDims+1)), datum(1, good(2)))},
 		{"empty vector", embeddingsBody(t, datum(0, good(1)), datum(1, []float32{}))},
+		{"zero vector", embeddingsBody(t, datum(0, good(1)), datum(1, make([]float32, testEmbeddingDims)))},
+		{"null coordinate", `{"data":[{"index":0,"embedding":[1,2,3,4]},{"index":1,"embedding":[1,null,3,4]}]}`},
 		{"null vector", `{"data":[{"index":0,"embedding":[1,2,3,4]},{"index":1,"embedding":null}]}`},
 		{"duplicate index", embeddingsBody(t, datum(0, good(1)), datum(0, good(2)))},
 		{"index out of range", embeddingsBody(t, datum(0, good(1)), datum(2, good(2)))},

@@ -460,13 +460,13 @@ func TestSearchModeSelectionAndDegradation(t *testing.T) {
 		{name: "vector without embeddings", indexOn: true, mode: domain.SearchModeVector, wantErr: domain.ErrUnavailable},
 		{name: "hybrid without embeddings", indexOn: true, mode: domain.SearchModeHybrid, wantErr: domain.ErrUnavailable},
 		{name: "auto with both backends is hybrid", indexOn: true, embedderOn: true, mode: domain.SearchModeAuto,
-			wantMode: domain.SearchModeHybrid, wantIDs: []int64{1, 3, 2}, wantFulltext: 1, wantVector: 1, wantEmbed: 1},
+			wantMode: domain.SearchModeHybrid, wantIDs: []int64{3, 1, 2}, wantFulltext: 1, wantVector: 1, wantEmbed: 1},
 		{name: "empty mode means auto", indexOn: true, embedderOn: true, mode: "",
-			wantMode: domain.SearchModeHybrid, wantIDs: []int64{1, 3, 2}, wantFulltext: 1, wantVector: 1, wantEmbed: 1},
+			wantMode: domain.SearchModeHybrid, wantIDs: []int64{3, 1, 2}, wantFulltext: 1, wantVector: 1, wantEmbed: 1},
 		{name: "explicit vector", indexOn: true, embedderOn: true, mode: domain.SearchModeVector,
 			wantMode: domain.SearchModeVector, wantIDs: []int64{3, 1}, wantVector: 1, wantEmbed: 1},
 		{name: "explicit hybrid", indexOn: true, embedderOn: true, mode: domain.SearchModeHybrid,
-			wantMode: domain.SearchModeHybrid, wantIDs: []int64{1, 3, 2}, wantFulltext: 1, wantVector: 1, wantEmbed: 1},
+			wantMode: domain.SearchModeHybrid, wantIDs: []int64{3, 1, 2}, wantFulltext: 1, wantVector: 1, wantEmbed: 1},
 		{name: "auto query embedding failure falls back to fulltext", indexOn: true, embedderOn: true, mode: domain.SearchModeAuto,
 			embedErr: backendDown, wantMode: domain.SearchModeFulltext, wantDegraded: true, wantIDs: []int64{1, 2}, wantFulltext: 1, wantEmbed: 1},
 		{name: "auto kNN failure falls back to fulltext", indexOn: true, embedderOn: true, mode: domain.SearchModeAuto,
@@ -607,6 +607,34 @@ func TestSearchBackendCallsHaveTimeouts(t *testing.T) {
 	}
 }
 
+func TestSearchHybridExactMatch(t *testing.T) {
+	for _, tc := range []struct {
+		name, query, other, exact string
+	}{
+		{"identifier in question", "где ТН-123?", "ТН-1234, АТН-123, ТН-123-А", "Накладная (тн-123) принята"},
+		{"phrase after partial match", "номер заказа", "номер заказан", "номер заказан, вот НОМЕР ЗАКАЗА."},
+		{"past snippet", "РАННИЙ ЗАЕЗД", "приезжайте раньше", strings.Repeat("я", domain.SearchSnippetRunes) + " ранний заезд"},
+		{"only one bonus", "API-456", "API-456_2", "API-456 API-456"},
+	} {
+		for _, mode := range []domain.SearchMode{domain.SearchModeHybrid, domain.SearchModeAuto} {
+			t.Run(tc.name+"/"+string(mode), func(t *testing.T) {
+				f := newSearchFixture(true, true)
+				f.repo.personalIDs = []int64{502}
+				f.repo.loadItemsFn = searchDB(
+					searchRow(1, 101, 502, tc.exact),
+					searchRow(2, 101, 501, tc.exact),
+					searchRow(3, 101, 501, tc.other),
+				)
+				// The answer is second in fulltext and absent from vector.
+				res, err := f.usecase().Search(searchOwnerCtx(t), searchCompanyID, domain.MessageSearchQuery{Query: tc.query, Mode: mode, Limit: 1})
+				if err != nil || len(res.Items) != 1 || res.Items[0].MessageID != 2 || !searchAlmostEqual(res.Items[0].Score, 1+0.25/3) {
+					t.Fatalf("expected exact allowed match before limit: %+v, %v", res, err)
+				}
+			})
+		}
+	}
+}
+
 func TestSearchHybridRRF(t *testing.T) {
 	hybrid := func(t *testing.T, fulltext, vector []domain.SearchHit, limit int, rows ...domain.MessageSearchItem) (*searchFixture, domain.MessageSearchResult) {
 		t.Helper()
@@ -629,22 +657,23 @@ func TestSearchHybridRRF(t *testing.T) {
 
 	t.Run("order and scores", func(t *testing.T) {
 		f, res := hybrid(t, searchHits(1, 2, 3), searchHits(3, 1, 4), 0)
-		if got := searchItemIDs(res.Items); !slices.Equal(got, []int64{1, 3, 2, 4}) {
-			t.Fatalf("items = %v, want [1 3 2 4]", got)
+		if got := searchItemIDs(res.Items); !slices.Equal(got, []int64{3, 1, 4, 2}) {
+			t.Fatalf("items = %v, want [3 1 4 2]", got)
 		}
-		want := []float64{1.0/61 + 1.0/62, 1.0/63 + 1.0/61, 1.0 / 62, 1.0 / 63}
+		want := []float64{1.0/2 + 0.25/4, 1.0/3 + 0.25/2, 1.0 / 4, 0.25 / 3}
 		for i, item := range res.Items {
 			if !searchAlmostEqual(item.Score, want[i]) {
 				t.Fatalf("score[%d] = %v, want %v", i, item.Score, want[i])
 			}
 		}
-		if !slices.Equal(f.repo.loadItemsIDs[0], []int64{1, 3, 2, 4}) {
+		if !slices.Equal(f.repo.loadItemsIDs[0], []int64{3, 1, 4, 2}) {
 			t.Fatalf("hydrated ids = %v, want RRF order", f.repo.loadItemsIDs[0])
 		}
 	})
 
 	t.Run("tie broken by message id desc", func(t *testing.T) {
-		_, res := hybrid(t, searchHits(5, 6), searchHits(6, 5), 0)
+		// Text rank 1 and vector rank 7 both contribute 0.125.
+		_, res := hybrid(t, searchHits(5), searchHits(10, 11, 12, 13, 14, 15, 6), 0)
 		if got := searchItemIDs(res.Items); !slices.Equal(got, []int64{6, 5}) {
 			t.Fatalf("items = %v, want [6 5]", got)
 		}
@@ -656,16 +685,16 @@ func TestSearchHybridRRF(t *testing.T) {
 	t.Run("missing rows are dropped and order is kept", func(t *testing.T) {
 		_, res := hybrid(t, searchHits(1, 2, 3), searchHits(3, 1, 4), 0,
 			searchRow(1, 101, 501, "a"), searchRow(2, 101, 501, "b"), searchRow(4, 101, 501, "d"))
-		if got := searchItemIDs(res.Items); !slices.Equal(got, []int64{1, 2, 4}) {
-			t.Fatalf("items = %v, want [1 2 4]", got)
+		if got := searchItemIDs(res.Items); !slices.Equal(got, []int64{1, 4, 2}) {
+			t.Fatalf("items = %v, want [1 4 2]", got)
 		}
 	})
 
 	t.Run("limit applies after hydration", func(t *testing.T) {
 		f, res := hybrid(t, searchHits(1, 2, 3), searchHits(3, 1, 4), 2,
 			searchRow(2, 101, 501, "b"), searchRow(3, 101, 501, "c"), searchRow(4, 101, 501, "d"))
-		if got := searchItemIDs(res.Items); !slices.Equal(got, []int64{3, 2}) {
-			t.Fatalf("items = %v, want [3 2]", got)
+		if got := searchItemIDs(res.Items); !slices.Equal(got, []int64{3, 4}) {
+			t.Fatalf("items = %v, want [3 4]", got)
 		}
 		if !slices.Equal(f.index.ks, []int{6, 6}) {
 			t.Fatalf("k = %v, want limit*3 for each list", f.index.ks)
@@ -1099,6 +1128,60 @@ func searchOutboxFixture(embedderOn bool) *searchFixture {
 		}, nil
 	}
 	return f
+}
+
+func TestSearchPrivacyRecheckedBeforeFirstEmbedding(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		fresh  int
+		hidden []int64
+	}{
+		{"mixed fresh batch", 3, []int64{502}},
+		{"all hidden on retry", 0, []int64{501, 502}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, queue := searchQueueFixture(tc.fresh, 3-tc.fresh)
+			load := f.repo.loadDocsFn
+			f.repo.loadDocsFn = func(ctx context.Context, ids []int64) ([]domain.SearchDocument, error) {
+				docs, err := load(ctx, ids)
+				docs[0].ChatID = 502
+				docs[2].Text = ""
+				return docs, err
+			}
+			// The personal tag is confirmed after loading, while the worker
+			// acknowledges the empty document.
+			f.repo.completeFn = func(ctx context.Context, ids []int64) error {
+				if slices.Contains(ids, 3) {
+					f.repo.personalIDs = tc.hidden
+				}
+				return queue.complete(ctx, ids)
+			}
+			n, err := f.usecase().ProcessOutboxBatch(t.Context())
+			if err != nil || n != 3 || len(queue.events) != 0 || len(f.repo.failed) != 0 {
+				t.Fatalf("n=%d err=%v remaining=%v failed=%v", n, err, queue.events, f.repo.failed)
+			}
+			if len(tc.hidden) == 2 {
+				if f.embedCalls() != 0 || len(f.index.indexed) != 0 {
+					t.Fatal("all documents were personal before the first request")
+				}
+				return
+			}
+			if f.embedCalls() != 1 || !slices.Equal(f.embedder.texts[0], []string{searchQueueText(1002)}) ||
+				len(f.index.indexed) != 1 || len(f.index.indexed[0]) != 1 || f.index.indexed[0][0].MessageID != 1002 {
+				t.Fatalf("unexpected requests: texts=%v bulk=%v", f.embedder.texts, f.index.indexed)
+			}
+		})
+	}
+
+	t.Run("classification unavailable before first request", func(t *testing.T) {
+		f, queue := searchQueueFixture(2, 0)
+		f.repo.personalErr = errors.New("classification unavailable")
+		_, err := f.usecase().ProcessOutboxBatch(t.Context())
+		if !errors.Is(err, f.repo.personalErr) || f.embedCalls() != 0 || len(f.index.indexed) != 0 ||
+			len(queue.events) != 2 || len(f.repo.failed) != 1 {
+			t.Fatalf("err=%v calls=%d bulk=%v remaining=%v", err, f.embedCalls(), f.index.indexed, queue.events)
+		}
+	})
 }
 
 func TestSearchPrivacyRecheckedBeforeRetriesAndBulk(t *testing.T) {

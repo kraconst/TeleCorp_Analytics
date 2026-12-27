@@ -70,6 +70,21 @@ func TestSearchFulltext_RequestAndHits(t *testing.T) {
 	}`)
 }
 
+func TestSearchFulltext_IdentifierPhrase(t *testing.T) {
+	s := newFakeServer(t, routes(t, map[string]response{"POST " + searchPath: {http.StatusOK, twoHitsResponse}}))
+	c := newTestClient(t, s.srv.URL, nil)
+	if _, err := c.SearchFulltext(t.Context(), "W3-BETA", fullFilter(), 10); err != nil {
+		t.Fatal(err)
+	}
+	assertJSONEqual(t, s.onlyRequest(t).Body, `{
+		"size": 10, "_source": false,
+		"query": {"bool": {
+			"must": [{"match_phrase": {"text": {"query": "W3-BETA"}}}],
+			"filter": `+fullFilterJSON+`
+		}}
+	}`)
+}
+
 // RFC 09: фильтр компании и аккаунтов передаётся внутрь knn (efficient filtering).
 func TestSearchVector_FilterInsideKNN(t *testing.T) {
 	s := newFakeServer(t, routes(t, map[string]response{"POST " + searchPath: {http.StatusOK, twoHitsResponse}}))

@@ -169,6 +169,23 @@ func liveDoc(id, companyID, accountID, chatID int64, text string, vector []float
 	}
 }
 
+func TestLiveHyphenatedIdentifier(t *testing.T) {
+	l := newLiveIndex(t, "")
+	l.ensure(t)
+	l.index(t,
+		liveDoc(1, liveCompany, 1, 1, "Заказ W3-ALFA", nil),
+		liveDoc(2, liveCompany, 2, 2, "Заказ W3-BETA", nil),
+		liveDoc(3, liveCompany, 3, 3, "Метка W3-PRIVATE", nil),
+		liveDoc(4, liveCompany, 4, 4, "BETA W3", nil),
+		liveDoc(5, liveOtherCompany, 5, 5, "W3-BETA", nil),
+	)
+	filter := domain.MessageSearchFilter{CompanyID: liveCompany}
+	assertIDSet(t, "identifier", l.fulltext(t, "W3-BETA", filter, 10), 2)
+	assertIDSet(t, "unknown identifier", l.fulltext(t, "W3-NONE", filter, 10))
+	filter.AccountIDs = []int64{1}
+	assertIDSet(t, "unrelated account", l.fulltext(t, "W3-BETA", filter, 10))
+}
+
 // assertMapping проверяет маппинг и настройки индекса по RFC 09 («Индекс OpenSearch»).
 func (l *liveIndex) assertMapping(t *testing.T) {
 	t.Helper()

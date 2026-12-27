@@ -52,8 +52,9 @@ const (
 // Значения конфигурации поиска по сообщениям (RFC 09).
 const (
 	DefaultOpenSearchIndex     = "telecorp_messages"
-	DefaultEmbeddingModel      = "text-embedding-3-small"
-	DefaultEmbeddingDimensions = 1536
+	DefaultEmbeddingBaseURL    = "http://127.0.0.1:11434/v1"
+	DefaultEmbeddingModel      = "bge-m3"
+	DefaultEmbeddingDimensions = 1024
 	MaxEmbeddingDimensions     = 4096
 	// EmbeddingModelDisabled — значение EMBEDDING_MODEL (без учёта регистра), отключающее эмбеддинги.
 	EmbeddingModelDisabled = "none"
@@ -200,7 +201,7 @@ func (c SearchConfig) GoString() string {
 }
 
 // EmbeddingConfig — OpenAI-совместимый провайдер эмбеддингов (RFC 09).
-// BaseURL и APIKey по умолчанию наследуются от AI_*. Пустой APIKey или
+// По умолчанию используется локальная Ollama. Пустой APIKey или
 // Model = "none" отключают эмбеддинги. APIKey не выводится через fmt.
 type EmbeddingConfig struct {
 	BaseURL    string
@@ -323,7 +324,15 @@ func Load() (Config, error) {
 	if err != nil {
 		errs = append(errs, err)
 	}
-	embeddingDimensions, err := intRangeEnv("EMBEDDING_DIMENSIONS", DefaultEmbeddingDimensions, 1, MaxEmbeddingDimensions)
+	aiCfg := AIConfig{
+		BaseURL:     strings.TrimSpace(getEnv("AI_API_BASE_URL", DefaultAIBaseURL)),
+		APIKey:      strings.TrimSpace(os.Getenv("AI_API_KEY")),
+		Model:       strings.TrimSpace(os.Getenv("AI_MODEL")),
+		Timeout:     timeout,
+		MaxMessages: maxMessages,
+		MaxChars:    maxChars,
+	}
+	embedding, err := loadEmbedding(aiCfg)
 	if err != nil {
 		errs = append(errs, err)
 	}
@@ -339,14 +348,6 @@ func Load() (Config, error) {
 		return Config{}, errors.Join(errs...)
 	}
 
-	aiCfg := AIConfig{
-		BaseURL:     strings.TrimSpace(getEnv("AI_API_BASE_URL", DefaultAIBaseURL)),
-		APIKey:      strings.TrimSpace(os.Getenv("AI_API_KEY")),
-		Model:       strings.TrimSpace(os.Getenv("AI_MODEL")),
-		Timeout:     timeout,
-		MaxMessages: maxMessages,
-		MaxChars:    maxChars,
-	}
 	if assistant.Model == "" {
 		assistant.Model = aiCfg.Model
 	}
@@ -365,7 +366,7 @@ func Load() (Config, error) {
 		Assistant: assistant,
 		MCP:       mcpCfg,
 		Search:    loadSearch(),
-		Embedding: loadEmbedding(aiCfg, embeddingDimensions),
+		Embedding: embedding,
 		Alerts: AlertConfig{
 			CheckInterval: getDurationEnvFirst(DefaultAlertCheckInterval, "NO_REPLY_CHECK_INTERVAL", "ALERT_CHECK_INTERVAL"),
 		},
@@ -452,20 +453,8 @@ func loadSearch() SearchConfig {
 	}
 }
 
-// loadEmbedding читает EMBEDDING_*: адрес и ключ по умолчанию берутся из итоговой
-// AI-конфигурации, а при пустом адресе — DefaultAIBaseURL (RFC 09, решение 2).
-func loadEmbedding(aiCfg AIConfig, dimensions int) EmbeddingConfig {
-	baseURL := strings.TrimSpace(os.Getenv("EMBEDDING_API_BASE_URL"))
-	if baseURL == "" {
-		baseURL = aiCfg.BaseURL
-	}
-	if baseURL == "" {
-		baseURL = DefaultAIBaseURL
-	}
-	apiKey := strings.TrimSpace(os.Getenv("EMBEDDING_API_KEY"))
-	if apiKey == "" {
-		apiKey = aiCfg.APIKey
-	}
+// loadEmbedding не направляет сообщения провайдеру саммари по умолчанию.
+func loadEmbedding(aiCfg AIConfig) (EmbeddingConfig, error) {
 	model := strings.TrimSpace(os.Getenv("EMBEDDING_MODEL"))
 	switch {
 	case model == "":
@@ -473,12 +462,42 @@ func loadEmbedding(aiCfg AIConfig, dimensions int) EmbeddingConfig {
 	case strings.EqualFold(model, EmbeddingModelDisabled):
 		model = EmbeddingModelDisabled
 	}
+	defaultDimensions := DefaultEmbeddingDimensions
+	if !strings.EqualFold(strings.SplitN(model, ":", 2)[0], DefaultEmbeddingModel) && model != EmbeddingModelDisabled {
+		// Для ранее настроенных сторонних моделей сохраняем прежнюю размерность.
+		defaultDimensions = 1536
+	}
+	dimensions, err := intRangeEnv("EMBEDDING_DIMENSIONS", defaultDimensions, 1, MaxEmbeddingDimensions)
+	if err != nil {
+		return EmbeddingConfig{}, err
+	}
+	aiURL := aiCfg.BaseURL
+	if aiURL == "" {
+		aiURL = DefaultAIBaseURL
+	}
+	baseURL := strings.TrimSpace(os.Getenv("EMBEDDING_API_BASE_URL"))
+	if baseURL == "" {
+		baseURL = DefaultEmbeddingBaseURL
+		if strings.HasPrefix(model, "text-embedding-") {
+			baseURL = aiURL
+		}
+	}
+	apiKey := strings.TrimSpace(os.Getenv("EMBEDDING_API_KEY"))
+	if apiKey == "" {
+		// Ключ AI допустим только для того же явно выбранного адреса.
+		switch strings.TrimRight(baseURL, "/") {
+		case DefaultEmbeddingBaseURL, "http://localhost:11434/v1", "http://[::1]:11434/v1":
+			apiKey = "local"
+		case strings.TrimRight(aiURL, "/"):
+			apiKey = aiCfg.APIKey
+		}
+	}
 	return EmbeddingConfig{
 		BaseURL:    baseURL,
 		APIKey:     apiKey,
 		Model:      model,
 		Dimensions: dimensions,
-	}
+	}, nil
 }
 
 // Must загружает конфигурацию и завершает процесс при ошибке.

@@ -507,16 +507,16 @@ func TestLoad_SearchDefaults(t *testing.T) {
 		t.Fatal("Search.Enabled() = true without OPENSEARCH_URL")
 	}
 	wantEmbedding := EmbeddingConfig{
-		BaseURL:    "https://api.openai.com/v1",
-		APIKey:     "",
-		Model:      "text-embedding-3-small",
-		Dimensions: 1536,
+		BaseURL:    "http://127.0.0.1:11434/v1",
+		APIKey:     "local",
+		Model:      "bge-m3",
+		Dimensions: 1024,
 	}
 	if cfg.Embedding != wantEmbedding {
 		t.Fatalf("Embedding defaults = %v, want %v", cfg.Embedding, wantEmbedding)
 	}
-	if cfg.Embedding.Enabled() {
-		t.Fatal("Embedding.Enabled() = true without API key")
+	if !cfg.Embedding.Enabled() {
+		t.Fatal("local embedding provider disabled")
 	}
 }
 
@@ -558,26 +558,39 @@ func TestLoad_SearchIndexBlankUsesDefault(t *testing.T) {
 	}
 }
 
-func TestLoad_EmbeddingInheritsAI(t *testing.T) {
-	clearAIEnv(t)
-	t.Setenv("AI_API_BASE_URL", " https://llm.example.com/v1 ")
-	t.Setenv("AI_API_KEY", " "+testAPIKey+" ")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("Load() error = %v", err)
-	}
-	want := EmbeddingConfig{
-		BaseURL:    "https://llm.example.com/v1",
-		APIKey:     testAPIKey,
-		Model:      DefaultEmbeddingModel,
-		Dimensions: DefaultEmbeddingDimensions,
-	}
-	if cfg.Embedding != want {
-		t.Fatalf("Embedding = %v, want %v", cfg.Embedding, want)
-	}
-	if !cfg.Embedding.Enabled() {
-		t.Fatal("Embedding.Enabled() = false with inherited AI_API_KEY")
+func TestLoad_EmbeddingProviderIsolation(t *testing.T) {
+	const ai = "https://llm.example.com/v1"
+	const remote = "https://embedding.example.com/v1"
+	for _, tc := range []struct {
+		name, model, url, key, dims string
+		want                        EmbeddingConfig
+	}{
+		{"AI only", "", "", "", "", EmbeddingConfig{DefaultEmbeddingBaseURL, "local", "bge-m3", 1024}},
+		{"explicit local model", " bge-m3:latest ", "", "", "", EmbeddingConfig{DefaultEmbeddingBaseURL, "local", "bge-m3:latest", 1024}},
+		{"local override", "other", "http://localhost:11434/v1/", "", "384", EmbeddingConfig{"http://localhost:11434/v1/", "local", "other", 384}},
+		{"legacy OpenAI model", "text-embedding-3-small", "", "", "", EmbeddingConfig{ai, testAPIKey, "text-embedding-3-small", 1536}},
+		{"same endpoint", "custom", ai + "/", "", "768", EmbeddingConfig{ai + "/", testAPIKey, "custom", 768}},
+		{"different endpoint", "text-embedding-3-small", remote, "", "", EmbeddingConfig{remote, "", "text-embedding-3-small", 1536}},
+		{"different path", "", ai + "/other", "", "", EmbeddingConfig{ai + "/other", "", "bge-m3", 1024}},
+		{"custom credentials", "custom", remote, testEmbeddingKey, "384", EmbeddingConfig{remote, testEmbeddingKey, "custom", 384}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearAIEnv(t)
+			t.Setenv("OPENSEARCH_URL", "http://localhost:9200")
+			t.Setenv("AI_API_BASE_URL", ai)
+			t.Setenv("AI_API_KEY", testAPIKey)
+			t.Setenv("EMBEDDING_MODEL", tc.model)
+			t.Setenv("EMBEDDING_API_BASE_URL", tc.url)
+			t.Setenv("EMBEDDING_API_KEY", tc.key)
+			t.Setenv("EMBEDDING_DIMENSIONS", tc.dims)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Embedding != tc.want || cfg.Embedding.Enabled() != (tc.want.APIKey != "") {
+				t.Fatalf("Embedding = %v, want %v", cfg.Embedding, tc.want)
+			}
+		})
 	}
 }
 
@@ -589,8 +602,8 @@ func TestLoad_EmbeddingBlankAIBaseURLUsesDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
-	if cfg.Embedding.BaseURL != DefaultAIBaseURL {
-		t.Fatalf("Embedding.BaseURL = %q, want %q", cfg.Embedding.BaseURL, DefaultAIBaseURL)
+	if cfg.Embedding.BaseURL != DefaultEmbeddingBaseURL {
+		t.Fatalf("Embedding.BaseURL = %q, want %q", cfg.Embedding.BaseURL, DefaultEmbeddingBaseURL)
 	}
 }
 

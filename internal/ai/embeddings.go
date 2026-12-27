@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,8 +59,8 @@ type embeddingResponse struct {
 }
 
 type embeddingDatum struct {
-	Index     *int      `json:"index"`
-	Embedding []float32 `json:"embedding"`
+	Index     *int            `json:"index"`
+	Embedding json.RawMessage `json:"embedding"`
 }
 
 // NewEmbeddingClient создаёт клиент эмбеддингов. Пустой baseURL заменяется на DefaultBaseURL,
@@ -109,7 +110,7 @@ func NewEmbeddingClient(baseURL, apiKey, model string, dimensions int, timeout t
 // Классификация ошибок совпадает с Client.AnalyzeChat: таймаут, отмена ctx и сетевой
 // отказ → domain.ErrUnavailable; 429 и 5xx → domain.ErrUnavailable (+usecase.ErrAIRetryable);
 // иные не-2xx, невалидный JSON, число векторов != len(texts), дубли или дыры в index,
-// длина вектора != dimensions → domain.ErrBadGateway.
+// неверная размерность, null в координатах или нулевой вектор → domain.ErrBadGateway.
 func (c *EmbeddingClient) Embed(ctx context.Context, texts []string) ([][]float32, error) {
 	if len(texts) == 0 {
 		return [][]float32{}, nil
@@ -178,10 +179,20 @@ func parseEmbeddings(body []byte, count, dimensions int) ([][]float32, error) {
 		if vectors[idx] != nil {
 			return nil, fmt.Errorf("%w: ai embeddings: provider returned duplicate vector index %d", domain.ErrBadGateway, idx)
 		}
-		if len(datum.Embedding) != dimensions {
-			return nil, fmt.Errorf("%w: ai embeddings: vector %d has %d dimensions, want %d", domain.ErrBadGateway, idx, len(datum.Embedding), dimensions)
+		// encoding/json silently accepts null as zero in []float32. A numeric
+		// array cannot otherwise contain the literal null.
+		var vector []float32
+		if bytes.Contains(datum.Embedding, []byte("null")) || json.Unmarshal(datum.Embedding, &vector) != nil {
+			return nil, fmt.Errorf("%w: ai embeddings: invalid vector %d", domain.ErrBadGateway, idx)
 		}
-		vectors[idx] = datum.Embedding
+		if len(vector) != dimensions {
+			return nil, fmt.Errorf("%w: ai embeddings: vector %d has %d dimensions, want %d", domain.ErrBadGateway, idx, len(vector), dimensions)
+		}
+		// Cosine similarity is undefined for a vector with zero norm.
+		if !slices.ContainsFunc(vector, func(value float32) bool { return value != 0 }) {
+			return nil, fmt.Errorf("%w: ai embeddings: zero vector %d", domain.ErrBadGateway, idx)
+		}
+		vectors[idx] = vector
 	}
 	return vectors, nil
 }
