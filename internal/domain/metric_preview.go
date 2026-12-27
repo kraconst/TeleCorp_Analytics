@@ -142,13 +142,21 @@ const (
 )
 
 type MetricThreshold struct {
-	Op    MetricComparison `json:"op"`
-	Value float64          `json:"value"`
+	Op           MetricComparison `json:"op"`
+	Value        float64          `json:"value"`
+	MinSample    *int             `json:"min_sample,omitempty"`
+	SampleMetric MetricKey        `json:"sample_metric,omitempty"`
 }
 
 func (t MetricThreshold) Validate() error {
 	if !isFiniteMetricValue(t.Value) {
 		return fmt.Errorf("%w: metric threshold must be finite", ErrValidation)
+	}
+	if t.MinSample != nil && (*t.MinSample < 1 || *t.MinSample > 1_000_000_000) {
+		return fmt.Errorf("%w: min_sample must be between 1 and 1000000000", ErrValidation)
+	}
+	if t.SampleMetric != "" && (t.MinSample == nil || !t.SampleMetric.IsValid()) {
+		return fmt.Errorf("%w: sample_metric requires min_sample and a supported metric", ErrValidation)
 	}
 	switch t.Op {
 	case MetricLessThan, MetricLessOrEqual, MetricGreaterThan, MetricGreaterOrEqual:
@@ -234,7 +242,24 @@ type MetricPreview struct {
 	Series             []MetricSeriesPoint     `json:"series"`
 	Assignments        []AssignmentMetrics     `json:"assignments,omitempty"`
 	ThresholdTriggered *bool                   `json:"threshold_triggered,omitempty"`
+	SampleSize         *int                    `json:"sample_size,omitempty"`
+	InsufficientSample bool                    `json:"insufficient_sample,omitempty"`
 	Comparison         *MetricPeriodComparison `json:"comparison,omitempty"`
+}
+
+type MetricThresholdHistory struct {
+	TriggeredDays    int                  `json:"triggered_days"`
+	EvaluatedDays    int                  `json:"evaluated_days"`
+	InsufficientDays int                  `json:"insufficient_days"`
+	MissingDays      int                  `json:"missing_days"`
+	Days             []MetricThresholdDay `json:"days"`
+}
+
+type MetricThresholdDay struct {
+	Day        string   `json:"day"`
+	Value      *float64 `json:"value"`
+	SampleSize *int     `json:"sample_size,omitempty"`
+	Status     string   `json:"status"`
 }
 
 type MetricPeriodComparison struct {

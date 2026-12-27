@@ -11,7 +11,7 @@ import (
 // Grouping uses the current chat classification. Determine first contacts and
 // response times before filtering by the assignment at each event's timestamp.
 // $11 selects the alerts stream. $12 is an optional group key for source chats.
-const metricEventsSQL = `
+const metricEligibleEventsSQL = `
  WITH bounds AS (
     SELECT id, timezone, no_reply_threshold,
            $2::date::timestamp AT TIME ZONE timezone AS start_at,
@@ -79,7 +79,9 @@ const metricEventsSQL = `
                  AND (COALESCE(cardinality($5), 0) = 0 OR h.employee_id = ANY($5))
                  AND ($6 <> 'employee' OR $12::text = '' OR h.employee_id::text = $12)
            ))
- ), expanded AS (
+ )`
+
+const metricEventsSQL = metricEligibleEventsSQL + `, expanded AS (
     -- The total branch sees each event only once even with several active tags.
     SELECT day, chat_id, kind, duration, NULL::text AS group_key, NULL::text AS label FROM eligible
     UNION ALL

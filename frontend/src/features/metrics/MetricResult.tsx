@@ -8,7 +8,8 @@ import { formatFormula } from './FormulaEditor';
 import { filterGroups, type FilterOptions } from './filters';
 import { MetricChats, type Detail } from './MetricChats';
 import { dateRange, headings, periodRows } from './periods';
-import { groupNotes, metrics, operators, unavailableReason, type Draft, type Preview } from './widgets';
+import { groupNotes, metrics, operators, queryMetrics, sampleLabel, sampleMetric, unavailableReason, type Draft, type Preview } from './widgets';
+import { ThresholdHistory } from './ThresholdHistory';
 
 const formatNumber = new Intl.NumberFormat('ru-RU', { maximumSignificantDigits: 15 }).format;
 const signed = new Intl.NumberFormat('ru-RU', { maximumSignificantDigits: 8, signDisplay: 'exceptZero' }).format;
@@ -21,6 +22,7 @@ export function MetricResult({ draft, result, options }: { draft: Draft; result:
   const { total, unit, comparison, operands, threshold_triggered: triggered } = result;
   const group = query.group_by ?? 'none';
   const [detail, setDetail] = useState<Detail>();
+  const [history, setHistory] = useState(false);
   const { current, prior, rows } = periodRows(query, result);
   const heading = headings[group];
   const keys = Object.keys({ ...operands, ...comparison?.operands });
@@ -113,9 +115,18 @@ export function MetricResult({ draft, result, options }: { draft: Draft; result:
         </div>
       )}
       {query.threshold && (
-        <p className={triggered ? 'text-xs font-medium text-amber-800' : 'text-xs text-stone-600'}>
-          Порог {operators[query.threshold.op]} {formatNumber(query.threshold.value)}{unit === 'seconds' && ' с'} · {total === null ? 'нет результата' : triggered ? 'условие выполнено' : 'условие не выполнено'}
-        </p>
+        <div className="space-y-1 rounded-xl bg-stone-50 p-3 text-xs text-stone-600">
+          <p className={triggered ? 'font-medium text-amber-800' : undefined}>
+            Порог {operators[query.threshold.op]} {formatNumber(query.threshold.value)}{unit === 'seconds' && ' с'} · {total === null ? 'нет результата' : result.insufficient_sample ? 'недостаточно данных' : triggered ? 'условие выполнено' : 'условие не выполнено'}
+          </p>
+          {query.threshold.min_sample !== undefined && <p>{sampleLabel(sampleMetric(query)!)} · {result.sample_size ?? '—'} (минимум {query.threshold.min_sample})</p>}
+          {queryMetrics(query).has('unanswered_chats')
+            ? <p>Для текущего среза нет истории по дням.</p>
+            : <>
+              <Button size="sm" variant="secondary" onClick={() => setHistory(true)}>Проверить на истории</Button>
+              {history && <ThresholdHistory draft={draft} close={() => setHistory(false)} />}
+            </>}
+        </div>
       )}
       {groupNotes[group] && <p className="text-xs text-stone-500">{groupNotes[group]}</p>}
       {group === 'week' && rows.some((row) => row.priorOnly) &&

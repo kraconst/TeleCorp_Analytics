@@ -11,7 +11,7 @@ import { filterGroups } from './filters';
 import { MetricResult, type FilterOptions } from './MetricResult';
 import {
   calculate, charts, groupNotes, groups, metrics, operators, queryMetrics, ratio, saveWidget, templates, validateQuery,
-  type Draft, type MetricQuery, type Widget,
+  sampleLabel, sampleMetric, type Draft, type MetricQuery, type Widget,
 } from './widgets';
 
 function FilterList({ options, filters, onChange }: {
@@ -81,7 +81,14 @@ export function WidgetEditor({ initial, company, options, onClose, onSaved }: {
     onSuccess: onSaved,
   });
   const ready = !error && calculated === query && preview.isSuccess && !preview.isFetching;
-  const patch = (values: Partial<MetricQuery>) => setDraft({ ...draft, query: { ...query, ...values } });
+  function patch(values: Partial<MetricQuery>) {
+    const next = { ...query, ...values };
+    if (next.threshold) {
+      const sample_metric = next.formula && next.threshold.min_sample !== undefined ? sampleMetric(next) : undefined;
+      next.threshold = { ...next.threshold, sample_metric };
+    }
+    setDraft({ ...draft, query: next });
+  }
   const group = query.group_by ?? 'none';
   const defaultGroup = queryMetrics(query).has('alerts_count') ? 'alert_type' : 'employee';
   const threshold = query.threshold;
@@ -165,7 +172,22 @@ export function WidgetEditor({ initial, company, options, onClose, onSaved }: {
                 <Input type="number" step="any" aria-label="Значение порога" value={Number.isFinite(threshold.value) ? threshold.value : ''}
                   onChange={(e) => patch({ threshold: { ...threshold, value: e.target.valueAsNumber } })} />
               </div>
-              <p className="text-xs text-stone-500">Проверка общего итога без отправки уведомлений. Время указывайте в секундах.</p>
+              <label className="grid gap-1">Минимальная выборка
+                <Input type="number" min={1} max={1e9} step={1} placeholder="Без ограничения"
+                  value={threshold.min_sample ?? ''}
+                  onChange={(e) => patch({ threshold: { ...threshold, min_sample: e.target.value === '' ? undefined : e.target.valueAsNumber } })} />
+              </label>
+              {query.formula && threshold.min_sample !== undefined && queryMetrics(query).size > 0 && (
+                <label className="grid gap-1">Источник выборки
+                  <Select value={sampleMetric(query)} onChange={(e) => patch({ threshold: { ...threshold, sample_metric: e.target.value } })}>
+                    {[...queryMetrics(query)].map((key) => <option key={key} value={key}>{sampleLabel(key)}</option>)}
+                  </Select>
+                </label>
+              )}
+              <p className="text-xs text-stone-500">
+                {query.metric === 'avg_response_time' && 'Выборка — число измеренных ответов. '}
+                Время указывайте в секундах. После расчёта можно проверить порог без отправки уведомлений.
+              </p>
             </div>
           )}
           {error && <p role="alert" className="text-red-700">{error}</p>}

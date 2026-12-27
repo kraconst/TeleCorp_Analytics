@@ -92,7 +92,11 @@ func TestMetricWidgetHTTPOwnerLifecycle(t *testing.T) {
 		t.Fatal(empty.Body.String())
 	}
 	withFilters := strings.Replace(widgetJSON, `"account_ids":[30]`, `"account_ids":[30],`+metricChatFilters, 1)
+	withFilters = strings.Replace(withFilters, `"value":0`, `"value":0,"min_sample":10,"sample_metric":"messages_in"`, 1)
 	created := decodeAuthResponse[domain.MetricWidget](t, check("POST", "", withFilters, owner, 201))
+	if threshold := created.Query.Threshold; threshold == nil || threshold.MinSample == nil || *threshold.MinSample != 10 || threshold.SampleMetric != domain.MetricMessagesIn {
+		t.Fatalf("missing sample settings: %+v", threshold)
+	}
 	assertMetricChatFilters(t, created.Query.Filters)
 	if !created.Query.ComparePrevious {
 		t.Fatal("comparison flag missing from saved widget")

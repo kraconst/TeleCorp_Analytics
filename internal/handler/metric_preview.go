@@ -14,14 +14,14 @@ import (
 )
 
 type metricPreviewRequest struct {
-	From            string                  `json:"from"`
-	To              string                  `json:"to"`
-	GroupBy         string                  `json:"group_by"`
-	ComparePrevious metricComparisonFlag    `json:"compare_previous"`
-	Filters         metricFiltersRequest    `json:"filters"`
-	Metric          domain.MetricKey        `json:"metric"`
-	Formula         *domain.MetricFormula   `json:"formula"`
-	Threshold       *metricThresholdRequest `json:"threshold"`
+	From            string                 `json:"from"`
+	To              string                 `json:"to"`
+	GroupBy         string                 `json:"group_by"`
+	ComparePrevious metricComparisonFlag   `json:"compare_previous"`
+	Filters         metricFiltersRequest   `json:"filters"`
+	Metric          domain.MetricKey       `json:"metric"`
+	Formula         *domain.MetricFormula  `json:"formula"`
+	Threshold       metricThresholdRequest `json:"threshold"`
 }
 
 // A missing comparison flag defaults to false. Explicit null isn't a boolean.
@@ -84,8 +84,50 @@ func (f *metricFiltersRequest) UnmarshalJSON(data []byte) error {
 }
 
 type metricThresholdRequest struct {
-	Op    domain.MetricComparison `json:"op"`
-	Value *float64                `json:"value"`
+	value *domain.MetricThreshold
+}
+
+func (t *metricThresholdRequest) UnmarshalJSON(data []byte) error {
+	var fields struct {
+		Op           domain.MetricComparison `json:"op"`
+		Value        *float64                `json:"value"`
+		MinSample    json.RawMessage         `json:"min_sample"`
+		SampleMetric json.RawMessage         `json:"sample_metric"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&fields); err != nil {
+		return err
+	}
+	if fields.Value == nil {
+		return errors.New("threshold.value is required")
+	}
+	result := &domain.MetricThreshold{Op: fields.Op, Value: *fields.Value}
+	if fields.MinSample != nil {
+		if err := json.Unmarshal(fields.MinSample, &result.MinSample); err != nil || result.MinSample == nil {
+			return errors.New("threshold.min_sample must be an integer")
+		}
+	}
+	if fields.SampleMetric != nil {
+		if err := json.Unmarshal(fields.SampleMetric, &result.SampleMetric); err != nil || result.SampleMetric == "" {
+			return errors.New("threshold.sample_metric must be a non-empty string")
+		}
+	}
+	t.value = result
+	return nil
+}
+
+func (h *Handler) MetricHistory(c *gin.Context) {
+	companyID, input := h.metricRequest(c)
+	if input == nil {
+		return
+	}
+	result, err := h.accountDailyStatsUsecase.MetricHistory(c.Request.Context(), companyID, *input)
+	if err != nil {
+		handleUsecaseError(c, err, "")
+		return
+	}
+	c.JSON(http.StatusOK, result)
 }
 
 func (h *Handler) PreviewMetric(c *gin.Context) {
@@ -102,7 +144,7 @@ func (h *Handler) PreviewMetric(c *gin.Context) {
 }
 
 // metricRequest shares the same strict body and tenant handling between
-// previews and their source chats. A nil input means the error was sent.
+// previews, history and source chats. A nil input means the error was sent.
 func (h *Handler) metricRequest(c *gin.Context) (int64, *usecase.MetricPreviewInput) {
 	companyID, err := h.requestCompany(c)
 	if err != nil {
@@ -138,13 +180,7 @@ func (h *Handler) metricRequest(c *gin.Context) (int64, *usecase.MetricPreviewIn
 		Filters:         request.Filters.value,
 		Metric:          request.Metric,
 		Formula:         request.Formula,
-	}
-	if request.Threshold != nil {
-		if request.Threshold.Value == nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "threshold.value is required"})
-			return 0, nil
-		}
-		input.Threshold = &domain.MetricThreshold{Op: request.Threshold.Op, Value: *request.Threshold.Value}
+		Threshold:       request.Threshold.value,
 	}
 
 	if h.accountDailyStatsUsecase == nil {

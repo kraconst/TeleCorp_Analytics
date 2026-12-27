@@ -59,6 +59,43 @@ async function metricsBackend(page: Page, role: 'owner' | 'manager') {
   return { requests, saved };
 }
 
+test('owner checks daily threshold with a minimum sample and restores it on the saved widget', async ({ page }) => {
+  const backend = await metricsBackend(page, 'owner');
+  const threshold = { op: 'gt', value: 3600, min_sample: 10 };
+  const history = { triggered_days: 1, evaluated_days: 2, insufficient_days: 1, missing_days: 1, days: [
+    { day: '2026-12-01', value: 3700, sample_size: 9, status: 'insufficient' },
+    { day: '2026-12-02', value: 3700, sample_size: 10, status: 'triggered' },
+    { day: '2026-12-03', value: 3600, sample_size: 10, status: 'not_triggered' },
+    { day: '2026-12-04', value: null, sample_size: 0, status: 'missing' },
+  ] };
+  await page.route('**/analytics/metrics/history*', (route) => route.fulfill({ json: history }));
+  await page.goto('/metrics');
+  await page.getByRole('button', { name: 'Среднее время ответа' }).click();
+  const editor = page.getByRole('dialog', { name: 'Новый виджет' });
+  await editor.getByLabel('Начало периода').fill('2026-12-01');
+  await editor.getByLabel('Конец периода').fill('2026-12-04');
+  await editor.getByLabel('Проверить порог').check();
+  await editor.getByLabel('Значение порога').fill('3600');
+  await editor.getByLabel('Минимальная выборка').fill('10');
+  await editor.getByRole('button', { name: 'Рассчитать' }).click();
+  const request = page.waitForRequest('**/analytics/metrics/history*');
+  await editor.getByRole('button', { name: 'Проверить на истории' }).click();
+  expect((await request).postDataJSON()).toMatchObject({ threshold, metric: 'avg_response_time', from: '2026-12-01', to: '2026-12-04' });
+  const dialog = page.getByRole('dialog', { name: 'Проверка порога по дням' });
+  for (const day of history.days) {
+    const label = { insufficient: 'Мало данных', triggered: 'Сработал', not_triggered: 'Не сработал', missing: 'Нет результата' };
+    await expect(dialog.getByRole('row').filter({ hasText: day.day.split('-').reverse().join('.') })).toContainText(label[day.status as keyof typeof label]);
+  }
+  await dialog.getByRole('button', { name: 'Закрыть' }).click();
+  await editor.getByRole('button', { name: 'Сохранить' }).click();
+  const card = page.getByRole('article', { name: 'Среднее время ответа' });
+  await expect(card).toBeVisible();
+  expect(backend.saved).toMatchObject([{ query: { threshold } }]);
+  await page.reload();
+  await card.getByRole('button', { name: 'Проверить на истории' }).click();
+  await expect(dialog.getByText('Срабатываний')).toContainText('1');
+});
+
 test('owner previews a ratio, restores it after reload, edits the operation and deletes the widget', async ({ page }) => {
   const backend = await metricsBackend(page, 'owner');
   await page.goto('/metrics');

@@ -40,7 +40,7 @@ export interface MetricQuery {
   metric?: string;
   formula?: FormulaNode;
   filters?: { account_ids?: number[]; employee_ids?: number[]; statuses?: string[]; tag_ids?: number[]; alert_types?: string[] };
-  threshold?: { op: keyof typeof operators; value: number };
+  threshold?: { op: keyof typeof operators; value: number; min_sample?: number; sample_metric?: string };
 }
 export interface Draft {
   title: string;
@@ -75,6 +75,8 @@ export interface Preview {
   series: { key: string; label: string; value: number | null; operands?: Operands }[];
   operands?: Operands;
   threshold_triggered?: boolean;
+  sample_size?: number;
+  insufficient_sample?: boolean;
   comparison?: {
     from: string;
     to: string;
@@ -132,6 +134,18 @@ export function queryMetrics(query: MetricQuery) {
   return keys;
 }
 
+export function sampleMetric(query: MetricQuery): string | undefined {
+  const formula = query.formula;
+  if (!formula) return query.metric;
+  const keys = queryMetrics(query);
+  const chosen = query.threshold?.sample_metric;
+  if (chosen && keys.has(chosen)) return chosen;
+  if ('op' in formula && formula.op === 'div' && 'metric' in formula.right) return formula.right.metric;
+  return keys.values().next().value;
+}
+
+export const sampleLabel = (key: string) => key === 'avg_response_time' ? 'Количество ответов' : metrics[key];
+
 export function validateQuery(query: MetricQuery): string | undefined {
   if (Object.values(query.filters ?? {}).some((values) => values && values.length > 200)) {
     return 'В одной группе фильтров можно выбрать до 200 значений.';
@@ -149,6 +163,11 @@ export function validateQuery(query: MetricQuery): string | undefined {
     if (!valid(query.formula)) return 'Проверьте числа в формуле. Допустимо до 8 уровней и 31 элемента.';
   }
   const keys = queryMetrics(query);
+  const min = query.threshold?.min_sample;
+  if (min !== undefined) {
+    if (!Number.isInteger(min) || min < 1 || min > 1e9) return 'Минимальная выборка должна быть целым числом от 1 до 1 000 000 000.';
+    if (!keys.size) return 'Для минимальной выборки добавьте показатель в формулу или очистите поле выборки.';
+  }
   const group = query.group_by ?? 'none';
   if (keys.has('unanswered_chats') && (query.compare_previous || group === 'day' || group === 'week')) {
     return 'Чаты без ответа показывают текущий срез. Отключите сравнение и группировку по дням или неделям.';

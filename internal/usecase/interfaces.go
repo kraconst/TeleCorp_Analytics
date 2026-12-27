@@ -251,6 +251,11 @@ type MetricGroupsRepository interface {
 	GetMetricGroups(ctx context.Context, companyID int64, from, to time.Time, groupBy string, filters domain.MetricFilters) (*domain.MetricGroups, error)
 }
 
+// MetricHistoryRepository returns daily totals keyed by company-local calendar date.
+type MetricHistoryRepository interface {
+	GetMetricHistory(ctx context.Context, companyID int64, from, to time.Time, groupBy string, filters domain.MetricFilters, alerts bool) (map[string]domain.AssignmentMetrics, error)
+}
+
 // MetricChatsRepository returns distinct contributing chats in ascending chat ID order.
 type MetricChatsRepository interface {
 	GetMetricChats(ctx context.Context, companyID int64, query domain.MetricChatQuery) ([]domain.MetricChat, error)

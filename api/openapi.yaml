@@ -2375,6 +2375,49 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /analytics/metrics/history:
+    post:
+      tags: [Analytics]
+      summary: Evaluate a threshold for each local day without sending notifications (owner only)
+      description: >-
+        Evaluate the overall total once per company-local day, including both dates,
+        for up to 366 days. Grouping controls eligibility. Alert filters match on
+        each individual day. compare_previous is ignored. The live unanswered_chats
+        metric, including its use in formulas, is unsupported and returns 400.
+      parameters:
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/MetricPreviewRequest'
+                - type: object
+                  required: [threshold]
+            example:
+              from: '2026-11-01'
+              to: '2026-11-04'
+              metric: avg_response_time
+              threshold: { op: gt, value: 3600, min_sample: 10 }
+      responses:
+        '200':
+          description: Daily threshold outcomes and counts for the selected period
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetricThresholdHistory'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
   /analytics/metrics/chats:
     post:
       tags: [Analytics]
@@ -4320,6 +4363,66 @@ components:
             value:
               type: number
               format: double
+            min_sample:
+              type: integer
+              minimum: 1
+              maximum: 1000000000
+              description: Minimum sample size required to evaluate the threshold.
+            sample_metric:
+              allOf:
+                - $ref: '#/components/schemas/MetricKey'
+              description: >-
+                Requires min_sample and must be a metric in the query. Defaults to the
+                direct metric denominator of a top-level division, otherwise to the sole
+                distinct metric. Ambiguous defaults or constants alone yield 400.
+                avg_response_time counts measured replies, other metrics use their count.
+
+    MetricThresholdHistory:
+      type: object
+      required: [triggered_days, evaluated_days, insufficient_days, missing_days, days]
+      properties:
+        triggered_days:
+          type: integer
+          minimum: 0
+          maximum: 366
+        evaluated_days:
+          type: integer
+          minimum: 0
+          maximum: 366
+          description: Includes both triggered and not_triggered days.
+        insufficient_days:
+          type: integer
+          minimum: 0
+          maximum: 366
+        missing_days:
+          type: integer
+          minimum: 0
+          maximum: 366
+        days:
+          type: array
+          minItems: 1
+          maxItems: 366
+          description: Chronological, including empty days. Empty counters are zero.
+          items:
+            type: object
+            required: [day, value, status]
+            properties:
+              day:
+                type: string
+                format: date
+              value:
+                type: number
+                format: double
+                nullable: true
+                description: Null for missing measurements or undefined arithmetic.
+              sample_size:
+                type: integer
+                minimum: 0
+                description: Present when min_sample was specified.
+              status:
+                type: string
+                enum: [triggered, not_triggered, insufficient, missing]
+                description: Missing values take precedence over insufficient samples.
 
     MetricChatPage:
       type: object
@@ -4373,7 +4476,14 @@ components:
             $ref: '#/components/schemas/AssignmentMetrics'
         threshold_triggered:
           type: boolean
-          description: Present when a threshold is supplied. A null total yields false.
+          description: Present when a threshold is supplied. A null total or insufficient sample yields false.
+        sample_size:
+          type: integer
+          minimum: 0
+          description: Present when min_sample was specified.
+        insufficient_sample:
+          type: boolean
+          description: Present and true only for a defined total below the required sample size.
 
     MetricSeries:
       type: array

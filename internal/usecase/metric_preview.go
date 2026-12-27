@@ -91,7 +91,7 @@ func (u *AccountDailyStatsUsecase) previewPeriod(ctx context.Context, companyID 
 		if stats == nil {
 			return nil, errors.New("dashboard repository returned no metric data")
 		}
-		return input.preview(dashboardMetricValues(stats))
+		return input.preview(dashboardMetrics(stats))
 	}
 	if input.GroupBy == "employee" || input.GroupBy == "none" && !alerts {
 		return u.previewEmployeeMetrics(ctx, companyID, input, filters)
@@ -107,7 +107,7 @@ func (u *AccountDailyStatsUsecase) previewPeriod(ctx context.Context, companyID 
 	if rows == nil {
 		return nil, errors.New("metric groups repository returned no metric data")
 	}
-	result, err := input.preview(assignmentMetricValues(rows.Total))
+	result, err := input.preview(rows.Total)
 	if err != nil || input.GroupBy == "none" {
 		return result, err
 	}
@@ -132,7 +132,7 @@ func (u *AccountDailyStatsUsecase) previewEmployeeMetrics(ctx context.Context, c
 		return nil, errors.New("employee metrics repository returned no metric data")
 	}
 	// Compute ratios and weighted averages from the combined observations.
-	result, err := input.preview(assignmentMetricValues(rows.Total))
+	result, err := input.preview(rows.Total)
 	if err != nil || input.GroupBy != "employee" {
 		return result, err
 	}
@@ -205,7 +205,8 @@ func (input MetricPreviewInput) evaluate(values map[domain.MetricKey]float64) (*
 	return &value, nil
 }
 
-func (input MetricPreviewInput) preview(values map[domain.MetricKey]float64) (*domain.MetricPreview, error) {
+func (input MetricPreviewInput) preview(stats domain.AssignmentMetrics) (*domain.MetricPreview, error) {
+	values := assignmentMetricValues(stats)
 	total, err := input.evaluate(values)
 	if err != nil {
 		return nil, err
@@ -223,13 +224,26 @@ func (input MetricPreviewInput) preview(values map[domain.MetricKey]float64) (*d
 		result.Unit = "seconds"
 	}
 	if input.Threshold != nil {
-		triggered := input.Threshold.Matches(result.Total)
+		if min := input.Threshold.MinSample; min != nil {
+			key := input.Threshold.SampleMetric
+			size := stats.ResponseCount
+			if key != domain.MetricAvgResponseTime {
+				size = int(values[key])
+			}
+			result.SampleSize = &size
+			result.InsufficientSample = total != nil && size < *min
+		}
+		triggered := !result.InsufficientSample && input.Threshold.Matches(result.Total)
 		result.ThresholdTriggered = &triggered
 	}
 	return result, nil
 }
 
 func (input *MetricPreviewInput) validate() error {
+	return input.validateQuery(false)
+}
+
+func (input *MetricPreviewInput) validateQuery(history bool) error {
 	input.From = asMetricDate(input.From)
 	input.To = asMetricDate(input.To)
 	if input.From.IsZero() || input.To.IsZero() {
@@ -251,7 +265,7 @@ func (input *MetricPreviewInput) validate() error {
 	case "":
 		input.GroupBy = "none"
 	case "day":
-		if !input.To.Before(input.From.AddDate(0, 0, metricPreviewMaxGroups)) {
+		if !history && !input.To.Before(input.From.AddDate(0, 0, metricPreviewMaxGroups)) {
 			return fmt.Errorf("%w: too many daily groups", domain.ErrValidation)
 		}
 	case "none", "employee", "week", "account", "status", "tag", "alert_type":
@@ -290,7 +304,7 @@ func (input *MetricPreviewInput) validate() error {
 		return fmt.Errorf("%w: unsupported metric %q", domain.ErrValidation, input.Metric)
 	}
 	keys := input.metricKeys()
-	if _, overdue := keys[domain.MetricUnansweredChats]; overdue && (input.ComparePrevious || input.GroupBy == "day" || input.GroupBy == "week") {
+	if _, overdue := keys[domain.MetricUnansweredChats]; overdue && (history || input.ComparePrevious || input.GroupBy == "day" || input.GroupBy == "week") {
 		return fmt.Errorf("%w: unanswered_chats has no historical snapshots", domain.ErrValidation)
 	}
 	if _, alerts := keys[domain.MetricAlertsCount]; alerts {
@@ -301,7 +315,7 @@ func (input *MetricPreviewInput) validate() error {
 		return fmt.Errorf("%w: alert_type requires alerts_count", domain.ErrValidation)
 	}
 	if input.Threshold != nil {
-		return input.Threshold.Validate()
+		return input.validateThreshold(keys)
 	}
 	return nil
 }
@@ -333,16 +347,17 @@ func asMetricDate(value time.Time) time.Time {
 	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
 }
 
-func dashboardMetricValues(stats *domain.DashboardStats) map[domain.MetricKey]float64 {
-	values := assignmentMetricValues(domain.AssignmentMetrics{
+func dashboardMetrics(stats *domain.DashboardStats) domain.AssignmentMetrics {
+	count := stats.ResponseCount
+	// A positive legacy average is evidence of a measured reply even without a count.
+	if count == 0 && stats.AvgResponseTime > 0 {
+		count = 1
+	}
+	return domain.AssignmentMetrics{
+		ResponseCount: count, AvgResponseSeconds: stats.AvgResponseTime.Seconds(),
 		MessagesIn: stats.MessagesIn, MessagesOut: stats.MessagesOut,
 		ActiveChats: stats.ActiveChats, NewContacts: stats.NewContacts, UnansweredChats: stats.UnansweredChats,
-	})
-	// A positive legacy average is evidence of a measured reply even without a count.
-	if stats.ResponseCount > 0 || stats.AvgResponseTime > 0 {
-		values[domain.MetricAvgResponseTime] = stats.AvgResponseTime.Seconds()
 	}
-	return values
 }
 
 func assignmentMetricValues(stats domain.AssignmentMetrics) map[domain.MetricKey]float64 {
