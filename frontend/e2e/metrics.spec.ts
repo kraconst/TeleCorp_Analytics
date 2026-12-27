@@ -21,6 +21,7 @@ async function metricsBackend(page: Page, role: 'owner' | 'manager') {
     if (!path.startsWith('/analytics/metrics/')) return respond([]);
     const key = request.method() + ' ' + path;
     requests.push(key);
+    if (key === 'GET /analytics/metrics/notifications') return respond({ items: [], unread: 0 });
     if (key === 'GET /analytics/metrics/widgets') return respond(saved);
     if (key === 'POST /analytics/metrics/query') {
       const { formula, metric, group_by, compare_previous } = request.postDataJSON();
@@ -61,7 +62,7 @@ async function metricsBackend(page: Page, role: 'owner' | 'manager') {
 
 test('owner checks daily threshold with a minimum sample and restores it on the saved widget', async ({ page }) => {
   const backend = await metricsBackend(page, 'owner');
-  const threshold = { op: 'gt', value: 3600, min_sample: 10 };
+  const threshold = { op: 'gt', value: 3600, min_sample: 10, notify: true };
   const history = { triggered_days: 1, evaluated_days: 2, insufficient_days: 1, missing_days: 1, days: [
     { day: '2026-12-01', value: 3700, sample_size: 9, status: 'insufficient' },
     { day: '2026-12-02', value: 3700, sample_size: 10, status: 'triggered' },
@@ -75,6 +76,9 @@ test('owner checks daily threshold with a minimum sample and restores it on the 
   await editor.getByLabel('Начало периода').fill('2026-12-01');
   await editor.getByLabel('Конец периода').fill('2026-12-04');
   await editor.getByLabel('Проверить порог').check();
+  const notify = editor.getByLabel('Уведомлять о срабатывании порога');
+  await expect(notify).not.toBeChecked();
+  await notify.check();
   await editor.getByLabel('Значение порога').fill('3600');
   await editor.getByLabel('Минимальная выборка').fill('10');
   await editor.getByRole('button', { name: 'Рассчитать' }).click();
@@ -92,6 +96,11 @@ test('owner checks daily threshold with a minimum sample and restores it on the 
   await expect(card).toBeVisible();
   expect(backend.saved).toMatchObject([{ query: { threshold } }]);
   await page.reload();
+  await expect(card.getByText(/Уведомления включены/)).toBeVisible();
+  await page.getByRole('button', { name: 'Уведомления по метрикам' }).click();
+  const notifications = page.getByRole('dialog', { name: 'Уведомления по метрикам' });
+  await expect(notifications.getByText('Уведомлений пока нет.')).toBeVisible();
+  await notifications.getByRole('button', { name: 'Закрыть' }).click();
   await card.getByRole('button', { name: 'Проверить на истории' }).click();
   await expect(dialog.getByText('Срабатываний')).toContainText('1');
 });
@@ -237,5 +246,6 @@ test('manager cannot load metrics by direct URL or navigation', async ({ page })
   await expect(page).toHaveURL(/\/chats(?:\?|$)/);
   await expect(page.getByRole('banner').getByText('Менеджер', { exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Метрики', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Уведомления по метрикам' })).toHaveCount(0);
   expect(backend.requests).toEqual([]);
 });

@@ -142,6 +142,7 @@ const (
 )
 
 type MetricThreshold struct {
+	Notify       bool             `json:"notify,omitempty"`
 	Op           MetricComparison `json:"op"`
 	Value        float64          `json:"value"`
 	MinSample    *int             `json:"min_sample,omitempty"`

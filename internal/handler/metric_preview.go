@@ -93,6 +93,7 @@ func (t *metricThresholdRequest) UnmarshalJSON(data []byte) error {
 		Value        *float64                `json:"value"`
 		MinSample    json.RawMessage         `json:"min_sample"`
 		SampleMetric json.RawMessage         `json:"sample_metric"`
+		Notify       json.RawMessage         `json:"notify"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -103,6 +104,11 @@ func (t *metricThresholdRequest) UnmarshalJSON(data []byte) error {
 		return errors.New("threshold.value is required")
 	}
 	result := &domain.MetricThreshold{Op: fields.Op, Value: *fields.Value}
+	if fields.Notify != nil {
+		if err := json.Unmarshal(fields.Notify, &result.Notify); err != nil || bytes.Equal(fields.Notify, []byte("null")) {
+			return errors.New("threshold.notify must be a boolean")
+		}
+	}
 	if fields.MinSample != nil {
 		if err := json.Unmarshal(fields.MinSample, &result.MinSample); err != nil || result.MinSample == nil {
 			return errors.New("threshold.min_sample must be an integer")

@@ -27,6 +27,7 @@ import { AuthDialog, AuthRequiredScreen } from '@/features/auth/AuthDialog';
 import { AcceptInviteScreen, useInviteFromLink } from '@/features/auth/AcceptInviteScreen';
 import { CompanySettingsDialog } from '@/features/company/CompanySettingsDialog';
 import { OnboardingLauncher } from '@/features/onboarding/OnboardingLauncher';
+import { MetricNotifications } from '@/features/metrics/MetricNotifications';
 import { DisconnectedAccountsBanner } from './DisconnectedAccountsBanner';
 
 const navigation = [
@@ -172,30 +173,36 @@ export function AppShell() {
               <p className="hidden truncate text-xs text-stone-500 sm:block">{company.data?.name ?? `Компания #${session.companyId}`}</p>
             </div>
           </div>
-          {isAuthenticated && authUser ? (
-            <div className="flex items-center gap-2">
-              {authUser.role === 'owner' && (
-                <OnboardingLauncher key={`${authUser.company_id}:${authUser.id}`} owner={authUser} />
-              )}
-              <div className="hidden items-center gap-2 rounded-lg border border-stone-200 bg-stone-50 px-3 py-1.5 sm:flex">
-                <span className="max-w-44 truncate text-xs font-medium text-stone-700">
-                  {authUser.email}
-                </span>
-                <Badge className="border-blue-200 bg-blue-50 text-blue-700">
-                  {authUser.role === 'owner' ? 'Владелец' : 'Менеджер'}
-                </Badge>
-              </div>
-              <Button variant="ghost" size="sm" onClick={logout} title="Выйти из учётной записи">
-                <LogOut className="size-4" />
-                <span className="hidden sm:inline">Выйти</span>
+          <div className="flex shrink-0 items-center gap-2">
+            {session.role === 'owner' && (
+              <MetricNotifications key={`${session.companyId}:${authUser?.id ?? 'dev'}`}
+                company={session.companyId} owner={authUser?.id} timeZone={company.data?.timezone} />
+            )}
+            {isAuthenticated && authUser ? (
+              <>
+                {authUser.role === 'owner' && (
+                  <OnboardingLauncher key={`${authUser.company_id}:${authUser.id}`} owner={authUser} />
+                )}
+                <div className="hidden items-center gap-2 rounded-lg border border-stone-200 bg-stone-50 px-3 py-1.5 sm:flex">
+                  <span className="max-w-44 truncate text-xs font-medium text-stone-700">
+                    {authUser.email}
+                  </span>
+                  <Badge className="border-blue-200 bg-blue-50 text-blue-700">
+                    {authUser.role === 'owner' ? 'Владелец' : 'Менеджер'}
+                  </Badge>
+                </div>
+                <Button variant="ghost" size="sm" onClick={logout} title="Выйти из учётной записи">
+                  <LogOut className="size-4" />
+                  <span className="hidden sm:inline">Выйти</span>
+                </Button>
+              </>
+            ) : (
+              <Button variant="secondary" size="sm" onClick={() => setAuthDialogOpen(true)} aria-label="Войти">
+                <LogIn className="size-4" />
+                <span className="hidden sm:inline">Войти</span>
               </Button>
-            </div>
-          ) : (
-            <Button variant="secondary" size="sm" onClick={() => setAuthDialogOpen(true)} aria-label="Войти">
-              <LogIn className="size-4" />
-              <span className="hidden sm:inline">Войти</span>
-            </Button>
-          )}
+            )}
+          </div>
         </header>
         <DisconnectedAccountsBanner
           accounts={accounts.data ?? []}

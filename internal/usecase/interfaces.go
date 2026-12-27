@@ -261,6 +261,14 @@ type MetricChatsRepository interface {
 	GetMetricChats(ctx context.Context, companyID int64, query domain.MetricChatQuery) ([]domain.MetricChat, error)
 }
 
+// MetricNotificationRepository records threshold transitions and per-owner read state.
+type MetricNotificationRepository interface {
+	ListMetricWatches(ctx context.Context, afterID int64, limit int) ([]domain.MetricWatch, error)
+	RecordMetricCheck(ctx context.Context, watch domain.MetricWatch, checkedAt time.Time, n *domain.MetricNotification) (bool, error)
+	ListMetricNotifications(ctx context.Context, companyID, userID, beforeID int64, limit int) (*domain.MetricNotificationPage, error)
+	MarkMetricNotificationsRead(ctx context.Context, companyID, userID, throughID int64) error
+}
+
 // MetricWidgetRepository хранит виджеты в пределах одной компании.
 type MetricWidgetRepository interface {
 	ListMetricWidgets(ctx context.Context, companyID int64) ([]domain.MetricWidget, error)

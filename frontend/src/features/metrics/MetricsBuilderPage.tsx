@@ -31,6 +31,11 @@ function Card({ widget, company, options, edit, remove }: {
   return (
     <article aria-label={widget.title} className="flex min-w-0 flex-col rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
       <h3 className="font-display text-lg font-medium [overflow-wrap:anywhere]">{widget.title}</h3>
+      {widget.query.threshold && (
+        <p className="mt-1 text-xs text-stone-600">
+          {widget.query.threshold.notify ? 'Уведомления включены · сегодня, каждые 15 минут' : 'Уведомления выключены'}
+        </p>
+      )}
       <div className="mt-1 mb-4 min-w-0 flex-1">
         {data.isError ? <ErrorState description={data.error.message} onRetry={() => void data.refetch()} />
           : data.data ? <MetricResult draft={widget} result={data.data} options={options} /> : <LoadingState />}

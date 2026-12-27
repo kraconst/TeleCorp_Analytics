@@ -92,9 +92,9 @@ func TestMetricWidgetHTTPOwnerLifecycle(t *testing.T) {
 		t.Fatal(empty.Body.String())
 	}
 	withFilters := strings.Replace(widgetJSON, `"account_ids":[30]`, `"account_ids":[30],`+metricChatFilters, 1)
-	withFilters = strings.Replace(withFilters, `"value":0`, `"value":0,"min_sample":10,"sample_metric":"messages_in"`, 1)
+	withFilters = strings.Replace(withFilters, `"value":0`, `"value":0,"min_sample":10,"sample_metric":"messages_in","notify":true`, 1)
 	created := decodeAuthResponse[domain.MetricWidget](t, check("POST", "", withFilters, owner, 201))
-	if threshold := created.Query.Threshold; threshold == nil || threshold.MinSample == nil || *threshold.MinSample != 10 || threshold.SampleMetric != domain.MetricMessagesIn {
+	if threshold := created.Query.Threshold; threshold == nil || !threshold.Notify || threshold.MinSample == nil || *threshold.MinSample != 10 || threshold.SampleMetric != domain.MetricMessagesIn {
 		t.Fatalf("missing sample settings: %+v", threshold)
 	}
 	assertMetricChatFilters(t, created.Query.Filters)
@@ -114,6 +114,9 @@ func TestMetricWidgetHTTPOwnerLifecycle(t *testing.T) {
 		t.Fatalf("listed: %+v", listed)
 	}
 	assertMetricChatFilters(t, listed[0].Query.Filters)
+	if listed[0].Query.Threshold == nil || !listed[0].Query.Threshold.Notify {
+		t.Fatal("title patch dropped threshold notifications")
+	}
 	updated := decodeAuthResponse[domain.MetricWidget](t, check("PATCH", "/7",
 		`{"query":{"from":"2026-11-01","to":"2026-11-30","metric":"messages_in","filters":{`+metricChatFilters+`}}}`, owner, 200))
 	assertMetricChatFilters(t, updated.Query.Filters)
@@ -136,6 +139,8 @@ func TestMetricWidgetHTTPStrictJSON(t *testing.T) {
 		strings.Replace(widgetJSON, `"metric":"messages_out"`, `"extra":1,"metric":"messages_out"`, 1),
 		strings.Replace(widgetJSON, `"table"`, `"other"`, 1),
 		strings.Replace(widgetJSON, `,"value":0`, "", 1),
+		strings.Replace(widgetJSON, `"value":0`, `"value":0,"notify":null`, 1),
+		strings.Replace(widgetJSON, `"value":0`, `"value":0,"notify":"true"`, 1),
 		strings.Replace(widgetJSON, `"position":2`, `"position":null`, 1),
 		strings.Replace(widgetJSON, `"compare_previous":true`, `"compare_previous":1`, 1),
 	} {

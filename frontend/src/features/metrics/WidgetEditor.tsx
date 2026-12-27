@@ -188,6 +188,15 @@ export function WidgetEditor({ initial, company, options, onClose, onSaved }: {
                 {query.metric === 'avg_response_time' && 'Выборка — число измеренных ответов. '}
                 Время указывайте в секундах. После расчёта можно проверить порог без отправки уведомлений.
               </p>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={!!threshold.notify}
+                  onChange={(e) => patch({ threshold: { ...threshold, notify: e.target.checked } })} />
+                Уведомлять о срабатывании порога
+              </label>
+              <p className="text-xs text-stone-500">
+                После сохранения проверяем итог каждые 15 минут за сегодня по времени компании, независимо от выбранных дат.
+                Повторное уведомление придёт только после возврата в норму и нового срабатывания.
+              </p>
             </div>
           )}
           {error && <p role="alert" className="text-red-700">{error}</p>}

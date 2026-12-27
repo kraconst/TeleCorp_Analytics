@@ -168,6 +168,7 @@ func TestMetricPreviewHTTPValidatesRequest(t *testing.T) {
 		{"unknown threshold field", base + `,"threshold":{"op":"gte","value":0,"extra":true}}`, http.StatusBadRequest},
 		{"missing threshold value", base + `,"threshold":{"op":"gte"}}`, http.StatusBadRequest},
 		{"null threshold value", base + `,"threshold":{"op":"gte","value":null}}`, http.StatusBadRequest},
+		{"null notification flag", base + `,"threshold":{"op":"gte","value":1,"notify":null}}`, http.StatusBadRequest},
 		{"extra JSON object", base + `} {}`, http.StatusBadRequest},
 		{"trailing data", base + `}!`, http.StatusBadRequest},
 		{"unsupported grouping", base + `,"group_by":"unknown"}`, http.StatusBadRequest},

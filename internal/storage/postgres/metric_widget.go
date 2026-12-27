@@ -102,26 +102,62 @@ func (s *AccountDailyStatsStorage) UpdateMetricWidget(ctx context.Context, compa
 		}
 		config = data
 	}
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin metric widget update: %w", err)
+	}
+	defer tx.Rollback()
+	if patch.Query != nil {
+		var changed bool
+		// The worker always checks today's total without comparison. Grouping
+		// still matters because employee attribution can change that total.
+		const lock = `SELECT (query_config - '{from,to,compare_previous}'::text[]) <>
+			($3::jsonb - '{from,to,compare_previous}'::text[]) FROM metric_widgets
+			WHERE company_id = $1 AND id = $2 FOR UPDATE`
+		if err := tx.GetContext(ctx, &changed, lock, companyID, id, config); err != nil {
+			return nil, mapPgError(fmt.Errorf("lock metric widget: %w", err))
+		}
+		if changed {
+			if err := resolveMetricNotification(ctx, tx, companyID, id, nil); err != nil {
+				return nil, err
+			}
+		}
+	}
 	const query = `UPDATE metric_widgets
 		SET title = COALESCE($3, title), chart_type = COALESCE($4, chart_type),
 		    position = COALESCE($5, position), query_config = COALESCE($6::jsonb, query_config),
-		    updated_at = statement_timestamp()
+		    updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 microsecond')
 		WHERE company_id = $1 AND id = $2 RETURNING ` + metricWidgetColumns
 	var row metricWidgetRow
-	if err := s.db.GetContext(ctx, &row, query, companyID, id, patch.Title, patch.ChartType, patch.Position, config); err != nil {
+	if err := tx.GetContext(ctx, &row, query, companyID, id, patch.Title, patch.ChartType, patch.Position, config); err != nil {
 		return nil, mapPgError(fmt.Errorf("update metric widget: %w", err))
 	}
-	return row.widget()
+	updated, err := row.widget()
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, mapPgError(fmt.Errorf("commit metric widget update: %w", err))
+	}
+	return updated, nil
 }
 
 func (s *AccountDailyStatsStorage) DeleteMetricWidget(ctx context.Context, companyID, id int64) error {
 	if err := requireOwnerScope(ctx, companyID); err != nil {
 		return err
 	}
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin metric widget deletion: %w", err)
+	}
+	defer tx.Rollback()
 	var deletedID int64
 	const query = `DELETE FROM metric_widgets WHERE company_id = $1 AND id = $2 RETURNING id`
-	if err := s.db.GetContext(ctx, &deletedID, query, companyID, id); err != nil {
+	if err := tx.GetContext(ctx, &deletedID, query, companyID, id); err != nil {
 		return mapPgError(fmt.Errorf("delete metric widget: %w", err))
 	}
-	return nil
+	if err := resolveMetricNotification(ctx, tx, companyID, id, nil); err != nil {
+		return err
+	}
+	return mapPgError(tx.Commit())
 }

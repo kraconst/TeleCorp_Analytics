@@ -40,7 +40,7 @@ export interface MetricQuery {
   metric?: string;
   formula?: FormulaNode;
   filters?: { account_ids?: number[]; employee_ids?: number[]; statuses?: string[]; tag_ids?: number[]; alert_types?: string[] };
-  threshold?: { op: keyof typeof operators; value: number; min_sample?: number; sample_metric?: string };
+  threshold?: { op: keyof typeof operators; value: number; min_sample?: number; sample_metric?: string; notify?: boolean };
 }
 export interface Draft {
   title: string;

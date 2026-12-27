@@ -2477,6 +2477,82 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
+  /analytics/metrics/notifications:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIDQuery'
+    get:
+      tags: [Analytics]
+      summary: List active and resolved metric notifications (owner only)
+      parameters:
+        - name: before_id
+          in: query
+          description: Exclusive cursor from next_before_id. Omit for the newest page.
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+      responses:
+        '200':
+          description: Up to 20 company notifications in descending ID order
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetricNotificationPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /analytics/metrics/notifications/read:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIDQuery'
+    post:
+      tags: [Analytics]
+      summary: Mark company metric notifications read for the current owner only
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [through_id]
+              properties:
+                through_id:
+                  type: integer
+                  format: int64
+                  minimum: 1
+                  description: Newest visible notification ID. Marks all IDs up to and including this one.
+      responses:
+        '204':
+          description: Read state recorded. Repeating the request has no additional effect.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
   /analytics/metrics/widgets:
     parameters:
       - $ref: '#/components/parameters/CompanyIDQuery'
@@ -4220,6 +4296,70 @@ components:
         format: int64
         minimum: 1
 
+    MetricNotificationPage:
+      type: object
+      required: [items, unread]
+      properties:
+        items:
+          type: array
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/MetricNotification'
+        unread:
+          type: integer
+          minimum: 0
+          description: Total unread notifications across all pages for this owner in this company.
+        next_before_id:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Last ID on the page. Omitted when there are no older notifications.
+
+    MetricNotification:
+      type: object
+      description: Snapshot at the first threshold breach, retained after widget deletion.
+      required: [id, widget_id, title, day, unit, op, threshold, value, sample_size, created_at, resolved_at, read]
+      properties:
+        id:
+          type: integer
+          format: int64
+        widget_id:
+          type: integer
+          format: int64
+        title:
+          type: string
+        day:
+          type: string
+          format: date
+          description: Calendar day in the company time zone.
+        unit:
+          type: string
+          enum: [count, seconds, number]
+        op:
+          type: string
+          enum: [lt, lte, gt, gte]
+        threshold:
+          type: number
+          format: double
+        value:
+          type: number
+          format: double
+        sample_size:
+          type: integer
+          nullable: true
+          minimum: 0
+        created_at:
+          type: string
+          format: date-time
+        resolved_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: Null while the incident is active.
+        read:
+          type: boolean
+          description: Read state for the current owner, independent of resolution.
+
     MetricWidgetList:
       type: array
       maxItems: 50
@@ -4363,6 +4503,15 @@ components:
             value:
               type: number
               format: double
+            notify:
+              type: boolean
+              default: false
+              description: >-
+                Opt in a saved widget to in-app notifications. At startup and every 15 minutes
+                the server checks the total for the current company day, ignoring saved dates
+                and period comparison. A continuing breach creates only one notification.
+                Missing results or insufficient samples leave the incident unchanged.
+                Preview and history requests never send notifications.
             min_sample:
               type: integer
               minimum: 1

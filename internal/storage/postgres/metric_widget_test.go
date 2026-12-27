@@ -1,21 +1,24 @@
 package postgres_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/kraconst/GO_server/internal/domain"
 	"github.com/kraconst/GO_server/internal/storage/postgres"
 )
 
-func TestMetricWidgetStoragePostgres(t *testing.T) {
+func newMetricWidgetTestDB(t *testing.T) (context.Context, *sqlx.DB, func(string)) {
+	t.Helper()
 	ctx, db := newTelegramSyncTestDB(t)
-	migrate := func(direction string) {
+	apply := func(name, direction string) {
 		t.Helper()
-		script, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", "000025_custom_metrics."+direction+".sql"))
+		script, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", name+"."+direction+".sql"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -23,7 +26,22 @@ func TestMetricWidgetStoragePostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	migrate := func(direction string) {
+		t.Helper()
+		if direction == "down" {
+			apply("000026_metric_notifications", direction)
+		}
+		apply("000025_custom_metrics", direction)
+		if direction == "up" {
+			apply("000026_metric_notifications", direction)
+		}
+	}
 	migrate("up")
+	return ctx, db, migrate
+}
+
+func TestMetricWidgetStoragePostgres(t *testing.T) {
+	ctx, db, migrate := newMetricWidgetTestDB(t)
 	repo := postgres.NewAccountDailyStatsStorage(db)
 	owner := domain.WithAuthClaims(ctx, domain.AuthClaims{CompanyID: 1, Role: domain.RoleOwner})
 	other := domain.WithAuthClaims(ctx, domain.AuthClaims{CompanyID: 2, Role: domain.RoleOwner})
@@ -106,7 +124,8 @@ func TestMetricWidgetStoragePostgres(t *testing.T) {
 	}
 	migrate("down")
 	var dropped bool
-	if err := db.GetContext(ctx, &dropped, `SELECT to_regclass('metric_widgets') IS NULL`); err != nil || !dropped {
+	if err := db.GetContext(ctx, &dropped, `SELECT to_regclass('metric_widgets') IS NULL AND
+		to_regclass('metric_notifications') IS NULL AND to_regclass('metric_notification_reads') IS NULL`); err != nil || !dropped {
 		t.Fatalf("down migration: %v, %v", dropped, err)
 	}
 	migrate("up")

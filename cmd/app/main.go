@@ -43,8 +43,39 @@ const (
 	// деградирует, а воркер индексации повторяет попытку.
 	searchStartupTimeout = 10 * time.Second
 	// searchIndexerInterval — период опроса outbox воркером индексации (RFC 09).
-	searchIndexerInterval = 5 * time.Second
+	searchIndexerInterval      = 5 * time.Second
+	metricNotificationInterval = 15 * time.Minute
 )
+
+type metricNotificationChecker interface {
+	CheckMetricNotifications(context.Context) (int, error)
+}
+
+func runMetricNotificationWorker(ctx context.Context, checker metricNotificationChecker, interval time.Duration) {
+	if checker == nil || interval <= 0 {
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	// Scan immediately and synchronously, so even a slow scan cannot overlap the next.
+	for ctx.Err() == nil {
+		checkCtx, cancel := context.WithTimeout(ctx, interval)
+		created, err := checker.CheckMetricNotifications(checkCtx)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			// Storage errors may include user data. Log only the outcome and count.
+			slog.Warn("Metric notification scan incomplete", "created", created, "timeout", errors.Is(err, context.DeadlineExceeded))
+		} else if created > 0 {
+			slog.Info("Metric notifications created", "created", created)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
 
 type noReplyAlertChecker interface {
 	CheckNoReplyAlerts(ctx context.Context) (int, error)
@@ -288,6 +319,9 @@ func run(ctx context.Context, args []string) error {
 
 	// Воркер AI-саммаризации запускается всегда: без AI Enqueue — no-op, Run просто ждёт отмены.
 	workers.Go(func() { summaryUsecase.Run(appCtx) })
+	workers.Go(func() {
+		runMetricNotificationWorker(appCtx, accountDailyStatsUsecase, metricNotificationInterval)
+	})
 	workers.Go(func() {
 		log.Printf("No-reply alert worker started (interval=%s)", cfg.Alerts.CheckInterval)
 		runNoReplyAlertWorker(appCtx, alertUsecase, cfg.Alerts.CheckInterval)
