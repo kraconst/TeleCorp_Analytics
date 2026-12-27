@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/kraconst/GO_server/internal/domain"
 	"github.com/kraconst/GO_server/internal/usecase"
@@ -104,6 +105,37 @@ func NewEmbeddingClient(baseURL, apiKey, model string, dimensions int, timeout t
 // EmbeddingModel возвращает имя модели для выбора порогов релевантности поиска.
 func (c *EmbeddingClient) EmbeddingModel() string { return c.model }
 
+// В одном пакете индексации бывают сообщения разных компаний. Повторы
+// распознанного значения скрываем только в пределах одного текста. Для
+// эмбеддингов не нужны ни обратный словарь, ни случайная часть метки.
+func protectEmbeddingInput(ctx context.Context, text string) (string, error) {
+	fields := []string{strings.TrimSpace(text)}
+	err := maskFields(ctx, fields, func(text string, spans []textSpan) string {
+		return replaceSensitiveSpans(text, spans, func(string) string { return concealedValue })
+	})
+	if errors.Is(err, errPseudonymisationLimit) {
+		return "", fmt.Errorf("%w: ai embeddings: %w", domain.ErrUnavailable, err)
+	}
+	if err != nil {
+		return "", fmt.Errorf("ai embeddings: %w", classifyTransportError(ctx, err))
+	}
+	// Сначала распознаём весь адрес или номер, даже если он пересекает границу.
+	return truncateRunes(fields[0], MaxEmbeddingInputRunes), nil
+}
+
+// EmbeddingQueryRedacted сообщает, что вместо запроса остались лишь
+// заменители и разделители. Близость таких векторов не указывает на совпадение.
+func (c *EmbeddingClient) EmbeddingQueryRedacted(ctx context.Context, query string) (bool, error) {
+	input, err := protectEmbeddingInput(ctx, query)
+	if err != nil {
+		return false, err
+	}
+	rest := strings.ReplaceAll(input, concealedValue, "")
+	return rest != input && !strings.ContainsFunc(rest, func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsNumber(r)
+	}), nil
+}
+
 // Embed возвращает по одному вектору на каждый текст в порядке входа.
 //
 // Пустой вход → пустой не-nil срез без запроса. Каждый текст обрезается по краям от
@@ -120,7 +152,10 @@ func (c *EmbeddingClient) Embed(ctx context.Context, texts []string) ([][]float3
 	}
 	inputs := make([]string, len(texts))
 	for i, text := range texts {
-		input := truncateRunes(strings.TrimSpace(text), MaxEmbeddingInputRunes)
+		input, err := protectEmbeddingInput(ctx, text)
+		if err != nil {
+			return nil, err
+		}
 		if input == "" {
 			return nil, fmt.Errorf("%w: ai embeddings: input %d is empty", domain.ErrValidation, i)
 		}

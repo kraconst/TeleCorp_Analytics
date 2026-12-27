@@ -172,7 +172,7 @@ func TestAnalyzeChat_NoAvailableTagsKeepsLegacyPrompt(t *testing.T) {
 
 func TestAnalyzeChat_AvailableTagsOverBudgetKeepCustomRules(t *testing.T) {
 	in := usecase.AnalyzeChatInput{
-		Messages:    []domain.Message{msg(41, domain.MessageDirectionIn, "Прошу вернуть оплату", baseTime)},
+		Messages:    []domain.Message{msg(41, domain.MessageDirectionIn, "Прошу вернуть оплату по ZX-71492", baseTime)},
 		CustomRules: []domain.AlertRule{{ID: 8, Revision: 2, Condition: "Запрос возврата", IsActive: true}},
 	}
 	for index := range 500 {
@@ -182,6 +182,7 @@ func TestAnalyzeChat_AvailableTagsOverBudgetKeepCustomRules(t *testing.T) {
 		}
 		in.AvailableTags = append(in.AvailableTags, domain.Tag{ID: int64(index + 1), Name: strings.Join(handles, " ")})
 	}
+	in.AvailableTags[len(in.AvailableTags)-1].Name = "Договор № ZX-71492"
 	response := analysisJSON(t, func(analysis map[string]any) {
 		analysis["matched_rules"] = json.RawMessage(`[{"rule_id":8,"message_index":1}]`)
 		analysis["suggested_tags"] = json.RawMessage(`[{"tag_id":1,"message_index":1}]`)
@@ -194,6 +195,9 @@ func TestAnalyzeChat_AvailableTagsOverBudgetKeepCustomRules(t *testing.T) {
 	}
 	sent := decodeSentRequest(t, server.lastRequest(t))
 	user := sent.Messages[1].Content
+	if strings.Contains(user, "ZX-71492") || !pseudonymToken.MatchString(user) {
+		t.Error("dropping the tag catalogue exposed a repeated contract number")
+	}
 	if server.calls.Load() != 1 || sent.Messages[0].Content != systemPrompt+customAlertInstructions ||
 		!strings.Contains(user, customAlertRulesHeading) || strings.Contains(user, availableTagsHeading) || strings.Contains(user, "@t0000") {
 		t.Error("fallback did not keep only the transcript and custom rules")

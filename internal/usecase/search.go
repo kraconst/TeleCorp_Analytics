@@ -350,6 +350,20 @@ func (u *SearchUsecase) fulltextHits(ctx context.Context, query string, filter d
 // vectorHits строит эмбеддинг запроса и выполняет kNN-запрос, каждый шаг — со своим таймаутом.
 func (u *SearchUsecase) vectorHits(ctx context.Context, query string, filter domain.MessageSearchFilter, k int) ([]domain.SearchHit, error) {
 	embedCtx, cancelEmbed := context.WithTimeout(ctx, searchQueryEmbedTimeout)
+	// Вектор одного заменителя одинаков для разных контактов. При таком
+	// запросе hybrid и auto используют только текстовую часть выдачи.
+	if guard, ok := u.embedder.(interface {
+		EmbeddingQueryRedacted(context.Context, string) (bool, error)
+	}); ok {
+		redacted, err := guard.EmbeddingQueryRedacted(embedCtx, query)
+		if err != nil || redacted {
+			cancelEmbed()
+			if err != nil {
+				return nil, searchBackendError(ctx, "protect search query", err)
+			}
+			return []domain.SearchHit{}, nil
+		}
+	}
 	vectors, err := u.embedder.Embed(embedCtx, []string{query})
 	cancelEmbed()
 	if err != nil {
@@ -420,6 +434,18 @@ func mergeSearchHitsRRF(hybrid bool, lists ...[]domain.SearchHit) []domain.Searc
 
 func searchSeparator(r rune) bool {
 	return r != '-' && r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
+}
+
+// Анализатор может вернуть совпадение только по домену или части адреса.
+func containsSearchAddress(text, address string) bool {
+	for field := range strings.FieldsFuncSeq(text, func(r rune) bool {
+		return searchSeparator(r) && !unicode.IsMark(r) && !strings.ContainsRune("@.!#$%&'*+/=?^{}\x60|~", r)
+	}) {
+		if strings.EqualFold(strings.TrimRight(field, ".!?"), address) {
+			return true
+		}
+	}
+	return false
 }
 
 // Проверяем исходный текст до обрезки сниппета. Код может быть частью
@@ -551,6 +577,11 @@ func (u *SearchUsecase) rankedResult(ctx context.Context, companyID int64, q dom
 		if mode == domain.SearchModeHybrid && len(lists) == 2 && len(lists[1]) > 0 {
 			candidates = hybridCandidates(u.embedder, q.Query, byID, lists[0], lists[1])
 		}
+		address := ""
+		if mode == domain.SearchModeHybrid && len(lists) == 2 && len(lists[1]) == 0 &&
+			strings.Contains(q.Query, "@") && !strings.ContainsFunc(q.Query, unicode.IsSpace) {
+			address = strings.Trim(q.Query, "<>()[],;: \".!?")
+		}
 		var exact func(string) bool
 		var hasCode bool
 		if hybrid || candidates != nil {
@@ -561,6 +592,9 @@ func (u *SearchUsecase) rankedResult(ctx context.Context, companyID int64, q dom
 		for _, hit := range ranked {
 			item, ok := byID[hit.MessageID]
 			if !ok {
+				continue
+			}
+			if address != "" && !containsSearchAddress(item.Snippet, address) {
 				continue
 			}
 			// Точные совпадения сохраняем и за пределами векторного top-k.

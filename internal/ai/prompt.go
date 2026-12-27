@@ -424,8 +424,15 @@ func buildUserContent(ctx context.Context, in usecase.AnalyzeChatInput, maxChars
 	for _, tag := range tags {
 		texts = append(texts, tag.Name)
 	}
-	if err := pseudonyms.mask(ctx, texts); err != nil {
+	end, err := pseudonyms.mask(ctx, texts, rulesEnd, conversationEnd)
+	if err != nil {
 		return "", analysisPromptContext{}, err
+	}
+	if end < len(texts) {
+		tags, prompt.tagIDs = nil, nil
+	}
+	if end < rulesEnd {
+		rules, prompt.ruleRevisions = nil, nil
 	}
 
 	if len(previous) != 0 {

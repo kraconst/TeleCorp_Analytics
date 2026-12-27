@@ -270,6 +270,29 @@ func TestAnalyzeChat_CustomRulesOverBudgetKeepBuiltinAnalysis(t *testing.T) {
 	if len(result.CustomMatches) != 0 || !reflect.DeepEqual(result.AlertTypes, []domain.AlertType{domain.AlertTypeUrgent}) {
 		t.Errorf("fallback returned unexpected alerts: %+v", result)
 	}
+	t.Run("discarded rule still protects unlabelled contract", func(t *testing.T) {
+		const number = "ZX-71492"
+		in.CustomRules[len(in.CustomRules)-1].Condition = "Договор № " + number + " или договор № ZX-99999"
+		in.Messages[0].Text = "Прошу вернуть оплату по " + number
+		client := pseudonymTestClient(t, testMaxChars, func(content string) map[string]string {
+			tokens := pseudonymToken.FindAllString(content, -1)
+			if len(tokens) != 1 || strings.Contains(content, number) || strings.Contains(content, customAlertRulesHeading) {
+				t.Error("discarded catalogue exposed an identifier or was still sent")
+				return nil
+			}
+			return map[string]string{"topic": tokens[0] + " / " + strings.Replace(tokens[0], "_000001", "_000002", 1)}
+		})
+		result, err := client.AnalyzeChat(context.Background(), in)
+		if err != nil || result.Topic != number+" / "+concealedValue {
+			t.Fatalf("only values in the protected transcript may be restored: %v", err)
+		}
+	})
+	in.Messages[0].Text = strings.Repeat("x", 25000)
+	_, err = client.AnalyzeChat(context.Background(), in)
+	assertErrClass(t, err, errClass{unavailable: true})
+	if server.calls.Load() != 1 {
+		t.Error("sent a provider request without budget to check catalogue identifiers")
+	}
 	in.Messages[0].Text = strings.Repeat("x", maxPseudonymisationInputBytes+1)
 	_, err = client.AnalyzeChat(context.Background(), in)
 	assertErrClass(t, err, errClass{unavailable: true})

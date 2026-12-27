@@ -300,6 +300,92 @@ func TestEmbed_BlankInputIsValidationWithoutRequest(t *testing.T) {
 	}
 }
 
+func TestEmbed_ProtectsDocumentsAndQueriesIndependently(t *testing.T) {
+	const message = "Меня зовут Анна Котова, ООО «Океаника», @auditlead. Договор № ZX-71492. Анна Котова ждёт ZX-71492. Почта alfa@example.test, телефон +7 999 123-45-67"
+	const plain = "  Океаника\n2026-12-27, возврат 7320 рублей  "
+	s := newStubServer(t, respondWith(http.StatusOK, embeddingsBody(t,
+		datum(0, testVector(1, 2)), datum(1, testVector(2, 2))), nil))
+	c := newTestEmbeddingClient(t, s.srv.URL, "bge-m3", 2, testTimeout)
+	texts := []string{message, plain}
+	if _, err := c.Embed(t.Context(), texts); err != nil {
+		t.Fatal(err)
+	}
+	var sent embeddingRequest
+	if err := json.Unmarshal(s.lastRequest(t).Body, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if texts[0] != message || texts[1] != plain || len(sent.Input) != 2 || sent.Input[1] != strings.TrimSpace(plain) {
+		t.Fatal("input mutated or masking crossed a document boundary")
+	}
+	for _, raw := range []string{"Анна", "Котова", "Океаника", "auditlead", "ZX-71492", "alfa", "999", "PS_"} {
+		if strings.Contains(sent.Input[0], raw) {
+			t.Fatal("embedding input contains sensitive data or a random token")
+		}
+	}
+	if strings.Count(sent.Input[0], concealedValue) != 8 {
+		t.Error("expected stable placeholders including repeats")
+	}
+	q := newStubServer(t, respondWith(http.StatusOK, embeddingsBody(t, datum(0, testVector(1, 2))), nil))
+	client := newTestEmbeddingClient(t, q.srv.URL, "bge-m3", 2, testTimeout)
+	if _, err := client.Embed(t.Context(), []string{message}); err != nil {
+		t.Fatal(err)
+	}
+	var query embeddingRequest
+	if err := json.Unmarshal(q.lastRequest(t).Body, &query); err != nil {
+		t.Fatal(err)
+	}
+	if len(query.Input) != 1 || query.Input[0] != sent.Input[0] {
+		t.Error("query and document have different protected representations")
+	}
+}
+
+func TestEmbed_ProtectsBeforeTruncationAndFailsClosed(t *testing.T) {
+	s := newStubServer(t, respondWith(http.StatusOK, embeddingsBody(t, datum(0, testVector(1, 2))), nil))
+	c := newTestEmbeddingClient(t, s.srv.URL, "bge-m3", 2, testTimeout)
+	prefix := strings.Repeat("я", MaxEmbeddingInputRunes-10) + " "
+	if _, err := c.Embed(t.Context(), []string{prefix + "confidential@example.test"}); err != nil {
+		t.Fatal(err)
+	}
+	var sent embeddingRequest
+	if err := json.Unmarshal(s.lastRequest(t).Body, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent.Input) != 1 || sent.Input[0] != prefix+concealedValue {
+		t.Error("truncation exposed part of an email address")
+	}
+	tooLarge := inputMarker + strings.Repeat("a", maxPseudonymisationInputBytes)
+	if _, err := c.Embed(t.Context(), []string{"first", tooLarge}); !errors.Is(err, domain.ErrUnavailable) {
+		t.Fatalf("expected unavailable, got %v", err)
+	} else {
+		assertNoInputLeak(t, err)
+	}
+	if s.calls.Load() != 1 {
+		t.Error("oversized batch must not be sent")
+	}
+}
+
+func TestEmbeddingQueryRedacted(t *testing.T) {
+	s := newStubServer(t, respondWith(http.StatusOK, embeddingsBody(t), nil))
+	c := newTestEmbeddingClient(t, s.srv.URL, "bge-m3", 2, testTimeout)
+	for query, want := range map[string]bool{
+		"user@example.test":              true,
+		"+7 999 123-45-67":               true,
+		"(@auditlead)":                   true,
+		"@auditlead, user@example.test!": true,
+		"возврат user@example.test":      false,
+		"@auditlead 7320":                false,
+		"поиск":                          false,
+		"?!":                             false,
+	} {
+		if got, err := c.EmbeddingQueryRedacted(t.Context(), query); err != nil || got != want {
+			t.Errorf("EmbeddingQueryRedacted(%q) = %v, %v; want %v", query, got, err, want)
+		}
+	}
+	if s.calls.Load() != 0 {
+		t.Error("redaction check should not call the provider")
+	}
+}
+
 func TestEmbed_TruncatesLongInputsByRunes(t *testing.T) {
 	long := strings.Repeat("я", MaxEmbeddingInputRunes+500) // 2 байта на символ: обрезка по байтам испортила бы UTF-8
 	exact := strings.Repeat("ё", MaxEmbeddingInputRunes)

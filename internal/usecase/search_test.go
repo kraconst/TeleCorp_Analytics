@@ -163,13 +163,19 @@ func (s *searchIndexStub) SearchVector(ctx context.Context, vector []float32, f 
 }
 
 type searchEmbedderStub struct {
-	model   string
-	embedFn func(ctx context.Context, texts []string) ([][]float32, error)
-	calls   int
-	texts   [][]string
+	model        string
+	redacted     bool
+	redactionErr error
+	embedFn      func(ctx context.Context, texts []string) ([][]float32, error)
+	calls        int
+	texts        [][]string
 }
 
 func (s *searchEmbedderStub) EmbeddingModel() string { return s.model }
+
+func (s *searchEmbedderStub) EmbeddingQueryRedacted(context.Context, string) (bool, error) {
+	return s.redacted, s.redactionErr
+}
 
 func (s *searchEmbedderStub) Embed(ctx context.Context, texts []string) ([][]float32, error) {
 	s.calls++
@@ -652,6 +658,57 @@ func TestSearchHybridShortExactMatchWithoutBonus(t *testing.T) {
 	res, err := f.usecase().Search(searchOwnerCtx(t), searchCompanyID, domain.MessageSearchQuery{Query: "ндс", Mode: domain.SearchModeHybrid})
 	if err != nil || len(res.Items) != 1 || res.Items[0].MessageID != 2 || !searchAlmostEqual(res.Items[0].Score, 0.25/3) {
 		t.Fatalf("expected only whole word outside vector top-k without RRF bonus: %+v, %v", res, err)
+	}
+}
+
+func TestSearchRedactedContact(t *testing.T) {
+	for _, mode := range []domain.SearchMode{domain.SearchModeVector, domain.SearchModeHybrid, domain.SearchModeAuto} {
+		t.Run(string(mode), func(t *testing.T) {
+			f := newSearchFixture(true, true)
+			f.embedder.redacted = true
+			f.index.fulltextFn = func(context.Context, string, domain.MessageSearchFilter, int) ([]domain.SearchHit, error) {
+				return searchHits(1, 2, 3, 4, 5, 6), nil
+			}
+			f.repo.personalIDs = []int64{503}
+			f.repo.loadItemsFn = searchDB(
+				searchRow(1, 101, 501, "other@example.test"),
+				searchRow(2, 101, 502, "Почта: Lead@example.test"),
+				searchRow(3, 101, 503, "Личное: lead@example.test"),
+				searchRow(4, 201, 504, "Чужое: lead@example.test"),
+				searchRow(5, 101, 505, "backup.lead@example.test"),
+				searchRow(6, 101, 506, "lead@example.test.invalid"),
+			)
+			q := domain.MessageSearchQuery{Mode: mode, Query: "lead@example.test"}
+			res, err := f.usecase().Search(searchManagerCtx(t, 11), searchCompanyID, q)
+			wantMode, wantIDs := domain.SearchModeHybrid, []int64{2}
+			if mode == domain.SearchModeVector {
+				wantMode, wantIDs = domain.SearchModeVector, nil
+			}
+			if err != nil || res.ModeUsed != wantMode || res.Degraded || res.Items == nil || !slices.Equal(searchItemIDs(res.Items), wantIDs) {
+				t.Fatalf("result = %+v, err = %v", res, err)
+			}
+			if f.embedCalls() != 0 || f.index.vectorCalls != 0 {
+				t.Fatal("redacted query must not reach embeddings or kNN")
+			}
+		})
+	}
+}
+
+func TestSearchRedactionError(t *testing.T) {
+	for _, mode := range []domain.SearchMode{domain.SearchModeVector, domain.SearchModeHybrid, domain.SearchModeAuto} {
+		f := newSearchFixture(true, true)
+		f.embedder.redactionErr = domain.ErrUnavailable
+		res, err := f.usecase().Search(searchOwnerCtx(t), searchCompanyID, domain.MessageSearchQuery{Mode: mode, Query: "текст"})
+		if mode == domain.SearchModeAuto {
+			if err != nil || !res.Degraded || res.ModeUsed != domain.SearchModeFulltext {
+				t.Fatalf("auto result = %+v, err = %v", res, err)
+			}
+		} else if !errors.Is(err, domain.ErrUnavailable) {
+			t.Fatalf("%s error = %v", mode, err)
+		}
+		if f.embedCalls() != 0 || f.index.vectorCalls != 0 {
+			t.Fatal("query sent after redaction failure")
+		}
 	}
 }
 

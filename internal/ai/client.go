@@ -139,32 +139,17 @@ func (c *Client) AnalyzeChat(ctx context.Context, in usecase.AnalyzeChatInput) (
 	if err != nil {
 		return nil, fmt.Errorf("%w: ai: cannot prepare protected request", domain.ErrUnavailable)
 	}
-	hadTags, hadRules := len(in.AvailableTags) != 0, len(in.CustomRules) != 0
 	userContent, prompt, err := buildUserContent(ctx, in, c.maxChars, pseudonyms)
-	for errors.Is(err, errPseudonymisationLimit) {
-		// Optional catalogues must not interrupt analysis of a usable transcript.
-		// Restart with an empty dictionary so discarded entries have no influence.
-		switch {
-		case len(in.AvailableTags) != 0:
-			in.AvailableTags = nil
-		case len(in.CustomRules) != 0:
-			in.CustomRules = nil
-		default:
-			return nil, fmt.Errorf("%w: %w", domain.ErrUnavailable, err)
-		}
-		pseudonyms, err = newPseudonymiser()
-		if err != nil {
-			return nil, fmt.Errorf("%w: ai: cannot prepare protected request", domain.ErrUnavailable)
-		}
-		userContent, prompt, err = buildUserContent(ctx, in, c.maxChars, pseudonyms)
+	if errors.Is(err, errPseudonymisationLimit) {
+		return nil, fmt.Errorf("%w: %w", domain.ErrUnavailable, err)
 	}
 	if err != nil {
 		return nil, classifyTransportError(ctx, err)
 	}
-	if hadTags && len(in.AvailableTags) == 0 {
+	if len(in.AvailableTags) != 0 && prompt.tagIDs == nil {
 		log.Print("ai: tag suggestions skipped because the pseudonymisation limit was exceeded")
 	}
-	if hadRules && len(in.CustomRules) == 0 {
+	if len(in.CustomRules) != 0 && prompt.ruleRevisions == nil {
 		log.Print("ai: custom alert evaluation skipped because the pseudonymisation limit was exceeded")
 	}
 	system := systemPrompt

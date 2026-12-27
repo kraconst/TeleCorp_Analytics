@@ -91,20 +91,36 @@ func (p *pseudonymiser) token(value string) string {
 
 // mask discovers labelled values before scanning for their exact standalone repeats in all fields.
 // Masking happens before line folding, because the phone rules distinguish line breaks from spaces.
-func (p *pseudonymiser) mask(ctx context.Context, texts []string) error {
+func (p *pseudonymiser) mask(ctx context.Context, texts []string, fallbackEnds ...int) (int, error) {
+	return maskFieldPrefix(ctx, texts, func(text string, spans []textSpan) string {
+		return flattenLines.Replace(p.maskSpans(text, spans))
+	}, fallbackEnds...)
+}
+
+// maskFields shares detected values only within one protection scope.
+func maskFields(ctx context.Context, texts []string, replace func(string, []textSpan) string) error {
+	_, err := maskFieldPrefix(ctx, texts, replace)
+	return err
+}
+
+// Optional catalogues may be omitted from the payload but still identify
+// sensitive values repeated without labels in the transcript. Discover once,
+// then scan only the longest permitted prefix for repeats.
+func maskFieldPrefix(ctx context.Context, texts []string, replace func(string, []textSpan) string, fallbackEnds ...int) (int, error) {
 	totalBytes := 0
 	for _, text := range texts {
 		if len(text) > maxPseudonymisationInputBytes-totalBytes {
-			return errPseudonymisationLimit
+			return 0, errPseudonymisationLimit
 		}
 		totalBytes += len(text)
 	}
 
 	spans := make([][]textSpan, len(texts))
 	known := make(map[string]struct{})
+	end := len(texts)
 	for i, text := range texts {
 		if err := ctx.Err(); err != nil {
-			return err
+			return 0, err
 		}
 		text = pseudonymToken.ReplaceAllString(text, concealedValue)
 		texts[i] = text
@@ -113,21 +129,29 @@ func (p *pseudonymiser) mask(ctx context.Context, texts []string) error {
 			known[text[span.start:span.end]] = struct{}{}
 		}
 		// Division avoids overflowing for an unusually large input.
-		if totalBytes != 0 && len(known) > maxPseudonymisationScan/totalBytes {
-			return errPseudonymisationLimit
+		for totalBytes != 0 && len(known) > maxPseudonymisationScan/totalBytes {
+			if len(fallbackEnds) == 0 {
+				return 0, errPseudonymisationLimit
+			}
+			next := fallbackEnds[0]
+			fallbackEnds = fallbackEnds[1:]
+			for _, omitted := range texts[next:end] {
+				totalBytes -= len(omitted)
+			}
+			end = next
 		}
 	}
 
-	for i, text := range texts {
+	for i, text := range texts[:end] {
 		for value := range known {
 			if err := ctx.Err(); err != nil {
-				return err
+				return 0, err
 			}
 			spans[i] = appendLiteralSpans(spans[i], text, value)
 		}
-		texts[i] = flattenLines.Replace(p.maskSpans(text, spans[i]))
+		texts[i] = replace(text, spans[i])
 	}
-	return nil
+	return end, nil
 }
 
 func detectSensitiveSpans(text string) []textSpan {
@@ -181,6 +205,10 @@ func wordRune(r rune) bool {
 }
 
 func (p *pseudonymiser) maskSpans(text string, spans []textSpan) string {
+	return replaceSensitiveSpans(text, spans, p.token)
+}
+
+func replaceSensitiveSpans(text string, spans []textSpan, replacement func(string) string) string {
 	if len(spans) == 0 {
 		return text
 	}
@@ -195,7 +223,7 @@ func (p *pseudonymiser) maskSpans(text string, spans []textSpan) string {
 			i++
 		}
 		out.WriteString(text[last:span.start])
-		out.WriteString(p.token(text[span.start:span.end]))
+		out.WriteString(replacement(text[span.start:span.end]))
 		last = span.end
 	}
 	out.WriteString(text[last:])
