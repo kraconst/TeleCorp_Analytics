@@ -37,6 +37,14 @@ func newTestEmbeddingClient(t *testing.T, baseURL, model string, dims int, timeo
 	return c
 }
 
+func TestEmbeddingClientEmbeddingModel(t *testing.T) {
+	const model = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+	c := newTestEmbeddingClient(t, "http://127.0.0.1:11434/v1", " "+model+" ", 384, time.Second)
+	if c.EmbeddingModel() != model {
+		t.Error("EmbeddingModel must return only the trimmed model name")
+	}
+}
+
 // testVector — детерминированный вектор длины dims, различимый по seed.
 func testVector(seed, dims int) []float32 {
 	v := make([]float32, dims)

@@ -101,6 +101,9 @@ func NewEmbeddingClient(baseURL, apiKey, model string, dimensions int, timeout t
 	}, nil
 }
 
+// EmbeddingModel возвращает имя модели для выбора порогов релевантности поиска.
+func (c *EmbeddingClient) EmbeddingModel() string { return c.model }
+
 // Embed возвращает по одному вектору на каждый текст в порядке входа.
 //
 // Пустой вход → пустой не-nil срез без запроса. Каждый текст обрезается по краям от

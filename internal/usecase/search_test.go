@@ -1,6 +1,7 @@
 package usecase_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -162,10 +163,13 @@ func (s *searchIndexStub) SearchVector(ctx context.Context, vector []float32, f 
 }
 
 type searchEmbedderStub struct {
+	model   string
 	embedFn func(ctx context.Context, texts []string) ([][]float32, error)
 	calls   int
 	texts   [][]string
 }
+
+func (s *searchEmbedderStub) EmbeddingModel() string { return s.model }
 
 func (s *searchEmbedderStub) Embed(ctx context.Context, texts []string) ([][]float32, error) {
 	s.calls++
@@ -632,6 +636,88 @@ func TestSearchHybridExactMatch(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestSearchHybridShortExactMatchWithoutBonus(t *testing.T) {
+	f := newSearchFixture(true, true)
+	f.embedder.model = "bge-m3"
+	f.repo.loadItemsFn = searchDB(
+		searchRow(1, 101, 501, "НДС20"),
+		searchRow(2, 101, 502, "Цена с НДС"),
+	)
+	f.index.vectorFn = func(context.Context, []float32, domain.MessageSearchFilter, int) ([]domain.SearchHit, error) {
+		return []domain.SearchHit{{MessageID: 1, Score: 0.5}}, nil
+	}
+	res, err := f.usecase().Search(searchOwnerCtx(t), searchCompanyID, domain.MessageSearchQuery{Query: "ндс", Mode: domain.SearchModeHybrid})
+	if err != nil || len(res.Items) != 1 || res.Items[0].MessageID != 2 || !searchAlmostEqual(res.Items[0].Score, 0.25/3) {
+		t.Fatalf("expected only whole word outside vector top-k without RRF bonus: %+v, %v", res, err)
+	}
+}
+
+func TestSearchHybridRelevance(t *testing.T) {
+	const mini = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+	for _, tc := range []struct {
+		name, model, query string
+		mode               domain.SearchMode
+		fulltext           []int64
+		scores             []float64
+		want               []int64
+	}{
+		{"auto rejects weak tail", "bge-m3", "возврат денег", domain.SearchModeAuto, nil, []float64{.812, .746}, []int64{1}},
+		{"nothing relevant", "BAAI/bge-m3", "вечеринка", domain.SearchModeHybrid, nil, []float64{.691, .684}, nil},
+		{"weak short query after ACL", "bge-m3", "субботняя вечеринка", domain.SearchModeHybrid, []int64{4}, []float64{.802, .785, .65, .98}, nil},
+		{"weak one word", mini, "вечеринка", domain.SearchModeAuto, nil, []float64{.745, .701}, nil},
+		{"confident short query", "bge-m3", "рекламация", domain.SearchModeHybrid, nil, []float64{.80, .75}, []int64{1}},
+		{"long query", "bge-m3", "возврат за неисправность", domain.SearchModeHybrid, nil, []float64{.802, .785}, []int64{1, 2}},
+		{"single candidate", mini, "рекламация", domain.SearchModeHybrid, nil, []float64{.71}, []int64{1}},
+		{"exact short query", mini, "смена пароля", domain.SearchModeHybrid, nil, []float64{.745, .701}, []int64{2}},
+		{"strong short query", "bge-m3", "возврат", domain.SearchModeHybrid, nil, []float64{.82, .81}, []int64{1, 2}},
+		{"close neighbours after ACL", "bge-m3:latest", "рекламация", domain.SearchModeHybrid, nil, []float64{.88, .82, .819, .99}, []int64{1, 2}},
+		{"shared leader after ACL", "bge-m3", "брак из-за доставки", domain.SearchModeHybrid, []int64{4, 1, 2}, []float64{.75, .749, .68, .99}, []int64{1}},
+		{"short shared leader without tolerance", mini, "северное сияние", domain.SearchModeHybrid, []int64{3}, []float64{.50, .48, .694}, nil},
+		{"only shared leader has tolerance", mini, "возврат денег покупателю", domain.SearchModeAuto, []int64{1, 2}, []float64{.69, .68}, []int64{1}},
+		{"shared leader at floor minus tolerance", mini, "возврат денег покупателю", domain.SearchModeHybrid, []int64{1}, []float64{.67}, []int64{1}},
+		{"below shared leader tolerance", "bge-m3", "возврат денег покупателю", domain.SearchModeHybrid, []int64{1}, []float64{.749}, nil},
+		{"different leaders", "bge-m3", "возврат денег покупателю", domain.SearchModeHybrid, []int64{2, 1}, []float64{.77, .76}, nil},
+		{"shared leader with wrong code", "bge-m3", "где заказ ТН-123", domain.SearchModeHybrid, []int64{1}, []float64{.77}, nil},
+		{"MiniLM floor and gap", mini, "рекламация", domain.SearchModeHybrid, nil, []float64{.79, .73, .71}, []int64{1, 2}},
+		{"MiniLM no match", "paraphrase-multilingual-MiniLM-L12-v2", "вечеринка", domain.SearchModeHybrid, nil, []float64{.699, .68}, nil},
+		{"weak exact and missing vector", "bge-m3", "смена пароля", domain.SearchModeHybrid, []int64{3, 2}, []float64{.64}, []int64{2}},
+		{"exact before snippet", "bge-m3", "смена пароля", domain.SearchModeHybrid, nil, []float64{.64, .60}, []int64{2}},
+		{"code rejects near match", "bge-m3", "где ТН-123?", domain.SearchModeHybrid, []int64{1, 3}, []float64{.96, .95, .40}, []int64{3}},
+		{"no matching code", "bge-m3", "ТН-124", domain.SearchModeAuto, []int64{1}, []float64{.96, .95}, nil},
+		{"unknown model unchanged", "other", "вечеринка", domain.SearchModeHybrid, nil, []float64{.53, .50}, []int64{1, 2}},
+		{"no vectors", "bge-m3", "рекламация", domain.SearchModeHybrid, []int64{2, 1}, nil, []int64{2, 1}},
+		{"vector unchanged", "bge-m3", "вечеринка", domain.SearchModeVector, nil, []float64{.53, .50}, []int64{1, 2}},
+		{"fulltext unchanged", "bge-m3", "рекламация", domain.SearchModeFulltext, []int64{2, 1}, nil, []int64{2, 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSearchFixture(true, true)
+			f.embedder.model = tc.model
+			f.repo.personalIDs = []int64{504}
+			f.repo.loadItemsFn = searchDB(
+				searchRow(1, 101, 501, "Возврат за бракованный товар ТН-1234"),
+				searchRow(2, 101, 502, strings.Repeat("я", domain.SearchSnippetRunes)+" смена пароля"),
+				searchRow(3, 101, 503, "ТН-123 передана в доставку у северных ворот"),
+				searchRow(4, 101, 504, "Личный чат"),
+			)
+			f.index.fulltextFn = func(context.Context, string, domain.MessageSearchFilter, int) ([]domain.SearchHit, error) {
+				return searchHits(tc.fulltext...), nil
+			}
+			f.index.vectorFn = func(context.Context, []float32, domain.MessageSearchFilter, int) ([]domain.SearchHit, error) {
+				hits := make([]domain.SearchHit, len(tc.scores))
+				for i, score := range tc.scores {
+					hits[i] = domain.SearchHit{MessageID: int64(i + 1), Score: score}
+				}
+				slices.SortFunc(hits, func(a, b domain.SearchHit) int { return cmp.Compare(b.Score, a.Score) })
+				return hits, nil
+			}
+			res, err := f.usecase().Search(searchOwnerCtx(t), searchCompanyID, domain.MessageSearchQuery{Query: tc.query, Mode: tc.mode})
+			if err != nil || res.Items == nil || !slices.Equal(searchItemIDs(res.Items), tc.want) {
+				t.Fatalf("got %+v, %v, want IDs %v", res, err, tc.want)
+			}
+		})
 	}
 }
 
