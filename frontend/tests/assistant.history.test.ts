@@ -67,12 +67,13 @@ describe('assistant history', () => {
     expect(stored()).toBeNull();
   });
 
-  const valid = { version: 1, owner: OWNER, exchanges: [exchange(0)] };
+  const valid = { version: 2, owner: OWNER, exchanges: [exchange(0)] };
   const card = exchange(0).chats[0];
   it.each([
     ['invalid JSON', '{'],
     ['null', 'null'],
-    ['another version', JSON.stringify({ ...valid, version: 2 })],
+    ['legacy history without complete sources', JSON.stringify({ ...valid, version: 1 })],
+    ['invalid inherited ids', JSON.stringify({ ...valid, exchanges: [exchange(0, { inheritedChatIds: [1.5] })] })],
     ['no exchanges', JSON.stringify({ ...valid, exchanges: undefined })],
     ['a null exchange', JSON.stringify({ ...valid, exchanges: [null] })],
     ['a non-string answer', JSON.stringify({ ...valid, exchanges: [{ ...exchange(0), answer: 1 }] })],
@@ -98,6 +99,17 @@ describe('assistant history', () => {
     const long = 'а'.repeat(MAX_STORED_CHARS / 2);
     expect(limitExchanges([exchange(0, { answer: long }), exchange(1, { answer: long }), exchange(2)]).map(({ id }) => id)).toEqual([1, 2]);
     expect(limitExchanges([exchange(0), exchange(1, { answer: long.repeat(3) })]).map(({ id }) => id)).toEqual([1]);
+  });
+
+  it('keeps dependencies on evicted chats across repeated truncation and reload', () => {
+    const followUp = exchange(1, { chats: [], answer: 'а'.repeat(MAX_STORED_CHARS) });
+    const kept = limitExchanges([...limitExchanges([exchange(0), followUp]), exchange(2, { chats: [] })]);
+    expect(kept).toHaveLength(1);
+    expect(kept[0].chats).toEqual([]);
+    saveAssistantHistory(OWNER, kept);
+    expect(loadAssistantHistory(OWNER)[0].inheritedChatIds).toEqual([42]);
+    excludePersonalChatFromHistory(OWNER, 42);
+    expect(stored()).toBeNull();
   });
 
   it('builds turns oldest first, starting with the user, with role and content only', () => {

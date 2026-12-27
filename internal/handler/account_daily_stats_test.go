@@ -111,6 +111,37 @@ func TestHandler_GetDashboard_WithUsecase(t *testing.T) {
 	}
 }
 
+func TestHandler_GetDashboard_InclusiveRange(t *testing.T) {
+	for _, tc := range []struct{ name, query, first, last string }{
+		{"default", "", "", ""},
+		{"to only", "?to=2026-03-01", "2026-01-31", "2026-03-01"},
+		{"explicit 31 dates", "?from=2026-01-01&to=2026-01-31", "2026-01-01", "2026-01-31"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var first, last time.Time
+			repo := &mockDailyStatsRepoForHandler{
+				getDashboardFunc: func(_ context.Context, _ int64, from, to time.Time) (*domain.DashboardStats, error) {
+					first, last = from, to
+					return &domain.DashboardStats{}, nil
+				},
+			}
+			r := setupStatsTestRouter(usecase.NewAccountDailyStatsUsecase(repo, nil))
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/analytics/dashboard"+tc.query, nil))
+			if w.Code != http.StatusOK || last.IsZero() {
+				t.Fatalf("expected dashboard query, status %d, last %v", w.Code, last)
+			}
+			if tc.query == "" {
+				if last.Sub(first) != 29*24*time.Hour {
+					t.Errorf("expected 30 inclusive dates, got %v through %v", first, last)
+				}
+			} else if first.Format(time.DateOnly) != tc.first || last.Format(time.DateOnly) != tc.last {
+				t.Errorf("got %v through %v, want %s through %s", first, last, tc.first, tc.last)
+			}
+		})
+	}
+}
+
 func TestHandler_GetDashboard_InvalidDates(t *testing.T) {
 	r := setupStatsTestRouter(nil)
 

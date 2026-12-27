@@ -1469,10 +1469,15 @@ func parseDateRange(fromStr, toStr string) (time.Time, time.Time, error) {
 }
 
 func (h *Handler) GetDashboard(c *gin.Context) {
-	from, to, err := parseDateRange(c.Query("from"), c.Query("to"))
+	fromStr := c.Query("from")
+	from, to, err := parseDateRange(fromStr, c.Query("to"))
 	if err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
+	}
+	if fromStr == "" {
+		// Как в get_dashboard_stats, 30 дат включают последний день периода.
+		from = to.AddDate(0, 0, 1-30)
 	}
 
 	companyID, err := h.requestCompany(c)

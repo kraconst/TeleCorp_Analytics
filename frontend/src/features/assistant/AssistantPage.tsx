@@ -20,6 +20,7 @@ import {
   limitExchanges,
   loadAssistantHistory,
   saveAssistantHistory,
+  sourceChatIds,
   toAssistantTurns,
   type AssistantExchange,
 } from './history';
@@ -29,7 +30,7 @@ const MAX_QUESTION_LENGTH = 2000;
 // A colleague may have confirmed a tag or reassigned an account in another session.
 // Recheck the cited conversations against the server before replaying any answer.
 async function currentHistory(companyId: number, exchanges: AssistantExchange[], signal: AbortSignal) {
-  const ids = [...new Set(exchanges.flatMap((exchange) => exchange.chats.map((chat) => chat.id)))];
+  const ids = [...new Set(exchanges.flatMap(sourceChatIds))];
   for (let i = 0; i < ids.length; i += 6) {
     const hidden = await Promise.all(ids.slice(i, i + 6).map(async (id) => {
       try {
@@ -39,7 +40,7 @@ async function currentHistory(companyId: number, exchanges: AssistantExchange[],
         throw error;
       }
     }));
-    const first = exchanges.findIndex((exchange) => exchange.chats.some((chat) => hidden.includes(chat.id)));
+    const first = exchanges.findIndex((exchange) => sourceChatIds(exchange).some((id) => hidden.includes(id)));
     if (first >= 0) return exchanges.slice(0, first);
   }
   return exchanges;
@@ -132,7 +133,10 @@ export function AssistantPage() {
 }
 
 function AssistantDialog({ owner, companyId }: { owner: string; companyId: number }) {
-  const [exchanges, setExchanges] = useState(() => loadAssistantHistory(owner));
+  const [exchanges, setExchanges] = useState<AssistantExchange[]>([]);
+  const [restore, setRestore] = useState<'checking' | 'failed' | 'ready'>(() =>
+    loadAssistantHistory(owner).length ? 'checking' : 'ready',
+  );
   const [draft, setDraft] = useState('');
   // The question without an answer yet: it is being processed, or it failed and can be repeated.
   const [current, setCurrent] = useState<{ question: string; error: string | null } | null>(null);
@@ -158,6 +162,24 @@ function AssistantDialog({ owner, companyId }: { owner: string; companyId: numbe
   useEffect(() => () => request.current?.abort(), []);
 
   useEffect(() => {
+    if (restore !== 'checking') return;
+    const controller = new AbortController();
+    const generation = assistantHistoryGeneration();
+    const stored = loadAssistantHistory(owner);
+    void currentHistory(companyId, stored, controller.signal).then((history) => {
+      if (controller.signal.aborted) return;
+      if (generation === assistantHistoryGeneration()) {
+        if (history !== stored) saveAssistantHistory(owner, history);
+        setExchanges(history);
+      }
+      setRestore('ready');
+    }).catch(() => {
+      if (!controller.signal.aborted) setRestore('failed');
+    });
+    return () => controller.abort();
+  }, [companyId, owner, restore]);
+
+  useEffect(() => {
     const latest = feed.current?.lastElementChild;
     if (feed.current && latest instanceof HTMLElement) {
       // Only new messages scroll smoothly. index.css turns this off for prefers-reduced-motion.
@@ -177,7 +199,12 @@ function AssistantDialog({ owner, companyId }: { owner: string; companyId: numbe
     field.current?.focus();
     try {
       const history = await currentHistory(companyId, exchanges, controller.signal);
-      if (controller.signal.aborted || generation !== assistantHistoryGeneration()) return;
+      if (controller.signal.aborted) return;
+      if (generation !== assistantHistoryGeneration()) {
+        setCurrent(null);
+        setExchanges([]);
+        return;
+      }
       if (history !== exchanges) {
         setExchanges(history);
         saveAssistantHistory(owner, history);
@@ -236,6 +263,20 @@ function AssistantDialog({ owner, companyId }: { owner: string; companyId: numbe
     event.preventDefault();
     sendDraft();
   };
+
+  if (restore === 'checking') return <LoadingState label="Проверяем доступ к истории диалога…" />;
+  if (restore === 'failed') {
+    return (
+      <div className="space-y-3 p-4">
+        <ErrorState
+          title="Не удалось проверить доступ к истории диалога"
+          description="Повторите проверку или очистите диалог, чтобы начать новый."
+          onRetry={() => setRestore('checking')}
+        />
+        <Button variant="ghost" onClick={() => { clear(); setRestore('ready'); }}>Очистить диалог</Button>
+      </div>
+    );
+  }
 
   return (
     <section className="flex h-full min-h-0 flex-col" aria-label="Диалог с AI-помощником">
