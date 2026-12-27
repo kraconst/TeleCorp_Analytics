@@ -47,11 +47,9 @@ func (u *AccountDailyStatsUsecase) MetricHistory(ctx context.Context, companyID 
 	if !ok {
 		return nil, errors.New("metric history repository is not configured")
 	}
-	var filters domain.MetricFilters
-	if input.Filters != nil {
-		filters = *input.Filters
-	}
-	_, alerts := input.metricKeys()[domain.MetricAlertsCount]
+	keys := input.metricKeys()
+	filters := input.eventFilters(keys)
+	_, alerts := keys[domain.MetricAlertsCount]
 	queryCtx, cancel := context.WithTimeout(ctx, metricPreviewTimeout)
 	defer cancel()
 	rows, err := repo.GetMetricHistory(queryCtx, companyID, input.From, input.To, input.GroupBy, filters, alerts)

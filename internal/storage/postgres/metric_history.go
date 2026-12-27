@@ -30,6 +30,7 @@ const eventHistorySQL = metricEligibleEventsSQL + `
         COUNT(*) FILTER (WHERE e.kind = 'contact') AS new_contacts,
         COUNT(e.duration) AS response_count,
         COALESCE(AVG(EXTRACT(EPOCH FROM e.duration)), 0)::float8 AS avg_response_seconds,
+        COALESCE(MAX(EXTRACT(EPOCH FROM e.duration)), 0)::float8 AS max_response_seconds,
         COUNT(*) FILTER (WHERE e.kind = 'alert') AS alerts_count
  FROM eligible e CROSS JOIN bounds b
  WHERE $11 OR COALESCE(cardinality($10), 0) = 0 OR EXISTS (
@@ -50,14 +51,14 @@ func (s *AccountDailyStatsStorage) GetMetricHistory(ctx context.Context, company
 		AverageNS time.Duration `db:"average_ns"`
 	}
 	start, end := from.Format(time.DateOnly), to.Format(time.DateOnly)
-	dashboard := groupBy == "none" && !alerts && len(filters.AccountIDs) == 0 && len(filters.EmployeeIDs) == 0 &&
+	dashboard := groupBy == "none" && !alerts && !filters.IncludeMaxResponse && len(filters.AccountIDs) == 0 && len(filters.EmployeeIDs) == 0 &&
 		len(filters.Statuses) == 0 && len(filters.TagIDs) == 0 && len(filters.AlertTypes) == 0
 	var err error
 	if dashboard {
 		err = s.db.SelectContext(ctx, &rows, dashboardHistorySQL, companyID, start, end, nil)
 	} else {
 		err = s.db.SelectContext(ctx, &rows, eventHistorySQL, companyID, start, end, filters.AccountIDs,
-			filters.EmployeeIDs, groupBy, false, filters.Statuses, filters.TagIDs, filters.AlertTypes, alerts, "")
+			filters.EmployeeIDs, groupBy, false, filters.Statuses, filters.TagIDs, filters.AlertTypes, alerts, "", false)
 	}
 	if err != nil {
 		return nil, mapPgError(fmt.Errorf("get metric history: %w", err))

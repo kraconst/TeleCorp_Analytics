@@ -66,6 +66,11 @@ func TestMetricChatsPostgres(t *testing.T) {
 		}
 	}
 	check("none", "", domain.MetricAvgResponseTime, 301)
+	check("none", "", domain.MetricMaxResponseTime, 301)
+	check("employee", "1", domain.MetricMaxResponseTime)
+	check("employee", "3", domain.MetricMaxResponseTime, 301)
+	check("none", "", domain.MetricOverdueShare, 301, 302, 304)
+	check("employee", "3", domain.MetricTotalChats, 301)
 	check("none", "", domain.MetricMessagesOut, 301, 304)
 	check("none", "", domain.MetricNewContacts, 301, 302)
 	check("none", "", domain.MetricActiveChats, 301, 302)
@@ -102,6 +107,7 @@ func TestMetricChatsPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("none", "", domain.MetricActiveChats, 301)
+	check("none", "", domain.MetricTotalChats, 301, 302, 304)
 	check("tag", "", domain.MetricActiveChats, 301, 304)
 	if _, err := db.ExecContext(ctx, `DELETE FROM messages WHERE chat_id=301 AND telegram_message_id=1`); err != nil {
 		t.Fatal(err)
@@ -113,6 +119,32 @@ func TestMetricChatsPostgres(t *testing.T) {
 	check("none", "", domain.MetricActiveChats, 304)
 	check("none", "", domain.MetricAlertsCount, 302)
 	check("none", "", domain.MetricUnansweredChats)
+	check("none", "", domain.MetricOverdueShare, 302, 304)
+	check("none", "", domain.MetricTotalChats, 302, 304)
 	check("employee", "3", domain.MetricAvgResponseTime)
 	check("tag", "401", domain.MetricTotalMessages)
+}
+
+func TestMaxResponseChatTiesPostgres(t *testing.T) {
+	ctx, db := newTagTestDB(t)
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO chats (id,account_id,contact_id) VALUES (304,11,101);
+		INSERT INTO messages (chat_id,telegram_message_id,direction,sent_at)
+		SELECT id,1,'in','2020-11-29T12:00Z' FROM chats WHERE id BETWEEN 301 AND 304
+		UNION ALL
+		SELECT id,2,'out','2020-11-29T12:00Z'::timestamptz +
+		       CASE id WHEN 303 THEN INTERVAL '3 hours' WHEN 304 THEN INTERVAL '1 minute' ELSE INTERVAL '2 minutes' END
+		FROM chats WHERE id BETWEEN 301 AND 304`); err != nil {
+		t.Fatal(err)
+	}
+	stats := postgres.NewAccountDailyStatsStorage(db)
+	day := time.Date(2020, 11, 29, 0, 0, 0, 0, time.UTC)
+	q := domain.MetricChatQuery{From: day, To: day, GroupBy: "none", Metrics: []domain.MetricKey{domain.MetricMaxResponseTime}, Limit: 1}
+	for _, id := range []int64{301, 302, 0} {
+		got, err := stats.GetMetricChats(ctx, 1, q)
+		if err != nil || id == 0 && len(got) != 0 || id != 0 && (len(got) != 1 || got[0].ChatID != id) {
+			t.Fatalf("global maximum before pagination, expected %d, got %+v (%v)", id, got, err)
+		}
+		q.AfterID = id
+	}
 }

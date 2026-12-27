@@ -75,15 +75,27 @@ func (input MetricPreviewInput) previousPeriod() (time.Time, time.Time) {
 	return input.From.AddDate(0, 0, -days), input.From.AddDate(0, 0, -1)
 }
 
-func (u *AccountDailyStatsUsecase) previewPeriod(ctx context.Context, companyID int64, input MetricPreviewInput) (*domain.MetricPreview, error) {
+// Derive the required event streams from every operand without changing a saved query.
+func (input MetricPreviewInput) eventFilters(keys map[domain.MetricKey]*float64) domain.MetricFilters {
 	var filters domain.MetricFilters
 	if input.Filters != nil {
 		filters = *input.Filters
 	}
+	_, share := keys[domain.MetricOverdueShare]
+	_, chats := keys[domain.MetricTotalChats]
+	_, overdue := keys[domain.MetricUnansweredChats]
+	filters.IncludeCurrentChats = chats || share
+	filters.IncludeCurrentOverdue = overdue || share
+	_, filters.IncludeMaxResponse = keys[domain.MetricMaxResponseTime]
+	return filters
+}
+
+func (u *AccountDailyStatsUsecase) previewPeriod(ctx context.Context, companyID int64, input MetricPreviewInput) (*domain.MetricPreview, error) {
 	keys := input.metricKeys()
 	_, alerts := keys[domain.MetricAlertsCount]
-	_, filters.IncludeCurrentOverdue = keys[domain.MetricUnansweredChats]
-	if input.GroupBy == "none" && !alerts && input.Filters == nil {
+	filters := input.eventFilters(keys)
+	// Daily aggregates do not retain individual reply durations or the current chat population.
+	if input.GroupBy == "none" && !alerts && input.Filters == nil && !filters.IncludeMaxResponse && !filters.IncludeCurrentChats {
 		stats, err := u.repo.GetDashboard(ctx, companyID, input.From, input.To)
 		if err != nil {
 			return nil, err
@@ -93,7 +105,7 @@ func (u *AccountDailyStatsUsecase) previewPeriod(ctx context.Context, companyID 
 		}
 		return input.preview(dashboardMetrics(stats))
 	}
-	if input.GroupBy == "employee" || input.GroupBy == "none" && !alerts {
+	if input.GroupBy == "employee" || input.GroupBy == "none" && !alerts && input.Filters != nil {
 		return u.previewEmployeeMetrics(ctx, companyID, input, filters)
 	}
 	repo, ok := u.repo.(MetricGroupsRepository)
@@ -220,14 +232,21 @@ func (input MetricPreviewInput) preview(stats domain.AssignmentMetrics) (*domain
 	if input.Formula != nil {
 		result.Unit = "number"
 		result.Operands = formulaOperands(input.Formula, values)
-	} else if input.Metric == domain.MetricAvgResponseTime {
+	} else if input.Metric == domain.MetricAvgResponseTime || input.Metric == domain.MetricMaxResponseTime {
 		result.Unit = "seconds"
+	} else if input.Metric == domain.MetricOverdueShare {
+		result.Unit = "percent"
 	}
 	if input.Threshold != nil {
 		if min := input.Threshold.MinSample; min != nil {
 			key := input.Threshold.SampleMetric
-			size := stats.ResponseCount
-			if key != domain.MetricAvgResponseTime {
+			var size int
+			switch key {
+			case domain.MetricAvgResponseTime, domain.MetricMaxResponseTime:
+				size = stats.ResponseCount
+			case domain.MetricOverdueShare:
+				size = stats.TotalChats
+			default:
 				size = int(values[key])
 			}
 			result.SampleSize = &size
@@ -304,8 +323,12 @@ func (input *MetricPreviewInput) validateQuery(history bool) error {
 		return fmt.Errorf("%w: unsupported metric %q", domain.ErrValidation, input.Metric)
 	}
 	keys := input.metricKeys()
-	if _, overdue := keys[domain.MetricUnansweredChats]; overdue && (history || input.ComparePrevious || input.GroupBy == "day" || input.GroupBy == "week") {
-		return fmt.Errorf("%w: unanswered_chats has no historical snapshots", domain.ErrValidation)
+	if history || input.ComparePrevious || input.GroupBy == "day" || input.GroupBy == "week" {
+		for _, key := range []domain.MetricKey{domain.MetricUnansweredChats, domain.MetricTotalChats, domain.MetricOverdueShare} {
+			if _, current := keys[key]; current {
+				return fmt.Errorf("%w: %s has no historical snapshots", domain.ErrValidation, key)
+			}
+		}
 	}
 	if _, alerts := keys[domain.MetricAlertsCount]; alerts {
 		if len(keys) != 1 || input.GroupBy != "none" && input.GroupBy != "alert_type" {
@@ -368,12 +391,17 @@ func assignmentMetricValues(stats domain.AssignmentMetrics) map[domain.MetricKey
 		domain.MetricMessagesOut:     outgoing,
 		domain.MetricTotalMessages:   incoming + outgoing,
 		domain.MetricActiveChats:     float64(stats.ActiveChats),
+		domain.MetricTotalChats:      float64(stats.TotalChats),
 		domain.MetricNewContacts:     float64(stats.NewContacts),
 		domain.MetricUnansweredChats: float64(stats.UnansweredChats),
 		domain.MetricAlertsCount:     float64(stats.AlertsCount),
 	}
 	if stats.ResponseCount > 0 {
 		values[domain.MetricAvgResponseTime] = stats.AvgResponseSeconds
+		values[domain.MetricMaxResponseTime] = stats.MaxResponseSeconds
+	}
+	if stats.TotalChats > 0 {
+		values[domain.MetricOverdueShare] = 100 * float64(stats.UnansweredChats) / float64(stats.TotalChats)
 	}
 	return values
 }

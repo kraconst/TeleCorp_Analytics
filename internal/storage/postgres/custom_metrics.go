@@ -60,16 +60,20 @@ const employeeMetricsSQL = `
 		  AND m.sent_at >= (($2::date - 30)::timestamp AT TIME ZONE w.timezone)
 		  AND m.sent_at < w.end_at
 	), ` + responseDurationsCTE + `, events AS (
-		SELECT account_id, sent_at, day, chat_id, direction, duration, false AS new_contact, false AS overdue
+		SELECT account_id, sent_at, day, chat_id, direction, duration, false AS new_contact, false AS overdue, false AS current_chat
 		FROM responses WHERE day BETWEEN $2::date AND $3::date
 		UNION ALL
-		SELECT f.account_id, f.first_at, NULL, NULL, NULL, NULL, true, false
+		SELECT f.account_id, f.first_at, NULL, NULL, NULL, NULL, true, false, false
 		FROM first_contacts f CROSS JOIN bounds b
 		WHERE f.matches_filter AND f.first_at >= b.start_at AND f.first_at < b.end_at
 		UNION ALL
-		SELECT account_id, NOW(), NULL, NULL, NULL, NULL, false, true
+		SELECT account_id, NOW(), NULL, NULL, NULL, NULL, false, true, false
 		FROM working
 		WHERE matches_filter AND NOW() - awaiting_reply_since > (no_reply_threshold / 1000000000.0) * INTERVAL '1 second'
+		UNION ALL
+		SELECT account_id, NOW(), NULL, NULL, NULL, NULL, false, false, true
+		FROM working
+		WHERE $11::boolean AND matches_filter
 	), daily AS (
 		-- Count distinct chats independently at each level: one transfer
 		-- must not count the same chat twice in the daily company total.
@@ -80,11 +84,13 @@ const employeeMetricsSQL = `
 		       COUNT(*) FILTER (WHERE ev.new_contact) AS new_contacts,
 		       COUNT(ev.duration) AS responses,
 		       SUM(EXTRACT(EPOCH FROM ev.duration)) AS response_seconds,
+		       MAX(EXTRACT(EPOCH FROM ev.duration)) AS max_seconds,
+		       COUNT(*) FILTER (WHERE ev.current_chat) AS total_chats,
 		       COUNT(*) FILTER (WHERE ev.overdue) AS unanswered
 		FROM periods p
 		LEFT JOIN events ev ON ev.account_id = p.account_id AND ev.sent_at >= p.from_time
 		     AND (p.to_time IS NULL OR ev.sent_at < p.to_time)
-		WHERE p.in_range OR ev.overdue
+		WHERE p.in_range OR ev.overdue OR ev.current_chat
 		GROUP BY ev.day, GROUPING SETS ((p.employee_id, p.account_id, p.from_time, p.to_time), (p.employee_id), ())
 	)
 	SELECT COALESCE(employee_id, 0) AS employee_id, COALESCE(MAX(employee_name), '') AS employee_name,
@@ -92,6 +98,8 @@ const employeeMetricsSQL = `
 	       SUM(incoming) AS messages_in, SUM(outgoing) AS messages_out, MAX(active_chats) AS active_chats,
 	       SUM(new_contacts) AS new_contacts, SUM(responses) AS response_count,
 	       COALESCE(SUM(response_seconds) / NULLIF(SUM(responses), 0), 0)::float8 AS avg_response_seconds,
+	       COALESCE(MAX(max_seconds), 0)::float8 AS max_response_seconds,
+	       SUM(total_chats) AS total_chats,
 	       SUM(unanswered) AS unanswered_chats,
 	       EXISTS (SELECT 1 FROM history WHERE next_start < COALESCE(to_time, 'infinity')) AS overlapping
 	FROM daily
@@ -107,8 +115,8 @@ func (s *AccountDailyStatsStorage) GetEmployeeMetrics(ctx context.Context, compa
 	}
 	// One overall total plus two independently bounded lists and one overflow row.
 	err := s.db.SelectContext(ctx, &rows, employeeMetricsSQL, companyID, from.Format(time.DateOnly),
-		to.Format(time.DateOnly), filters.AccountIDs, filters.EmployeeIDs, 2*maxEmployeeMetricRows+2, filters.IncludeCurrentOverdue,
-		filters.Statuses, filters.TagIDs, filters.AlertTypes)
+		to.Format(time.DateOnly), filters.AccountIDs, filters.EmployeeIDs, 2*maxEmployeeMetricRows+2, filters.IncludeCurrentOverdue || filters.IncludeCurrentChats,
+		filters.Statuses, filters.TagIDs, filters.AlertTypes, filters.IncludeCurrentChats)
 	if err != nil {
 		return nil, mapPgError(fmt.Errorf("get employee metrics: %w", err))
 	}

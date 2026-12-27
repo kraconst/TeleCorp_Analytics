@@ -46,6 +46,10 @@ func TestMetricHistoryPostgres(t *testing.T) {
 		rows[second].AvgResponseSeconds != 3700 {
 		t.Fatalf("weighted daily samples: %+v", rows)
 	}
+	rows = get("none", domain.MetricFilters{IncludeMaxResponse: true}, false)
+	if rows[first].ResponseCount != 0 || rows[second].ResponseCount != 1 || rows[second].MaxResponseSeconds != 60 {
+		t.Fatalf("maximum must come from measured replies on their local day, not cached averages: %+v", rows)
+	}
 	rows = get("tag", all, false)
 	if rows[first].NewContacts != 1 || rows[second].MessagesOut != 1 || rows[second].ActiveChats != 2 {
 		t.Fatalf("unique working chats and contacts: %+v", rows)

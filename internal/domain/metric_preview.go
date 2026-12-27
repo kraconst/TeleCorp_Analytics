@@ -15,6 +15,9 @@ const (
 	MetricActiveChats     MetricKey = "active_chats"
 	MetricNewContacts     MetricKey = "new_contacts"
 	MetricAvgResponseTime MetricKey = "avg_response_time"
+	MetricMaxResponseTime MetricKey = "max_response_time"
+	MetricTotalChats      MetricKey = "total_chats"
+	MetricOverdueShare    MetricKey = "overdue_share"
 	MetricUnansweredChats MetricKey = "unanswered_chats"
 	MetricAlertsCount     MetricKey = "alerts_count"
 )
@@ -22,7 +25,8 @@ const (
 func (key MetricKey) IsValid() bool {
 	switch key {
 	case MetricMessagesIn, MetricMessagesOut, MetricTotalMessages, MetricActiveChats,
-		MetricNewContacts, MetricAvgResponseTime, MetricUnansweredChats, MetricAlertsCount:
+		MetricNewContacts, MetricAvgResponseTime, MetricMaxResponseTime, MetricTotalChats,
+		MetricOverdueShare, MetricUnansweredChats, MetricAlertsCount:
 		return true
 	default:
 		return false
@@ -192,6 +196,8 @@ type MetricFilters struct {
 	TagIDs                []int64  `json:"tag_ids,omitempty"`
 	AlertTypes            []string `json:"alert_types,omitempty"`
 	IncludeCurrentOverdue bool     `json:"-"`
+	IncludeCurrentChats   bool     `json:"-"`
+	IncludeMaxResponse    bool     `json:"-"`
 }
 
 // AssignmentMetrics counts events within the selected dates and [FromTime, ToTime).
@@ -207,6 +213,8 @@ type AssignmentMetrics struct {
 	NewContacts        int        `json:"new_contacts" db:"new_contacts"`
 	ResponseCount      int        `json:"response_count" db:"response_count"`
 	AvgResponseSeconds float64    `json:"avg_response_seconds" db:"avg_response_seconds"`
+	MaxResponseSeconds float64    `json:"max_response_seconds" db:"max_response_seconds"`
+	TotalChats         int        `json:"total_chats" db:"total_chats"`
 	UnansweredChats    int        `json:"unanswered_chats" db:"unanswered_chats"`
 	AlertsCount        int        `json:"-" db:"alerts_count"`
 }

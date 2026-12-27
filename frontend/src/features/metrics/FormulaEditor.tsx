@@ -3,9 +3,9 @@ import { Plus, X } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
-import { metrics } from './widgets';
+import { metricCaption, metrics } from './widgets';
 
-const operands: Record<string, string> = { ...metrics, avg_response_time: `${metrics.avg_response_time} (с)` };
+const operands = Object.fromEntries(Object.keys(metrics).map((key) => [key, metricCaption(key)]));
 
 const symbols = { add: '+', sub: '−', mul: '×', div: '÷' };
 type Operator = keyof typeof symbols;

@@ -49,6 +49,17 @@ func TestMetricGroupsPostgres(t *testing.T) {
 		return rows
 	}
 	all := domain.MetricFilters{IncludeCurrentOverdue: true}
+	population := domain.MetricFilters{IncludeCurrentChats: true, IncludeCurrentOverdue: true}
+	if total := get("none", population).Total; total.TotalChats != 2 || total.UnansweredChats != 1 {
+		t.Fatalf("current working chat population: %+v", total)
+	}
+	if tags := get("tag", population); len(tags.Groups) != 3 || tags.Total.TotalChats != 2 ||
+		tags.Groups[0].Stats.TotalChats != 1 || tags.Groups[1].Stats.TotalChats != 1 || tags.Groups[2].Stats.UnansweredChats != 1 {
+		t.Fatalf("overlapping tags must not inflate the denominator: %+v", tags)
+	}
+	if total := get("none", domain.MetricFilters{IncludeMaxResponse: true}).Total; total.MaxResponseSeconds != 120 || total.ResponseCount != 2 {
+		t.Fatalf("maximum across days: %+v", total)
+	}
 	days := get("day", all)
 	if len(days.Groups) != 3 || days.Groups[0].Key != "2020-11-29" || days.Groups[0].Stats.AvgResponseSeconds != 60 || days.Groups[1].Stats.AvgResponseSeconds != 120 || days.Groups[2].Stats != (domain.AssignmentMetrics{}) || days.Total.AvgResponseSeconds != 90 || days.Total.MessagesIn != 2 || days.Total.ActiveChats != 2 || days.Total.NewContacts != 1 || days.Total.UnansweredChats != 0 {
 		t.Fatalf("local calendar and daily peak: %+v", days)
@@ -74,6 +85,9 @@ func TestMetricGroupsPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	statuses := get("status", all)
+	if total := get("none", population).Total; total.TotalChats != 1 || total.UnansweredChats != 0 {
+		t.Fatalf("personal chats must not count toward either part of overdue share: %+v", total)
+	}
 	if len(statuses.Groups) != 1 || statuses.Groups[0].Key != "negotiation" || statuses.Total.NewContacts != 0 || statuses.Total.UnansweredChats != 0 || get("none", all).Total.AlertsCount != 1 {
 		t.Fatalf("personal exclusion: %+v", statuses)
 	}

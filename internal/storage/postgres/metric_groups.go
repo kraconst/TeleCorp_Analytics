@@ -11,6 +11,7 @@ import (
 // Grouping uses the current chat classification. Determine first contacts and
 // response times before filtering by the assignment at each event's timestamp.
 // $11 selects the alerts stream. $12 is an optional group key for source chats.
+// $13 adds the current working-chat population, including silent chats.
 const metricEligibleEventsSQL = `
  WITH bounds AS (
     SELECT id, timezone, no_reply_threshold,
@@ -58,6 +59,10 @@ const metricEligibleEventsSQL = `
     FROM working
     WHERE $7::boolean AND $6::text IN ('status','account','tag','employee','none')
       AND NOW() - awaiting_reply_since > (no_reply_threshold / 1000000000.0) * INTERVAL '1 second'
+    UNION ALL
+    SELECT id, NOW(), 'chat', NULL, NULL
+    FROM working
+    WHERE $13::boolean AND $6::text IN ('status','account','tag','employee','none')
     UNION ALL
     SELECT a.chat_id, a.created_at, 'alert', NULL, a.type
     FROM alerts a JOIN bounds b ON a.company_id = b.id
@@ -111,6 +116,8 @@ const metricGroupsSQL = metricEventsSQL + `, daily AS (
            COUNT(DISTINCT chat_id) FILTER (WHERE kind IN ('in','out')) AS active_chats,
            COUNT(*) FILTER (WHERE kind = 'contact') AS new_contacts,
            COUNT(duration) AS responses, SUM(EXTRACT(EPOCH FROM duration)) AS response_seconds,
+           MAX(EXTRACT(EPOCH FROM duration)) AS max_seconds,
+           COUNT(*) FILTER (WHERE kind = 'chat') AS total_chats,
            COUNT(*) FILTER (WHERE kind = 'overdue') AS unanswered,
            COUNT(*) FILTER (WHERE kind = 'alert') AS alerts_count
     FROM expanded GROUP BY group_key, day
@@ -119,8 +126,10 @@ const metricGroupsSQL = metricEventsSQL + `, daily AS (
         SUM(incoming) AS messages_in, SUM(outgoing) AS messages_out, MAX(active_chats) AS active_chats,
         SUM(new_contacts) AS new_contacts, SUM(responses) AS response_count,
         COALESCE(SUM(response_seconds) / NULLIF(SUM(responses), 0), 0)::float8 AS avg_response_seconds,
+        COALESCE(MAX(max_seconds), 0)::float8 AS max_response_seconds,
+        SUM(total_chats) AS total_chats,
         SUM(unanswered) AS unanswered_chats, SUM(alerts_count) AS alerts_count
- FROM daily GROUP BY group_key ORDER BY group_key LIMIT $13`
+ FROM daily GROUP BY group_key ORDER BY group_key LIMIT $14`
 
 const maxMetricGroups = 200
 
@@ -152,10 +161,12 @@ func (s *AccountDailyStatsStorage) GetMetricGroups(ctx context.Context, companyI
 		Key   string `db:"group_key"`
 		Label string `db:"label"`
 	}
-	alerts := groupBy == "none" || groupBy == "alert_type"
+	// The dashboard lacks maxima and the current chat population. Those
+	// ungrouped queries also reach this repository, but need working events.
+	alerts := groupBy == "alert_type" || groupBy == "none" && !filters.IncludeMaxResponse && !filters.IncludeCurrentChats
 	err := s.db.SelectContext(ctx, &rows, metricGroupsSQL, companyID, from.Format(time.DateOnly), to.Format(time.DateOnly),
 		filters.AccountIDs, filters.EmployeeIDs, groupBy, filters.IncludeCurrentOverdue && !alerts,
-		filters.Statuses, filters.TagIDs, filters.AlertTypes, alerts, "", maxMetricGroups+2)
+		filters.Statuses, filters.TagIDs, filters.AlertTypes, alerts, "", filters.IncludeCurrentChats, maxMetricGroups+2)
 	if err != nil {
 		return nil, mapPgError(fmt.Errorf("get metric groups: %w", err))
 	}

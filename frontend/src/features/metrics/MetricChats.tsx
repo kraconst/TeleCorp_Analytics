@@ -8,7 +8,7 @@ import { Dialog } from '@/components/ui/Dialog';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/States';
 import { useDevSession } from '@/context/DevSessionContext';
 import { formatDuration } from '@/lib/formatters';
-import { dateRange } from './periods';
+import { metricPeriod } from './periods';
 import { calculate, queryMetrics, type MetricQuery } from './widgets';
 
 type Group = { key: string; label: string };
@@ -68,6 +68,7 @@ function ChatList({ company, query, group }: { company: number; query: MetricQue
     <div className="space-y-1 text-xs text-stone-600">
       {query.formula && <p>Здесь собраны чаты всех показателей формулы без повторов.</p>}
       {queryMetrics(query).has('active_chats') && <p>Для активных чатов выбран первый день с максимальным числом диалогов.</p>}
+      {queryMetrics(query).has('overdue_share') && <p>Для расчёта доли показаны все рабочие чаты, включая чаты без просрочки.</p>}
       <p>Показаны доступные исходные данные. Если история сохранилась не полностью, часть чатов может отсутствовать.</p>
     </div>
     {!items.length && <EmptyState title="Нет доступных чатов" description="По выбранным условиям исходных событий не найдено." />}
@@ -95,9 +96,7 @@ export function MetricChats({ detail, close }: { detail: Detail; close: () => vo
   const { query, employees } = detail;
   const group = employee ?? detail.group;
   const choosing = employees && !employee;
-  const period = query.metric === 'unanswered_chats'
-    ? 'Текущий срез' + (query.filters?.alert_types?.length ? ' · Алерты за ' + dateRange(query) : '')
-    : dateRange(query);
+  const period = metricPeriod(query);
   return (
     <Dialog open side="right" title={choosing ? 'По сотрудникам' : 'Чаты в расчёте'}
       description={group ? group.label + ' · ' + period : period} onOpenChange={(open) => { if (!open) close(); }}>

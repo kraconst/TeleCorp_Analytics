@@ -12,17 +12,36 @@ import (
 
 type historyRepo struct {
 	mockAccountDailyStatsRepo
-	calls int
-	rows  map[string]domain.AssignmentMetrics
-	err   error
+	calls   int
+	filters domain.MetricFilters
+	rows    map[string]domain.AssignmentMetrics
+	err     error
 }
 
 func (r *historyRepo) GetMetricHistory(ctx context.Context, id int64, from, to time.Time, group string, filters domain.MetricFilters, alerts bool) (map[string]domain.AssignmentMetrics, error) {
 	r.calls++
+	r.filters = filters
 	if _, ok := ctx.Deadline(); !ok || id != 71 || group != "none" || from.Location() != time.UTC || from.After(to) {
 		return nil, errors.New("unexpected history scope")
 	}
 	return r.rows, r.err
+}
+
+func TestMetricHistoryMaxResponse(t *testing.T) {
+	ctx := domain.WithAuthClaims(t.Context(), domain.AuthClaims{CompanyID: 71, Role: domain.RoleOwner, UserID: 2})
+	repo := &historyRepo{rows: map[string]domain.AssignmentMetrics{
+		"2024-02-27": {ResponseCount: 2, MaxResponseSeconds: 90},
+		"2024-02-28": {ResponseCount: 1, MaxResponseSeconds: 0},
+	}}
+	uc := usecase.NewAccountDailyStatsUsecase(repo, nil)
+	from := time.Date(2024, 2, 27, 0, 0, 0, 0, time.UTC)
+	input := usecase.MetricPreviewInput{From: from, To: from.AddDate(0, 0, 2), Metric: domain.MetricMaxResponseTime,
+		Threshold: &domain.MetricThreshold{Op: domain.MetricGreaterThan, Value: 60}}
+	got, err := uc.MetricHistory(ctx, 71, input)
+	if err != nil || !repo.filters.IncludeMaxResponse || got.TriggeredDays != 1 || got.MissingDays != 1 ||
+		*got.Days[0].Value != 90 || *got.Days[1].Value != 0 || got.Days[2].Value != nil {
+		t.Fatalf("history %+v, %v", got, err)
+	}
 }
 
 func TestMetricHistoryResponseMinimum(t *testing.T) {

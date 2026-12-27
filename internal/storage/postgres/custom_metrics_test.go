@@ -48,11 +48,11 @@ func TestEmployeeMetricsAssignmentPeriodsPostgres(t *testing.T) {
 	all := get(domain.MetricFilters{})
 	if len(all.Employees) != 2 || len(all.Assignments) != 0 || all.Total.MessagesIn != 2 ||
 		all.Total.MessagesOut != 2 || all.Total.ActiveChats != 1 || all.Total.NewContacts != 0 ||
-		all.Total.ResponseCount != 2 || all.Total.AvgResponseSeconds != 120 || all.Total.UnansweredChats != 1 {
+		all.Total.ResponseCount != 2 || all.Total.AvgResponseSeconds != 120 || all.Total.MaxResponseSeconds != 240 || all.Total.UnansweredChats != 1 {
 		t.Fatalf("working events across assignments: %+v", all)
 	}
 	if a := all.Employees[0]; a.EmployeeID != 1 || a.MessagesIn != 2 || a.MessagesOut != 1 ||
-		a.ActiveChats != 1 || a.ResponseCount != 1 || a.AvgResponseSeconds != 0 || a.UnansweredChats != 1 {
+		a.ActiveChats != 1 || a.ResponseCount != 1 || a.AvgResponseSeconds != 0 || a.MaxResponseSeconds != 0 || a.UnansweredChats != 1 {
 		t.Fatalf("returning assignee, including instantaneous reply: %+v", a)
 	}
 	one := get(domain.MetricFilters{AccountIDs: []int64{10}})
@@ -64,7 +64,7 @@ func TestEmployeeMetricsAssignmentPeriodsPostgres(t *testing.T) {
 	}
 	left := get(domain.MetricFilters{AccountIDs: []int64{10}, EmployeeIDs: []int64{3}})
 	if len(left.Employees) != 1 || len(left.Assignments) != 1 || left.Total.MessagesIn != 0 ||
-		left.Total.ResponseCount != 1 || left.Total.AvgResponseSeconds != 240 || left.Total.UnansweredChats != 0 {
+		left.Total.ResponseCount != 1 || left.Total.AvgResponseSeconds != 240 || left.Total.MaxResponseSeconds != 240 || left.Total.UnansweredChats != 0 {
 		t.Fatalf("reply at transfer boundary includes prior employee's incoming burst: %+v", left)
 	}
 	private := get(domain.MetricFilters{AccountIDs: []int64{15}})
@@ -95,6 +95,15 @@ func TestEmployeeMetricsAssignmentPeriodsPostgres(t *testing.T) {
 		current.Employees[2].EmployeeID != 4 || current.Employees[2].UnansweredChats != 1 ||
 		current.Total.MessagesIn != 2 || current.Total.MessagesOut != 2 {
 		t.Fatalf("explicit current snapshot missing or changed historical counts: %+v", current)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO chats (id,account_id,contact_id) VALUES (304,10,102)`); err != nil {
+		t.Fatal(err)
+	}
+	current = get(domain.MetricFilters{AccountIDs: []int64{10}, IncludeCurrentChats: true, IncludeCurrentOverdue: true})
+	if current.Total.TotalChats != 2 || current.Total.UnansweredChats != 1 || current.Total.ActiveChats != 1 ||
+		len(current.Assignments) != 4 || current.Assignments[0].TotalChats != 2 || current.Assignments[1].TotalChats != 0 ||
+		current.Assignments[2].MaxResponseSeconds != 240 {
+		t.Fatalf("snapshot must include silent chats only for current assignee, maxima belong to respondent: %+v", current)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO account_assignments (account_id, employee_id, from_time, to_time)
 		VALUES (10, 3, '2020-12-01T21:01Z', '2020-12-01T21:02Z')`); err != nil {

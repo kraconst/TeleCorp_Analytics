@@ -9,6 +9,9 @@ export const metrics: Record<string, string> = {
   active_chats: 'Активные чаты',
   new_contacts: 'Новые контакты',
   avg_response_time: 'Среднее время ответа',
+  max_response_time: 'Максимальное время ответа',
+  total_chats: 'Всего чатов сейчас',
+  overdue_share: 'Доля просроченных чатов',
   unanswered_chats: 'Чаты без ответа сейчас',
   alerts_count: 'Количество алертов',
 };
@@ -144,7 +147,14 @@ export function sampleMetric(query: MetricQuery): string | undefined {
   return keys.values().next().value;
 }
 
-export const sampleLabel = (key: string) => key === 'avg_response_time' ? 'Количество ответов' : metrics[key];
+export const isResponseTime = (key?: string) => key === 'avg_response_time' || key === 'max_response_time';
+export const isSnapshot = (key: string) => ['unanswered_chats', 'total_chats', 'overdue_share'].includes(key);
+export const hasSnapshot = (query: MetricQuery) => [...queryMetrics(query)].some(isSnapshot);
+export const unitSuffix = (unit: string) => unit === 'seconds' ? ' с' : unit === 'percent' ? ' %' : '';
+export const metricCaption = (key: string) =>
+  metrics[key] + (isResponseTime(key) ? ' (с)' : key === 'overdue_share' ? ' (%)' : '');
+export const sampleLabel = (key: string) => isResponseTime(key) ? 'Количество ответов'
+  : key === 'overdue_share' ? 'Рабочие чаты' : metrics[key];
 
 export function validateQuery(query: MetricQuery): string | undefined {
   if (Object.values(query.filters ?? {}).some((values) => values && values.length > 200)) {
@@ -169,8 +179,8 @@ export function validateQuery(query: MetricQuery): string | undefined {
     if (!keys.size) return 'Для минимальной выборки добавьте показатель в формулу или очистите поле выборки.';
   }
   const group = query.group_by ?? 'none';
-  if (keys.has('unanswered_chats') && (query.compare_previous || group === 'day' || group === 'week')) {
-    return 'Чаты без ответа показывают текущий срез. Отключите сравнение и группировку по дням или неделям.';
+  if (hasSnapshot(query) && (query.compare_previous || group === 'day' || group === 'week')) {
+    return 'Для текущего среза недоступны сравнение и группировка по дням или неделям.';
   }
   if (keys.has('alerts_count')) {
     if (keys.size > 1) return 'Количество алертов нельзя объединять с другими показателями в одной формуле.';

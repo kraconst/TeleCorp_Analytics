@@ -1,5 +1,5 @@
 import { alertTypeConfig, chatStatusConfig, getStatusMeta } from '@/lib/statusConfig';
-import type { MetricQuery, Preview } from './widgets';
+import { isSnapshot, queryMetrics, type MetricQuery, type Preview } from './widgets';
 
 export const headings = {
   none: 'Группа', day: 'День', week: 'Неделя', employee: 'Сотрудник',
@@ -11,6 +11,13 @@ type Point = Preview['series'][number];
 const date = (iso: string) => iso.split('-').reverse().join('.');
 const day = 86_400_000;
 export const dateRange = (period: Period) => date(period.from) + ' — ' + date(period.to);
+
+export function metricPeriod(query: MetricQuery) {
+  const keys = [...queryMetrics(query)];
+  if (!keys.some(isSnapshot)) return dateRange(query);
+  if (!keys.every(isSnapshot)) return 'Текущий срез и период ' + dateRange(query);
+  return 'Текущий срез' + (query.filters?.alert_types?.length ? ' · Алерты за ' + dateRange(query) : '');
+}
 
 function groupLabel(group: MetricQuery['group_by'], point: Point, period: Period) {
   const { key, label } = point;

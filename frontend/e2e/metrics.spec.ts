@@ -25,7 +25,9 @@ async function metricsBackend(page: Page, role: 'owner' | 'manager') {
     if (key === 'GET /analytics/metrics/widgets') return respond(saved);
     if (key === 'POST /analytics/metrics/query') {
       const { formula, metric, group_by, compare_previous } = request.postDataJSON();
-      if (metric === 'avg_response_time') return respond({
+      if (metric === 'overdue_share') return respond({ unit: 'percent', total: 25, series: [], sample_size: 4, threshold_triggered: true });
+      if (metric === 'total_chats') return respond({ unit: 'count', total: 4, series: [] });
+      if (metric === 'avg_response_time' || metric === 'max_response_time') return respond({
         unit: 'seconds', total: 90, series: group_by === 'employee' ? [
           { key: '12', label: 'Анна', value: 90 }, { key: '13', label: 'Пётр', value: null },
         ] : [],
@@ -59,6 +61,33 @@ async function metricsBackend(page: Page, role: 'owner' | 'manager') {
   });
   return { requests, saved };
 }
+
+test('owner switches between maximum delay and current chat metrics', async ({ page }) => {
+  await metricsBackend(page, 'owner');
+  await page.goto('/metrics');
+  await page.getByRole('button', { name: 'Среднее время ответа' }).click();
+  const editor = page.getByRole('dialog', { name: 'Новый виджет' });
+  const metric = editor.getByLabel('Метрика', { exact: true });
+  const calculate = editor.getByRole('button', { name: 'Рассчитать' });
+  const compare = editor.getByLabel('Сравнить с предыдущим периодом');
+  await metric.selectOption('max_response_time');
+  await calculate.click();
+  await expect(editor.getByRole('button', { name: 'По сотрудникам', exact: true })).toBeVisible();
+  await compare.check();
+  await metric.selectOption('total_chats');
+  await expect(compare).toBeDisabled();
+  await expect(compare).not.toBeChecked();
+  await expect(editor.getByRole('option', { name: 'По дням' })).toBeDisabled();
+  await calculate.click();
+  await expect(editor.getByText('Текущий срез', { exact: true })).toBeVisible();
+  await metric.selectOption('overdue_share');
+  await editor.getByLabel('Проверить порог').check();
+  await editor.getByLabel('Минимальная выборка').fill('4');
+  await calculate.click();
+  await expect(editor.getByText('25 %', { exact: true })).toBeVisible();
+  await expect(editor.getByText('Рабочие чаты · 4 (минимум 4)')).toBeVisible();
+  await expect(editor.getByRole('button', { name: 'Проверить на истории' })).toHaveCount(0);
+});
 
 test('owner checks daily threshold with a minimum sample and restores it on the saved widget', async ({ page }) => {
   const backend = await metricsBackend(page, 'owner');

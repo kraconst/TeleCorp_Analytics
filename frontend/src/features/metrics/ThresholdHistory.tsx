@@ -4,7 +4,7 @@ import { Dialog } from '@/components/ui/Dialog';
 import { ErrorState, LoadingState } from '@/components/ui/States';
 import { useDevSession } from '@/context/DevSessionContext';
 import { dateRange } from './periods';
-import { operators, sampleLabel, sampleMetric, type Draft } from './widgets';
+import { isResponseTime, operators, sampleLabel, sampleMetric, type Draft } from './widgets';
 
 const statuses = {
   triggered: 'Сработал', not_triggered: 'Не сработал', insufficient: 'Мало данных', missing: 'Нет результата',
@@ -22,7 +22,7 @@ export function ThresholdHistory({ draft: { query, title }, close }: { draft: Dr
   const { session } = useDevSession();
   const company = session.companyId;
   const threshold = query.threshold!;
-  const unit = query.metric === 'avg_response_time' ? ' с' : '';
+  const unit = isResponseTime(query.metric) ? ' с' : '';
   const { data, error, refetch, isFetching } = useQuery({
     queryKey: ['analytics', 'threshold-history', company, query],
     queryFn: ({ signal }) => apiRequest<History>(withCompany('/analytics/metrics/history', company), {

@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
 import { ErrorState, LoadingState } from '@/components/ui/States';
 import { formatDateTime } from '@/lib/formatters';
-import { operators } from './widgets';
+import { operators, unitSuffix } from './widgets';
 
 interface Notification {
   id: number;
@@ -33,7 +33,7 @@ const title = 'Уведомления по метрикам';
 const number = new Intl.NumberFormat('ru-RU', { maximumSignificantDigits: 15 }).format;
 
 function Entry({ item, timeZone }: { item: Notification; timeZone?: string }) {
-  const unit = item.unit === 'seconds' ? ' с' : '';
+  const unit = unitSuffix(item.unit);
   return (
     <li className="space-y-1 border-b border-stone-200 py-4">
       <div className="flex flex-wrap gap-2 text-xs font-medium">

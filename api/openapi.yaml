@@ -2341,13 +2341,17 @@ paths:
       description: >-
         The date range is inclusive and limited to 366 calendar days.
         Dates use company time. Without grouping or filters the preview uses dashboard metrics
-        except for alerts_count. New breakdowns use working chat events, not imported daily counters.
+        except for queries including alerts_count, max_response_time, total_chats or overdue_share.
+        New breakdowns use working chat events, not imported daily counters.
         Employee grouping or filters count events within an assignment [from_time, to_time).
         Unassigned events and confirmed personal chats are excluded from that calculation.
         Response time is measured in seconds and attributed at the time of the reply.
-        A response average without measurements is null even without grouping.
+        Average and maximum response times are null without measurements. An instant reply takes zero seconds.
         A preview evaluates the threshold against the total without sending notifications.
-        `unanswered_chats` is a live count attributed to the current assignee.
+        unanswered_chats, total_chats and overdue_share are current snapshots attributed
+        to the current assignee. total_chats includes every working chat matching the
+        filters, even without messages during the period. overdue_share is
+        100 * unanswered_chats / total_chats, or null when total_chats is zero.
         More than 200 groups or 200 assignment rows in either period returns 400.
       parameters:
         - $ref: '#/components/parameters/CompanyIDQuery'
@@ -2382,8 +2386,8 @@ paths:
       description: >-
         Evaluate the overall total once per company-local day, including both dates,
         for up to 366 days. Grouping controls eligibility. Alert filters match on
-        each individual day. compare_previous is ignored. The live unanswered_chats
-        metric, including its use in formulas, is unsupported and returns 400.
+        each individual day. compare_previous is ignored. Live metrics (unanswered_chats,
+        total_chats and overdue_share), including their use in formulas, return 400.
       parameters:
         - $ref: '#/components/parameters/CompanyIDQuery'
       requestBody:
@@ -2429,7 +2433,9 @@ paths:
         Confirmed personal chats are excluded. Formula results use the union of
         operand sources. active_chats uses the first day with the peak chat count
         in the selected group or total. avg_response_time requires a measured reply
-        and attributes it at reply time. Historical daily aggregates may have
+        and attributes it at reply time. max_response_time returns all chats tied
+        for the longest measured reply in the selected group or total. total_chats
+        and overdue_share return all chats in the denominator. Historical daily aggregates may have
         incomplete underlying events, so the available list can be partial.
       parameters:
         - $ref: '#/components/parameters/CompanyIDQuery'
@@ -4256,7 +4262,7 @@ components:
 
     MetricKey:
       type: string
-      enum: [messages_in, messages_out, total_messages, active_chats, new_contacts, avg_response_time, unanswered_chats, alerts_count]
+      enum: [messages_in, messages_out, total_messages, active_chats, new_contacts, avg_response_time, max_response_time, unanswered_chats, total_chats, overdue_share, alerts_count]
 
     MetricFormula:
       description: An arithmetic expression up to 8 levels and 31 nodes.
@@ -4334,7 +4340,7 @@ components:
           description: Calendar day in the company time zone.
         unit:
           type: string
-          enum: [count, seconds, number]
+          enum: [count, seconds, percent, number]
         op:
           type: string
           enum: [lt, lte, gt, gte]
@@ -4423,7 +4429,8 @@ components:
       description: >-
         Inclusive absolute company dates, up to 366 days (200 for day). Saved queries retain
         these dates, grouping and comparison setting. Restrictions also apply to formula leaves.
-        unanswered_chats cannot be compared or grouped by day or week. alerts_count counts
+        unanswered_chats, total_chats and overdue_share cannot be compared or grouped by
+        day or week. alerts_count counts
         alerts created during the period, including resolved alerts but excluding personal_chat
         alerts and confirmed personal chats. It supports only none and alert_type, and cannot
         be combined with other metrics. Only alerts_count supports alert_type.
@@ -4524,7 +4531,8 @@ components:
                 Requires min_sample and must be a metric in the query. Defaults to the
                 direct metric denominator of a top-level division, otherwise to the sole
                 distinct metric. Ambiguous defaults or constants alone yield 400.
-                avg_response_time counts measured replies, other metrics use their count.
+                avg_response_time and max_response_time count measured replies.
+                overdue_share uses total_chats. Other metrics use their count.
 
     MetricThresholdHistory:
       type: object
@@ -4605,7 +4613,7 @@ components:
           $ref: '#/components/schemas/MetricKey'
         unit:
           type: string
-          enum: [count, seconds, number]
+          enum: [count, seconds, percent, number]
         total:
           type: number
           format: double
@@ -4690,7 +4698,7 @@ components:
 
     AssignmentMetrics:
       type: object
-      required: [account_id, employee_id, employee_name, from_time, to_time, messages_in, messages_out, active_chats, new_contacts, response_count, avg_response_seconds, unanswered_chats]
+      required: [account_id, employee_id, employee_name, from_time, to_time, messages_in, messages_out, active_chats, new_contacts, response_count, avg_response_seconds, max_response_seconds, unanswered_chats, total_chats]
       properties:
         account_id: {type: integer, format: int64}
         employee_id: {type: integer, format: int64}
@@ -4706,7 +4714,14 @@ components:
           type: number
           format: double
           description: Zero when response_count is zero. Use the count to distinguish missing and instant replies.
+        max_response_seconds:
+          type: number
+          format: double
+          description: Longest measured reply in seconds. Check response_count to distinguish missing and instant replies.
         unanswered_chats: {type: integer}
+        total_chats:
+          type: integer
+          description: Current working chat count when requested by total_chats or overdue_share.
 
     AccountRating:
       type: object

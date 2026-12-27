@@ -21,6 +21,109 @@ func (r *groupedPreviewRepo) GetMetricGroups(ctx context.Context, id int64, from
 	return r.read(ctx, id, from, to, group, filters)
 }
 
+func TestPreviewMetric_ChatPopulationAndMaximum(t *testing.T) {
+	ctx := domain.WithAuthClaims(t.Context(), domain.AuthClaims{UserID: 2, CompanyID: 71, Role: domain.RoleOwner})
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	stats := domain.AssignmentMetrics{TotalChats: 8, UnansweredChats: 2, ResponseCount: 3, MaxResponseSeconds: 25.5}
+	for _, tt := range []struct {
+		key    domain.MetricKey
+		unit   string
+		value  float64
+		sample int
+	}{
+		{domain.MetricMaxResponseTime, "seconds", 25.5, 3},
+		{domain.MetricOverdueShare, "percent", 25, 8},
+		{domain.MetricTotalChats, "count", 8, 8},
+	} {
+		t.Run(string(tt.key), func(t *testing.T) {
+			calls := 0
+			repo := &groupedPreviewRepo{read: func(_ context.Context, id int64, _, _ time.Time, by string, f domain.MetricFilters) (*domain.MetricGroups, error) {
+				calls++
+				if id != 71 || by != "none" || f.IncludeCurrentChats != (tt.key != domain.MetricMaxResponseTime) ||
+					f.IncludeCurrentOverdue != (tt.key == domain.MetricOverdueShare) || f.IncludeMaxResponse != (tt.key == domain.MetricMaxResponseTime) {
+					t.Fatalf("unexpected query: %d %s %+v", id, by, f)
+				}
+				if calls == 3 {
+					return &domain.MetricGroups{}, nil
+				}
+				if calls > 3 {
+					return nil, domain.ErrNotFound
+				}
+				return &domain.MetricGroups{Total: stats}, nil
+			}}
+			uc := usecase.NewAccountDailyStatsUsecase(repo, nil)
+			minimum := tt.sample
+			input := usecase.MetricPreviewInput{From: day, To: day, Metric: tt.key, Threshold: &domain.MetricThreshold{
+				Op: domain.MetricGreaterThan, Value: 0, MinSample: &minimum,
+			}}
+			if _, err := uc.PreviewMetric(ctx, 72, input); !errors.Is(err, domain.ErrForbidden) || calls != 0 {
+				t.Fatalf("foreign scope, calls %d, err %v", calls, err)
+			}
+			got, err := uc.PreviewMetric(ctx, 71, input)
+			if err != nil || got.Total == nil || *got.Total != tt.value || got.Unit != tt.unit || *got.SampleSize != tt.sample || !*got.ThresholdTriggered {
+				t.Fatalf("preview: %+v, %v", got, err)
+			}
+			minimum++
+			got, err = uc.PreviewMetric(ctx, 71, input)
+			if err != nil || !got.InsufficientSample || *got.ThresholdTriggered {
+				t.Fatalf("insufficient: %+v, %v", got, err)
+			}
+			got, err = uc.PreviewMetric(ctx, 71, input)
+			if err != nil || *got.SampleSize != 0 || *got.ThresholdTriggered || (got.Total != nil) != (tt.key == domain.MetricTotalChats) || got.Total != nil && *got.Total != 0 {
+				t.Fatalf("empty: %+v, %v", got, err)
+			}
+			if _, err := uc.PreviewMetric(ctx, 71, input); !errors.Is(err, domain.ErrNotFound) {
+				t.Fatalf("storage error: %v", err)
+			}
+		})
+	}
+}
+
+func TestPreviewMetric_CurrentFormulaAndDrilldown(t *testing.T) {
+	ctx := domain.WithAuthClaims(t.Context(), domain.AuthClaims{UserID: 2, CompanyID: 71, Role: domain.RoleOwner})
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	filters := &domain.MetricFilters{AccountIDs: []int64{18}}
+	input := usecase.MetricPreviewInput{From: day, To: day, Filters: filters, Formula: &domain.MetricFormula{
+		Op: domain.MetricDivide, Left: &domain.MetricFormula{Metric: domain.MetricMaxResponseTime},
+		Right: &domain.MetricFormula{Metric: domain.MetricOverdueShare},
+	}}
+	check := func(f domain.MetricFilters) {
+		if !f.IncludeCurrentChats || !f.IncludeCurrentOverdue || !f.IncludeMaxResponse || !slices.Equal(f.AccountIDs, filters.AccountIDs) {
+			t.Fatalf("unexpected filters: %+v", f)
+		}
+	}
+	uc := usecase.NewAccountDailyStatsUsecase(&employeePreviewRepo{read: func(_ context.Context, _ int64, _, _ time.Time, f domain.MetricFilters) (*domain.EmployeeMetricRows, error) {
+		check(f)
+		return &domain.EmployeeMetricRows{Total: domain.AssignmentMetrics{MaxResponseSeconds: 75, ResponseCount: 2, TotalChats: 4, UnansweredChats: 1}}, nil
+	}}, nil)
+	got, err := uc.PreviewMetric(ctx, 71, input)
+	if err != nil || *got.Total != 3 || got.Unit != "number" || *got.Operands[domain.MetricOverdueShare] != 25 {
+		t.Fatalf("formula: %+v, %v", got, err)
+	}
+	drill := usecase.NewAccountDailyStatsUsecase(&metricChatsRepo{read: func(_ context.Context, _ int64, q domain.MetricChatQuery) ([]domain.MetricChat, error) {
+		check(q.Filters)
+		return []domain.MetricChat{{ChatID: 37}}, nil
+	}}, nil)
+	page, err := drill.MetricChats(ctx, 71, input, "", 0)
+	if err != nil || len(page.Chats) != 1 || filters.IncludeCurrentChats || filters.IncludeCurrentOverdue || filters.IncludeMaxResponse {
+		t.Fatalf("drilldown: %+v, %+v, %v", page, filters, err)
+	}
+	for _, key := range []domain.MetricKey{domain.MetricTotalChats, domain.MetricOverdueShare} {
+		input.Formula.Right.Metric = key
+		input.Threshold = &domain.MetricThreshold{Op: domain.MetricGreaterThan, Value: 1}
+		if _, err := uc.MetricHistory(ctx, 71, input); !errors.Is(err, domain.ErrValidation) {
+			t.Fatalf("unexpected history for %s: %v", key, err)
+		}
+		for _, by := range []string{"day", "week", "none"} {
+			query := input
+			query.GroupBy, query.ComparePrevious = by, by == "none"
+			if _, err := uc.PreviewMetric(ctx, 71, query); !errors.Is(err, domain.ErrValidation) {
+				t.Fatalf("unexpected %s for %s: %v", by, key, err)
+			}
+		}
+	}
+}
+
 func TestPreviewMetric_GroupedFormulaComparison(t *testing.T) {
 	ctx := domain.WithAuthClaims(context.Background(), domain.AuthClaims{UserID: 2, CompanyID: 71, Role: domain.RoleOwner})
 	day := time.Date(2024, 3, 1, 1, 0, 0, 0, time.FixedZone("east", 3*3600))

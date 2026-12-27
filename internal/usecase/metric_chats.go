@@ -43,10 +43,7 @@ func (u *AccountDailyStatsUsecase) MetricChats(ctx context.Context, companyID in
 		From: input.From, To: input.To, GroupBy: input.GroupBy, GroupKey: groupKey,
 		Metrics: slices.Sorted(maps.Keys(keys)), AfterID: afterID, Limit: metricChatPageSize + 1,
 	}
-	if input.Filters != nil {
-		query.Filters = *input.Filters
-	}
-	_, query.Filters.IncludeCurrentOverdue = keys[domain.MetricUnansweredChats]
+	query.Filters = input.eventFilters(keys)
 	queryCtx, cancel := context.WithTimeout(ctx, metricPreviewTimeout)
 	defer cancel()
 	chats, err := repo.GetMetricChats(queryCtx, companyID, query)

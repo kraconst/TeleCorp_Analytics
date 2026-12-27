@@ -82,6 +82,8 @@ func (r *employeeMetricsHTTPRepo) GetEmployeeMetrics(_ context.Context, companyI
 	row := domain.AssignmentMetrics{
 		AccountID: 9, EmployeeID: 12, EmployeeName: "Alex", FromTime: from, ToTime: &to,
 		MessagesIn: 5, MessagesOut: 2,
+		ResponseCount: 2, AvgResponseSeconds: 8, MaxResponseSeconds: 12.5,
+		TotalChats: 4, UnansweredChats: 1,
 	}
 	if from.Format(time.DateOnly) == "2026-10-02" && to.Format(time.DateOnly) == "2026-10-31" {
 		row.MessagesIn = 2
@@ -89,6 +91,33 @@ func (r *employeeMetricsHTTPRepo) GetEmployeeMetrics(_ context.Context, companyI
 	return &domain.EmployeeMetricRows{
 		Total: row, Employees: []domain.AssignmentMetrics{row}, Assignments: []domain.AssignmentMetrics{row},
 	}, nil
+}
+
+func TestMetricPreviewHTTPMaxResponseAndCurrentChats(t *testing.T) {
+	repo := &employeeMetricsHTTPRepo{mockDailyStatsRepoForHandler: &mockDailyStatsRepoForHandler{}}
+	router := metricPreviewTestHandler(usecase.NewAccountDailyStatsUsecase(repo, nil)).InitRoutes()
+	for _, tc := range []struct {
+		metric, unit string
+		value        float64
+		sample       int
+	}{
+		{"max_response_time", "seconds", 12.5, 2},
+		{"total_chats", "count", 4, 4},
+		{"overdue_share", "percent", 25, 4},
+	} {
+		t.Run(tc.metric, func(t *testing.T) {
+			request := `{"from":"2026-11-01","to":"2026-11-30","metric":"` + tc.metric + `","group_by":"employee","filters":{"account_ids":[9]},"threshold":{"op":"gt","value":0,"min_sample":2}}`
+			response := authHTTPRequest(router, http.MethodPost, metricPreviewPath, request, "")
+			assertAuthStatus(t, response, http.StatusOK)
+			p := decodeAuthResponse[domain.MetricPreview](t, response)
+			if string(p.Metric) != tc.metric || p.Total == nil || *p.Total != tc.value || p.Unit != tc.unit ||
+				p.SampleSize == nil || *p.SampleSize != tc.sample || p.ThresholdTriggered == nil || !*p.ThresholdTriggered ||
+				len(p.Series) != 1 || p.Series[0].Value == nil || *p.Series[0].Value != tc.value ||
+				len(p.Assignments) != 1 || p.Assignments[0].MaxResponseSeconds != 12.5 || p.Assignments[0].TotalChats != 4 {
+				t.Fatalf("unexpected metric preview: %s", response.Body.String())
+			}
+		})
+	}
 }
 
 func TestMetricPreviewHTTPEmployeeAssignments(t *testing.T) {
@@ -172,6 +201,8 @@ func TestMetricPreviewHTTPValidatesRequest(t *testing.T) {
 		{"extra JSON object", base + `} {}`, http.StatusBadRequest},
 		{"trailing data", base + `}!`, http.StatusBadRequest},
 		{"unsupported grouping", base + `,"group_by":"unknown"}`, http.StatusBadRequest},
+		{"live share by day", `{"from":"2026-11-01","to":"2026-11-30","metric":"overdue_share","group_by":"day"}`, http.StatusBadRequest},
+		{"compare current chats", `{"from":"2026-11-01","to":"2026-11-30","metric":"total_chats","compare_previous":true}`, http.StatusBadRequest},
 		{"null comparison", base + `,"compare_previous":null}`, http.StatusBadRequest},
 		{"invalid comparison", base + `,"compare_previous":"true"}`, http.StatusBadRequest},
 		{"metric and formula", base + `,"formula":{"value":1}}`, http.StatusBadRequest},

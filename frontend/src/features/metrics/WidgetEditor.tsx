@@ -10,7 +10,7 @@ import { FormulaEditor } from './FormulaEditor';
 import { filterGroups } from './filters';
 import { MetricResult, type FilterOptions } from './MetricResult';
 import {
-  calculate, charts, groupNotes, groups, metrics, operators, queryMetrics, ratio, saveWidget, templates, validateQuery,
+  calculate, charts, groupNotes, groups, hasSnapshot, isResponseTime, metrics, operators, queryMetrics, ratio, saveWidget, templates, validateQuery,
   sampleLabel, sampleMetric, type Draft, type MetricQuery, type Widget,
 } from './widgets';
 
@@ -83,6 +83,10 @@ export function WidgetEditor({ initial, company, options, onClose, onSaved }: {
   const ready = !error && calculated === query && preview.isSuccess && !preview.isFetching;
   function patch(values: Partial<MetricQuery>) {
     const next = { ...query, ...values };
+    if (hasSnapshot(next)) {
+      next.compare_previous = false;
+      if (next.group_by === 'day' || next.group_by === 'week') next.group_by = 'account';
+    }
     if (next.threshold) {
       const sample_metric = next.formula && next.threshold.min_sample !== undefined ? sampleMetric(next) : undefined;
       next.threshold = { ...next.threshold, sample_metric };
@@ -90,6 +94,7 @@ export function WidgetEditor({ initial, company, options, onClose, onSaved }: {
     setDraft({ ...draft, query: next });
   }
   const group = query.group_by ?? 'none';
+  const snapshot = hasSnapshot(query);
   const defaultGroup = queryMetrics(query).has('alerts_count') ? 'alert_type' : 'employee';
   const threshold = query.threshold;
   return (
@@ -131,7 +136,9 @@ export function WidgetEditor({ initial, company, options, onClose, onSaved }: {
                 const next = e.target.value as keyof typeof groups;
                 setDraft({ ...draft, chart_type: next === 'none' ? 'kpi' : chart === 'kpi' ? 'table' : chart, query: { ...query, group_by: next } });
               }}>
-                {Object.entries(groups).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                {Object.entries(groups).map(([key, label]) => (
+                  <option key={key} value={key} disabled={snapshot && (key === 'day' || key === 'week')}>{label}</option>
+                ))}
               </Select>
             </label>
             <label className="grid min-w-0 gap-1">Визуализация
@@ -150,13 +157,18 @@ export function WidgetEditor({ initial, company, options, onClose, onSaved }: {
             </label>
           </div>
           <label className="flex items-center gap-2">
-            <input type="checkbox" checked={!!query.compare_previous} onChange={(e) => patch({ compare_previous: e.target.checked })} />
+            <input type="checkbox" disabled={snapshot} checked={!!query.compare_previous} onChange={(e) => patch({ compare_previous: e.target.checked })} />
             Сравнить с предыдущим периодом
           </label>
           <p className="text-xs text-stone-500">
             Даты сохраняются вместе с виджетом. {query.compare_previous && 'Сравниваем с таким же числом дней перед началом периода.'}{' '}
             {group !== 'none' && 'До 200 строк на период.'} {groupNotes[group]}
           </p>
+          {snapshot && <p className="text-xs text-stone-600">
+            Текущий срез нельзя сравнивать по периодам. Даты применяются к фильтру алертов и показателям за период.
+            {queryMetrics(query).has('total_chats') && ' Учитываются все рабочие чаты, даже без сообщений.'}
+            {queryMetrics(query).has('overdue_share') && ' Доля просроченных чатов считается в процентах от всех рабочих чатов.'}
+          </p>}
           <FilterList options={options} filters={query.filters} onChange={(filters) => patch({ filters })} />
           <label className="flex items-center gap-2">
             <input type="checkbox" checked={!!threshold} onChange={(e) => patch({ threshold: e.target.checked ? { op: 'gt', value: 0 } : undefined })} />
@@ -185,8 +197,9 @@ export function WidgetEditor({ initial, company, options, onClose, onSaved }: {
                 </label>
               )}
               <p className="text-xs text-stone-500">
-                {query.metric === 'avg_response_time' && 'Выборка — число измеренных ответов. '}
-                Время указывайте в секундах. После расчёта можно проверить порог без отправки уведомлений.
+                {isResponseTime(query.metric) && 'Выборка — число измеренных ответов. Время указывайте в секундах. '}
+                {query.metric === 'overdue_share' && 'Выборка — число рабочих чатов. Порог указывайте в процентах. '}
+                {!snapshot && 'После расчёта можно проверить порог без отправки уведомлений.'}
               </p>
               <label className="flex items-center gap-2">
                 <input type="checkbox" checked={!!threshold.notify}
