@@ -246,6 +246,11 @@ type EmployeeMetricsRepository interface {
 	GetEmployeeMetrics(ctx context.Context, companyID int64, from, to time.Time, filters domain.MetricFilters) (*domain.EmployeeMetricRows, error)
 }
 
+// MetricGroupsRepository возвращает общий итог и разрезы за календарный период.
+type MetricGroupsRepository interface {
+	GetMetricGroups(ctx context.Context, companyID int64, from, to time.Time, groupBy string, filters domain.MetricFilters) (*domain.MetricGroups, error)
+}
+
 // MetricWidgetRepository хранит виджеты в пределах одной компании.
 type MetricWidgetRepository interface {
 	ListMetricWidgets(ctx context.Context, companyID int64) ([]domain.MetricWidget, error)

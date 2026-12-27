@@ -119,7 +119,7 @@ func normalizeWidgetPatch(p *domain.MetricWidgetPatch) error {
 			return fmt.Errorf("%w: query.to must be YYYY-MM-DD", domain.ErrValidation)
 		}
 		input := MetricPreviewInput{From: from, To: to, GroupBy: q.GroupBy, Filters: q.Filters,
-			Metric: q.Metric, Formula: q.Formula, Threshold: q.Threshold}
+			Metric: q.Metric, Formula: q.Formula, Threshold: q.Threshold, ComparePrevious: q.ComparePrevious}
 		return input.validate()
 	}
 	return nil

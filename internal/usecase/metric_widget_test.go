@@ -56,7 +56,7 @@ func TestMetricWidgetCRUD(t *testing.T) {
 		t.Fatalf("empty list: %v %v", list, err)
 	}
 	title := strings.Repeat("Я", 120)
-	query := domain.MetricWidgetQuery{From: "2026-12-01", To: "2026-12-31", GroupBy: "employee", Metric: domain.MetricMessagesIn}
+	query := domain.MetricWidgetQuery{From: "2026-12-01", To: "2026-12-31", GroupBy: "week", Metric: domain.MetricMessagesIn, ComparePrevious: true}
 	for _, chart := range []string{"kpi", "bar", "line", "table"} {
 		w, err := uc.CreateMetricWidget(ctx, domain.MetricWidget{CompanyID: 71, Title: " " + title + " ", ChartType: chart, Query: query})
 		if err != nil || w.Title != title || w.ChartType != chart || w.Query != query {
@@ -104,6 +104,11 @@ func TestMetricWidgetRejectsInvalidRequestsAndScope(t *testing.T) {
 		func(w *domain.MetricWidget) { w.Query.From = "bad" },
 		func(w *domain.MetricWidget) { w.Query.To = "2026-11-30" },
 		func(w *domain.MetricWidget) { w.Query.GroupBy = "invalid" },
+		func(w *domain.MetricWidget) { w.Query.GroupBy = "alert_type" },
+		func(w *domain.MetricWidget) {
+			w.Query.Metric = domain.MetricUnansweredChats
+			w.Query.ComparePrevious = true
+		},
 		func(w *domain.MetricWidget) { w.Query.Filters = &domain.MetricFilters{AccountIDs: []int64{-1}} },
 		func(w *domain.MetricWidget) {
 			w.Query.Formula = &domain.MetricFormula{Metric: domain.MetricMessagesOut}

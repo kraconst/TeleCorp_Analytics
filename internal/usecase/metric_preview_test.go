@@ -3,12 +3,164 @@ package usecase_test
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
 	"github.com/kraconst/GO_server/internal/domain"
 	"github.com/kraconst/GO_server/internal/usecase"
 )
+
+type groupedPreviewRepo struct {
+	mockAccountDailyStatsRepo
+	read func(context.Context, int64, time.Time, time.Time, string, domain.MetricFilters) (*domain.MetricGroups, error)
+}
+
+func (r *groupedPreviewRepo) GetMetricGroups(ctx context.Context, id int64, from, to time.Time, group string, filters domain.MetricFilters) (*domain.MetricGroups, error) {
+	return r.read(ctx, id, from, to, group, filters)
+}
+
+func TestPreviewMetric_GroupedFormulaComparison(t *testing.T) {
+	ctx := domain.WithAuthClaims(context.Background(), domain.AuthClaims{UserID: 2, CompanyID: 71, Role: domain.RoleOwner})
+	day := time.Date(2024, 3, 1, 1, 0, 0, 0, time.FixedZone("east", 3*3600))
+	for _, group := range []string{"day", "week", "account", "status", "tag"} {
+		t.Run(group, func(t *testing.T) {
+			var firstDeadline time.Time
+			calls := 0
+			repo := &groupedPreviewRepo{read: func(ctx context.Context, id int64, from, to time.Time, by string, filters domain.MetricFilters) (*domain.MetricGroups, error) {
+				deadline, ok := ctx.Deadline()
+				if !ok || id != 71 || by != group || len(filters.AccountIDs) != 1 || filters.AccountIDs[0] != 17 || filters.IncludeCurrentOverdue {
+					t.Fatalf("invalid query: %d %s %+v", id, by, filters)
+				}
+				calls++
+				incoming := 3
+				if calls == 1 {
+					firstDeadline = deadline
+					if from.Format(time.DateOnly) != "2024-03-01" || to.Format(time.DateOnly) != "2024-03-02" {
+						t.Fatalf("current: %v %v", from, to)
+					}
+				} else {
+					if deadline != firstDeadline || from.Format(time.DateOnly) != "2024-02-28" || to.Format(time.DateOnly) != "2024-02-29" {
+						t.Fatalf("previous: %v %v %v", from, to, deadline)
+					}
+					incoming = 2
+				}
+				return &domain.MetricGroups{
+					Total:  domain.AssignmentMetrics{MessagesIn: incoming, MessagesOut: 4},
+					Groups: []domain.MetricGroup{{Key: "k", Label: "A", Stats: domain.AssignmentMetrics{MessagesIn: incoming}}},
+				}, nil
+			}}
+			uc := usecase.NewAccountDailyStatsUsecase(repo, nil)
+			input := usecase.MetricPreviewInput{From: day, To: day.AddDate(0, 0, 1), GroupBy: group, ComparePrevious: true,
+				Filters: &domain.MetricFilters{AccountIDs: []int64{17}},
+				Formula: &domain.MetricFormula{Op: domain.MetricSubtract, Left: &domain.MetricFormula{Metric: domain.MetricMessagesIn}, Right: &domain.MetricFormula{Metric: domain.MetricMessagesOut}}}
+			got, err := uc.PreviewMetric(ctx, 71, input)
+			if err != nil || calls != 2 || got.Comparison == nil || *got.Total != -1 || len(got.Series) != 1 || *got.Series[0].Value != 3 {
+				t.Fatalf("current: %+v %v", got, err)
+			}
+			prev := got.Comparison
+			if prev.From != "2024-02-28" || prev.To != "2024-02-29" || *prev.Total != -2 || *prev.Delta != 1 || *prev.Percent != 50 ||
+				len(prev.Series) != 1 || prev.Series[0].Key != "k" || *prev.Series[0].Operands[domain.MetricMessagesIn] != 2 {
+				t.Fatalf("comparison: %+v", prev)
+			}
+		})
+	}
+}
+
+func TestPreviewMetric_ComparisonKeepsOperandsWhenPreviousDivisorIsZero(t *testing.T) {
+	ctx := domain.WithAuthClaims(context.Background(), domain.AuthClaims{UserID: 2, CompanyID: 71, Role: domain.RoleOwner})
+	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	repo := &mockAccountDailyStatsRepo{getDashboardFunc: func(_ context.Context, _ int64, from, _ time.Time) (*domain.DashboardStats, error) {
+		if from == day {
+			return &domain.DashboardStats{MessagesOut: 8, MessagesIn: 4}, nil
+		}
+		return &domain.DashboardStats{MessagesOut: 3, MessagesIn: 0}, nil
+	}}
+	uc := usecase.NewAccountDailyStatsUsecase(repo, nil)
+	got, err := uc.PreviewMetric(ctx, 71, usecase.MetricPreviewInput{
+		From: day, To: day, ComparePrevious: true,
+		Formula: &domain.MetricFormula{Op: domain.MetricDivide,
+			Left: &domain.MetricFormula{Metric: domain.MetricMessagesOut}, Right: &domain.MetricFormula{Metric: domain.MetricMessagesIn}},
+	})
+	if err != nil || got.Total == nil || *got.Total != 2 || got.Comparison == nil {
+		t.Fatalf("preview: %+v %v", got, err)
+	}
+	prev := got.Comparison
+	out, in := prev.Operands[domain.MetricMessagesOut], prev.Operands[domain.MetricMessagesIn]
+	if prev.Total != nil || prev.Delta != nil || prev.Percent != nil || out == nil || *out != 3 || in == nil || *in != 0 {
+		t.Fatalf("previous period: %+v", prev)
+	}
+}
+
+func TestPreviewMetric_AlertFormulaComparison(t *testing.T) {
+	ctx := domain.WithAuthClaims(context.Background(), domain.AuthClaims{UserID: 2, CompanyID: 71, Role: domain.RoleOwner})
+	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	two := 2.0
+	for _, group := range []string{"none", "alert_type"} {
+		repo := &groupedPreviewRepo{read: func(ctx context.Context, id int64, from, to time.Time, by string, filters domain.MetricFilters) (*domain.MetricGroups, error) {
+			if by != group || from != to {
+				t.Fatalf("wrong query %v %v %v", by, from, to)
+			}
+			rows := &domain.MetricGroups{}
+			if from == day {
+				rows.Total.AlertsCount = 6
+				if group == "alert_type" {
+					rows.Groups = []domain.MetricGroup{{Key: "no_reply", Label: "A", Stats: rows.Total}}
+				}
+			}
+			return rows, nil
+		}}
+		uc := usecase.NewAccountDailyStatsUsecase(repo, nil)
+		got, err := uc.PreviewMetric(ctx, 71, usecase.MetricPreviewInput{From: day, To: day, GroupBy: group, ComparePrevious: true,
+			Formula: &domain.MetricFormula{Op: domain.MetricDivide, Left: &domain.MetricFormula{Metric: domain.MetricAlertsCount}, Right: &domain.MetricFormula{Value: &two}}})
+		if err != nil || *got.Total != 3 || *got.Comparison.Delta != 3 || got.Comparison.Percent != nil || got.Comparison.Series == nil ||
+			group == "alert_type" && (len(got.Series) != 1 || *got.Series[0].Value != 3) {
+			t.Fatalf("alerts: %+v %v", got, err)
+		}
+	}
+}
+
+func TestPreviewMetric_ComparisonMissingOverflowAndErrors(t *testing.T) {
+	ctx := domain.WithAuthClaims(context.Background(), domain.AuthClaims{UserID: 2, CompanyID: 71, Role: domain.RoleOwner})
+	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name      string
+		previous  domain.AssignmentMetrics
+		count     int
+		wantErr   error
+		wantDelta bool
+	}{
+		{name: "missing"},
+		{name: "delta overflow", previous: domain.AssignmentMetrics{ResponseCount: 1, AvgResponseSeconds: -math.MaxFloat64}},
+		{name: "percent overflow", previous: domain.AssignmentMetrics{ResponseCount: 1, AvgResponseSeconds: 1}, wantDelta: true},
+		{name: "previous query error", wantErr: domain.ErrNotFound},
+		{name: "too many groups", count: 201, wantErr: domain.ErrValidation},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &groupedPreviewRepo{read: func(ctx context.Context, id int64, from, to time.Time, by string, filters domain.MetricFilters) (*domain.MetricGroups, error) {
+				if from == day {
+					return &domain.MetricGroups{Total: domain.AssignmentMetrics{ResponseCount: 1, AvgResponseSeconds: math.MaxFloat64}}, nil
+				}
+				if tc.wantErr == domain.ErrNotFound {
+					return nil, domain.ErrNotFound
+				}
+				return &domain.MetricGroups{Total: tc.previous, Groups: make([]domain.MetricGroup, tc.count)}, nil
+			}}
+			uc := usecase.NewAccountDailyStatsUsecase(repo, nil)
+			input := usecase.MetricPreviewInput{From: day, To: day, GroupBy: "account", Metric: domain.MetricAvgResponseTime, ComparePrevious: true}
+			if _, err := uc.PreviewMetric(ctx, 72, input); !errors.Is(err, domain.ErrForbidden) {
+				t.Fatalf("foreign company: %v", err)
+			}
+			got, err := uc.PreviewMetric(ctx, 71, input)
+			if !errors.Is(err, tc.wantErr) || err != nil && got != nil {
+				t.Fatalf("preview: %+v %v", got, err)
+			}
+			if err == nil && ((got.Comparison.Delta != nil) != tc.wantDelta || got.Comparison.Percent != nil) {
+				t.Fatalf("comparison: %+v", got.Comparison)
+			}
+		})
+	}
+}
 
 type employeePreviewRepo struct {
 	mockAccountDailyStatsRepo
@@ -288,8 +440,38 @@ func TestPreviewMetric_RejectsInvalidAndUnauthorizedRequestsBeforeLoad(t *testin
 		}, want: domain.ErrValidation},
 		{name: "reversed dates", companyID: companyID, change: func(i *usecase.MetricPreviewInput) { i.To = baseDate.AddDate(0, 0, -1) }, want: domain.ErrValidation},
 		{name: "367 calendar days", companyID: companyID, change: func(i *usecase.MetricPreviewInput) { i.To = baseDate.AddDate(0, 0, 366) }, want: domain.ErrValidation},
-		{name: "unsupported grouping", companyID: companyID, change: func(i *usecase.MetricPreviewInput) { i.GroupBy = "day" }, want: domain.ErrValidation},
-		{name: "unknown metric", companyID: companyID, change: func(i *usecase.MetricPreviewInput) { i.Metric = "alerts_count" }, want: domain.ErrValidation},
+		{name: "unsupported grouping", companyID: companyID, change: func(i *usecase.MetricPreviewInput) { i.GroupBy = "hour" }, want: domain.ErrValidation},
+		{name: "unknown metric", companyID: companyID, change: func(i *usecase.MetricPreviewInput) { i.Metric = "unknown" }, want: domain.ErrValidation},
+		{name: "201 daily groups", companyID: companyID, change: func(i *usecase.MetricPreviewInput) {
+			i.GroupBy, i.To = "day", baseDate.AddDate(0, 0, 200)
+		}, want: domain.ErrValidation},
+		{name: "previous year zero", companyID: companyID, change: func(i *usecase.MetricPreviewInput) {
+			i.From = time.Date(1, 1, 2, 0, 0, 0, 0, time.UTC)
+			i.To, i.ComparePrevious = i.From.AddDate(0, 0, 1), true
+		}, want: domain.ErrValidation},
+		{name: "alerts by employee", companyID: companyID, change: func(i *usecase.MetricPreviewInput) {
+			i.GroupBy, i.Metric = "employee", domain.MetricAlertsCount
+		}, want: domain.ErrValidation},
+		{name: "messages by alert type", companyID: companyID, change: func(i *usecase.MetricPreviewInput) {
+			i.GroupBy = "alert_type"
+		}, want: domain.ErrValidation},
+		{name: "mixed alerts formula", companyID: companyID, change: func(i *usecase.MetricPreviewInput) {
+			i.Metric = ""
+			i.Formula = &domain.MetricFormula{Op: domain.MetricAdd,
+				Left: &domain.MetricFormula{Metric: domain.MetricAlertsCount}, Right: &domain.MetricFormula{Metric: domain.MetricMessagesIn}}
+		}, want: domain.ErrValidation},
+		{name: "daily snapshot", companyID: companyID, change: func(i *usecase.MetricPreviewInput) {
+			i.GroupBy, i.Metric = "day", domain.MetricUnansweredChats
+		}, want: domain.ErrValidation},
+		{name: "weekly snapshot as formula", companyID: companyID, change: func(i *usecase.MetricPreviewInput) {
+			i.GroupBy, i.Metric = "week", ""
+			i.Formula = &domain.MetricFormula{Metric: domain.MetricUnansweredChats}
+		}, want: domain.ErrValidation},
+		{name: "snapshot comparison as formula", companyID: companyID, change: func(i *usecase.MetricPreviewInput) {
+			i.ComparePrevious, i.Metric = true, ""
+			i.Formula = &domain.MetricFormula{Op: domain.MetricAdd,
+				Left: &domain.MetricFormula{Metric: domain.MetricMessagesIn}, Right: &domain.MetricFormula{Metric: domain.MetricUnansweredChats}}
+		}, want: domain.ErrValidation},
 		{name: "missing metric and formula", companyID: companyID, change: func(i *usecase.MetricPreviewInput) { i.Metric = "" }, want: domain.ErrValidation},
 		{name: "metric and formula together", companyID: companyID, change: func(i *usecase.MetricPreviewInput) {
 			i.Formula = &domain.MetricFormula{Metric: domain.MetricMessagesIn}

@@ -5,13 +5,14 @@ import "time"
 const MaxMetricWidgets = 50
 
 type MetricWidgetQuery struct {
-	From      string           `json:"from"`
-	To        string           `json:"to"`
-	GroupBy   string           `json:"group_by,omitempty"`
-	Metric    MetricKey        `json:"metric,omitempty"`
-	Formula   *MetricFormula   `json:"formula,omitempty"`
-	Threshold *MetricThreshold `json:"threshold,omitempty"`
-	Filters   *MetricFilters   `json:"filters,omitempty"`
+	From            string           `json:"from"`
+	To              string           `json:"to"`
+	GroupBy         string           `json:"group_by,omitempty"`
+	ComparePrevious bool             `json:"compare_previous,omitempty"`
+	Metric          MetricKey        `json:"metric,omitempty"`
+	Formula         *MetricFormula   `json:"formula,omitempty"`
+	Threshold       *MetricThreshold `json:"threshold,omitempty"`
+	Filters         *MetricFilters   `json:"filters,omitempty"`
 }
 
 type MetricWidget struct {

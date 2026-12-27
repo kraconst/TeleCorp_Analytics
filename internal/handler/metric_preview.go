@@ -14,13 +14,24 @@ import (
 )
 
 type metricPreviewRequest struct {
-	From      string                  `json:"from"`
-	To        string                  `json:"to"`
-	GroupBy   string                  `json:"group_by"`
-	Filters   metricFiltersRequest    `json:"filters"`
-	Metric    domain.MetricKey        `json:"metric"`
-	Formula   *domain.MetricFormula   `json:"formula"`
-	Threshold *metricThresholdRequest `json:"threshold"`
+	From            string                  `json:"from"`
+	To              string                  `json:"to"`
+	GroupBy         string                  `json:"group_by"`
+	ComparePrevious metricComparisonFlag    `json:"compare_previous"`
+	Filters         metricFiltersRequest    `json:"filters"`
+	Metric          domain.MetricKey        `json:"metric"`
+	Formula         *domain.MetricFormula   `json:"formula"`
+	Threshold       *metricThresholdRequest `json:"threshold"`
+}
+
+// A missing comparison flag defaults to false. Explicit null isn't a boolean.
+type metricComparisonFlag bool
+
+func (f *metricComparisonFlag) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(data, []byte("null")) {
+		return errors.New("compare_previous must be a boolean")
+	}
+	return json.Unmarshal(data, (*bool)(f))
 }
 
 // Non-pointer fields distinguish omitted filters from explicit nulls, which
@@ -91,12 +102,13 @@ func (h *Handler) PreviewMetric(c *gin.Context) {
 		return
 	}
 	input := usecase.MetricPreviewInput{
-		From:    from,
-		To:      to,
-		GroupBy: request.GroupBy,
-		Filters: request.Filters.value,
-		Metric:  request.Metric,
-		Formula: request.Formula,
+		From:            from,
+		To:              to,
+		GroupBy:         request.GroupBy,
+		ComparePrevious: bool(request.ComparePrevious),
+		Filters:         request.Filters.value,
+		Metric:          request.Metric,
+		Formula:         request.Formula,
 	}
 	if request.Threshold != nil {
 		if request.Threshold.Value == nil {

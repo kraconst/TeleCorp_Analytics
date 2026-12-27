@@ -56,7 +56,7 @@ func TestMetricPreviewHTTPRequiresOwnerAndUsesClaimsTenant(t *testing.T) {
 	response := authHTTPRequest(router, http.MethodPost, path, request+"\n", "", "Bearer "+owner)
 	assertAuthStatus(t, response, http.StatusOK)
 	preview := decodeAuthResponse[domain.MetricPreview](t, response)
-	if calls != 1 || preview.Total == nil || *preview.Total != 1.5 || preview.Unit != "number" || preview.Series == nil || len(preview.Series) != 0 || preview.ThresholdTriggered == nil || !*preview.ThresholdTriggered {
+	if calls != 1 || preview.Comparison != nil || preview.Total == nil || *preview.Total != 1.5 || preview.Unit != "number" || preview.Series == nil || len(preview.Series) != 0 || preview.ThresholdTriggered == nil || !*preview.ThresholdTriggered {
 		t.Fatalf("unexpected formula preview: %s (dashboard calls: %d)", response.Body.String(), calls)
 	}
 }
@@ -73,6 +73,9 @@ func (r *employeeMetricsHTTPRepo) GetEmployeeMetrics(_ context.Context, companyI
 		AccountID: 9, EmployeeID: 12, EmployeeName: "Alex", FromTime: from, ToTime: &to,
 		MessagesIn: 5, MessagesOut: 2,
 	}
+	if from.Format(time.DateOnly) == "2026-10-02" && to.Format(time.DateOnly) == "2026-10-31" {
+		row.MessagesIn = 2
+	}
 	return &domain.EmployeeMetricRows{
 		Total: row, Employees: []domain.AssignmentMetrics{row}, Assignments: []domain.AssignmentMetrics{row},
 	}, nil
@@ -88,7 +91,7 @@ func TestMetricPreviewHTTPEmployeeAssignments(t *testing.T) {
 	}
 	h.SetAuth(usecase.NewAuthUsecase(authRepo, httpAuthCompanyRepo{auth: authRepo}, jwt), true, nil)
 	router := h.InitRoutes()
-	const request = `{"from":"2026-11-01","to":"2026-11-30","metric":"total_messages","group_by":"employee","filters":{"employee_ids":[12],"account_ids":[9]}}`
+	const request = `{"from":"2026-11-01","to":"2026-11-30","metric":"total_messages","group_by":"employee","compare_previous":true,"filters":{"employee_ids":[12],"account_ids":[9]}}`
 	const path = metricPreviewPath + "?company_id=999"
 	manager := authTestLogin(t, router, authRepo.manager.Email)
 	assertAuthStatus(t, authHTTPRequest(router, http.MethodPost, path, request, "", "Bearer "+manager), http.StatusForbidden)
@@ -107,6 +110,13 @@ func TestMetricPreviewHTTPEmployeeAssignments(t *testing.T) {
 		preview.Series[0].Value == nil || *preview.Series[0].Value != 7 ||
 		len(preview.Assignments) != 1 || preview.Assignments[0].AccountID != 9 || preview.Assignments[0].EmployeeID != 12 {
 		t.Fatalf("unexpected employee preview: %s", response.Body.String())
+	}
+	c := preview.Comparison
+	if c == nil || c.From != "2026-10-02" || c.To != "2026-10-31" ||
+		c.Total == nil || *c.Total != 4 || c.Delta == nil || *c.Delta != 3 ||
+		c.Percent == nil || *c.Percent != 75 || len(c.Series) != 1 ||
+		c.Series[0].Key != "12" || c.Series[0].Value == nil || *c.Series[0].Value != 4 {
+		t.Fatalf("unexpected employee comparison: %s", response.Body.String())
 	}
 }
 
@@ -142,7 +152,9 @@ func TestMetricPreviewHTTPValidatesRequest(t *testing.T) {
 		{"null threshold value", base + `,"threshold":{"op":"gte","value":null}}`, http.StatusBadRequest},
 		{"extra JSON object", base + `} {}`, http.StatusBadRequest},
 		{"trailing data", base + `}!`, http.StatusBadRequest},
-		{"unsupported grouping", base + `,"group_by":"day"}`, http.StatusBadRequest},
+		{"unsupported grouping", base + `,"group_by":"unknown"}`, http.StatusBadRequest},
+		{"null comparison", base + `,"compare_previous":null}`, http.StatusBadRequest},
+		{"invalid comparison", base + `,"compare_previous":"true"}`, http.StatusBadRequest},
 		{"metric and formula", base + `,"formula":{"value":1}}`, http.StatusBadRequest},
 		{"oversized body", base + `}` + strings.Repeat(" ", 1<<20), http.StatusRequestEntityTooLarge},
 	} {

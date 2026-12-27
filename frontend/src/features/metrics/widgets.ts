@@ -10,6 +10,24 @@ export const metrics: Record<string, string> = {
   new_contacts: 'Новые контакты',
   avg_response_time: 'Среднее время ответа',
   unanswered_chats: 'Чаты без ответа сейчас',
+  alerts_count: 'Количество алертов',
+};
+
+export const groups = {
+  none: 'Без группировки',
+  day: 'По дням',
+  week: 'По неделям',
+  employee: 'По сотрудникам',
+  account: 'По аккаунтам',
+  status: 'По статусам',
+  tag: 'По тегам',
+  alert_type: 'По типам алертов',
+};
+export const groupNotes: Partial<Record<keyof typeof groups, string>> = {
+  employee: 'Вклад сотрудников считается по времени назначения аккаунта.',
+  week: 'Неделя начинается в понедельник. Учитываем только дни внутри периода.',
+  status: 'Используется текущий статус чата, в том числе для прошлых периодов.',
+  tag: 'Используются текущие теги. Чат с несколькими тегами входит в несколько строк, в общем итоге он учитывается один раз.',
 };
 
 export const charts = { kpi: 'Карточка', table: 'Таблица', bar: 'Столбцы', line: 'Линия' };
@@ -17,7 +35,8 @@ export const operators = { gt: '>', gte: '≥', lt: '<', lte: '≤' };
 export interface MetricQuery {
   from: string;
   to: string;
-  group_by?: 'employee' | 'none';
+  group_by?: keyof typeof groups;
+  compare_previous?: boolean;
   metric?: string;
   formula?: FormulaNode;
   filters?: { account_ids?: number[]; employee_ids?: number[] };
@@ -56,6 +75,15 @@ export interface Preview {
   series: { key: string; label: string; value: number | null; operands?: Operands }[];
   operands?: Operands;
   threshold_triggered?: boolean;
+  comparison?: {
+    from: string;
+    to: string;
+    total: number | null;
+    delta: number | null;
+    percent: number | null;
+    operands?: Operands;
+    series: Preview['series'];
+  };
 }
 
 const base = '/analytics/metrics/widgets';
@@ -90,6 +118,20 @@ export function templates(): Draft[] {
   ];
 }
 
+export function queryMetrics(query: MetricQuery) {
+  const keys = new Set<string>();
+  function visit(node: FormulaNode) {
+    if ('metric' in node) keys.add(node.metric);
+    if ('op' in node) {
+      visit(node.left);
+      visit(node.right);
+    }
+  }
+  if (query.formula) visit(query.formula);
+  if (query.metric) keys.add(query.metric);
+  return keys;
+}
+
 export function validateQuery(query: MetricQuery): string | undefined {
   const days = (Date.parse(query.to) - Date.parse(query.from)) / 86_400_000;
   if (!Number.isFinite(days) || days < 0 || days >= 366) return 'Выберите период от 1 до 366 дней.';
@@ -103,4 +145,16 @@ export function validateQuery(query: MetricQuery): string | undefined {
     }
     if (!valid(query.formula)) return 'Проверьте числа в формуле. Допустимо до 8 уровней и 31 элемента.';
   }
+  const keys = queryMetrics(query);
+  const group = query.group_by ?? 'none';
+  if (keys.has('unanswered_chats') && (query.compare_previous || group === 'day' || group === 'week')) {
+    return 'Чаты без ответа показывают текущий срез. Отключите сравнение и группировку по дням или неделям.';
+  }
+  if (keys.has('alerts_count')) {
+    if (keys.size > 1) return 'Количество алертов нельзя объединять с другими показателями в одной формуле.';
+    if (group !== 'none' && group !== 'alert_type') return 'Для алертов доступна только группировка по типам алертов или расчёт без группировки.';
+  } else if (group === 'alert_type') {
+    return 'Для группировки по типам алертов выберите показатель «Количество алертов».';
+  }
+  if (group === 'day' && days >= 200) return 'Можно показать до 200 дней. Сократите период или выберите группировку по неделям.';
 }

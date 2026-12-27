@@ -9,7 +9,7 @@ import { ErrorState, LoadingState } from '@/components/ui/States';
 import { FormulaEditor } from './FormulaEditor';
 import { MetricResult, type FilterOptions } from './MetricResult';
 import {
-  calculate, charts, metrics, operators, ratio, saveWidget, templates, validateQuery,
+  calculate, charts, groupNotes, groups, metrics, operators, queryMetrics, ratio, saveWidget, templates, validateQuery,
   type Draft, type MetricQuery, type Widget,
 } from './widgets';
 
@@ -73,7 +73,8 @@ export function WidgetEditor({ initial, company, options, onClose, onSaved }: {
   });
   const ready = !error && calculated === query && preview.isSuccess && !preview.isFetching;
   const patch = (values: Partial<MetricQuery>) => setDraft({ ...draft, query: { ...query, ...values } });
-  const grouped = query.group_by === 'employee';
+  const group = query.group_by ?? 'none';
+  const defaultGroup = queryMetrics(query).has('alerts_count') ? 'alert_type' : 'employee';
   const threshold = query.threshold;
   return (
     <Dialog open title={id ? 'Изменить виджет' : 'Новый виджет'} className="max-w-5xl"
@@ -111,17 +112,16 @@ export function WidgetEditor({ initial, company, options, onClose, onSaved }: {
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="grid min-w-0 gap-1">Группировка
               <Select aria-label="Группировка" value={query.group_by ?? 'none'} onChange={(e) => {
-                const byEmployee = e.target.value === 'employee';
-                setDraft({ ...draft, chart_type: byEmployee ? 'table' : 'kpi', query: { ...query, group_by: byEmployee ? 'employee' : 'none' } });
+                const next = e.target.value as keyof typeof groups;
+                setDraft({ ...draft, chart_type: next === 'none' ? 'kpi' : chart === 'kpi' ? 'table' : chart, query: { ...query, group_by: next } });
               }}>
-                <option value="none">Без группировки</option>
-                <option value="employee">По сотрудникам</option>
+                {Object.entries(groups).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
               </Select>
             </label>
             <label className="grid min-w-0 gap-1">Визуализация
               <Select aria-label="Визуализация" value={chart} onChange={(e) => {
                 const type = e.target.value as Draft['chart_type'];
-                setDraft({ ...draft, chart_type: type, query: { ...query, group_by: type === 'kpi' ? 'none' : 'employee' } });
+                setDraft({ ...draft, chart_type: type, query: { ...query, group_by: type === 'kpi' ? 'none' : group === 'none' ? defaultGroup : group } });
               }}>
                 {Object.entries(charts).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
               </Select>
@@ -133,7 +133,14 @@ export function WidgetEditor({ initial, company, options, onClose, onSaved }: {
               <Input type="date" value={query.to} onChange={(e) => patch({ to: e.target.value })} />
             </label>
           </div>
-          <p className="text-xs text-stone-500">Даты сохраняются вместе с виджетом. {grouped || query.filters ? 'Вклад сотрудников считается по времени назначения аккаунта.' : 'Даты включены в расчёт.'}</p>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={!!query.compare_previous} onChange={(e) => patch({ compare_previous: e.target.checked })} />
+            Сравнить с предыдущим периодом
+          </label>
+          <p className="text-xs text-stone-500">
+            Даты сохраняются вместе с виджетом. {query.compare_previous && 'Сравниваем с таким же числом дней перед началом периода.'}{' '}
+            {group !== 'none' && 'До 200 строк на период.'} {groupNotes[group]}
+          </p>
           <FilterList options={options} filters={query.filters} onChange={(filters) => patch({ filters })} />
           <label className="flex items-center gap-2">
             <input type="checkbox" checked={!!threshold} onChange={(e) => patch({ threshold: e.target.checked ? { op: 'gt', value: 0 } : undefined })} />

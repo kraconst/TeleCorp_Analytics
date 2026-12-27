@@ -2340,14 +2340,15 @@ paths:
       summary: Preview a company metric or formula (owner only)
       description: >-
         The date range is inclusive and limited to 366 calendar days.
-        Dates use company time. Without grouping or filters the preview uses dashboard metrics.
+        Dates use company time. Without grouping or filters the preview uses dashboard metrics
+        except for alerts_count. New breakdowns use working chat events, not imported daily counters.
         Employee grouping or filters count events within an assignment [from_time, to_time).
         Unassigned events and confirmed personal chats are excluded from that calculation.
         Response time is measured in seconds and attributed at the time of the reply.
         A response average without measurements is null even without grouping.
         A preview evaluates the threshold against the total without sending notifications.
         `unanswered_chats` is a live count attributed to the current assignee.
-        More than 200 employees or 200 assignment rows returns 400.
+        More than 200 groups or 200 assignment rows in either period returns 400.
       parameters:
         - $ref: '#/components/parameters/CompanyIDQuery'
       requestBody:
@@ -4077,7 +4078,7 @@ components:
 
     MetricKey:
       type: string
-      enum: [messages_in, messages_out, total_messages, active_chats, new_contacts, avg_response_time, unanswered_chats]
+      enum: [messages_in, messages_out, total_messages, active_chats, new_contacts, avg_response_time, unanswered_chats, alerts_count]
 
     MetricFormula:
       description: An arithmetic expression up to 8 levels and 31 nodes.
@@ -4177,7 +4178,13 @@ components:
 
     MetricPreviewRequest:
       type: object
-      description: Inclusive absolute company dates, up to 366 days. Saved queries retain these dates.
+      description: >-
+        Inclusive absolute company dates, up to 366 days (200 for day). Saved queries retain
+        these dates, grouping and comparison setting. Restrictions also apply to formula leaves.
+        unanswered_chats cannot be compared or grouped by day or week. alerts_count counts
+        alerts created during the period, including resolved alerts but excluding personal_chat
+        alerts and confirmed personal chats. It supports only none and alert_type, and cannot
+        be combined with other metrics. Only alerts_count supports alert_type.
       additionalProperties: false
       required: [from, to]
       oneOf:
@@ -4192,8 +4199,17 @@ components:
           format: date
         group_by:
           type: string
-          enum: [none, employee]
+          enum: [none, employee, day, week, account, status, tag, alert_type]
           default: none
+          description: >-
+            Day and Monday-based week include empty buckets. Only events inside the selected
+            dates count. Status and active tags reflect current classification in both periods.
+            A chat with multiple tags contributes to each tag and only once to the total.
+            Active chats are the maximum daily distinct chat count in each group or period.
+        compare_previous:
+          type: boolean
+          default: false
+          description: Also calculate the immediately preceding equally long calendar period with the same filters and grouping.
         filters:
           type: object
           additionalProperties: false
@@ -4237,26 +4253,9 @@ components:
         operands:
           $ref: '#/components/schemas/MetricOperands'
         series:
-          type: array
-          maxItems: 200
-          description: One point per employee, empty for ungrouped queries.
-          items:
-            type: object
-            required: [key, label, value]
-            properties:
-              key:
-                type: string
-                description: Decimal employee ID.
-                pattern: '^[1-9][0-9]*$'
-              label:
-                type: string
-                description: Employee name.
-              value:
-                type: number
-                format: double
-                nullable: true
-              operands:
-                $ref: '#/components/schemas/MetricOperands'
+          $ref: '#/components/schemas/MetricSeries'
+        comparison:
+          $ref: '#/components/schemas/MetricPeriodComparison'
         assignments:
           type: array
           maxItems: 200
@@ -4266,6 +4265,60 @@ components:
         threshold_triggered:
           type: boolean
           description: Present when a threshold is supplied. A null total yields false.
+
+    MetricSeries:
+      type: array
+      maxItems: 200
+      description: One point per group in this period, empty for none. Calendar groups are chronological.
+      items:
+        type: object
+        required: [key, label, value]
+        properties:
+          key:
+            type: string
+            description: >-
+              Decimal employee, account or tag ID, untagged for chats without active tags,
+              status or alert type code, or YYYY-MM-DD for a day or a week's Monday.
+          label:
+            type: string
+            description: Display label, date or classification code.
+          value:
+            type: number
+            format: double
+            nullable: true
+          operands:
+            $ref: '#/components/schemas/MetricOperands'
+
+    MetricPeriodComparison:
+      type: object
+      description: Present only with compare_previous. Changes use period totals. Previous groups may differ from current groups.
+      required: [from, to, total, delta, percent, series]
+      properties:
+        from:
+          type: string
+          format: date
+        to:
+          type: string
+          format: date
+        total:
+          type: number
+          format: double
+          nullable: true
+          description: Previous period total.
+        operands:
+          $ref: '#/components/schemas/MetricOperands'
+        delta:
+          type: number
+          format: double
+          nullable: true
+          description: Current minus previous total. Null if either is missing or the difference is not finite.
+        percent:
+          type: number
+          format: double
+          nullable: true
+          description: Delta divided by the absolute previous total times 100. Null if delta is missing, the base is zero or the result is not finite.
+        series:
+          $ref: '#/components/schemas/MetricSeries'
 
     AssignmentMetrics:
       type: object

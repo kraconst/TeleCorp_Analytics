@@ -50,7 +50,10 @@ func decodeMetricWidget(body io.Reader) (domain.MetricWidgetPatch, error) {
 	}
 	patch.Title, patch.ChartType, patch.Position = req.Title, req.ChartType, req.Position
 	if q := req.Query; q != nil {
-		patch.Query = &domain.MetricWidgetQuery{From: q.From, To: q.To, GroupBy: q.GroupBy, Metric: q.Metric, Formula: q.Formula, Filters: q.Filters.value}
+		patch.Query = &domain.MetricWidgetQuery{
+			From: q.From, To: q.To, GroupBy: q.GroupBy, Metric: q.Metric,
+			Formula: q.Formula, Filters: q.Filters.value, ComparePrevious: bool(q.ComparePrevious),
+		}
 		if t := q.Threshold; t != nil {
 			if t.Value == nil {
 				return patch, errors.New("threshold.value is required")

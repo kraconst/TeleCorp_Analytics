@@ -16,12 +16,13 @@ const (
 	MetricNewContacts     MetricKey = "new_contacts"
 	MetricAvgResponseTime MetricKey = "avg_response_time"
 	MetricUnansweredChats MetricKey = "unanswered_chats"
+	MetricAlertsCount     MetricKey = "alerts_count"
 )
 
 func (key MetricKey) IsValid() bool {
 	switch key {
 	case MetricMessagesIn, MetricMessagesOut, MetricTotalMessages, MetricActiveChats,
-		MetricNewContacts, MetricAvgResponseTime, MetricUnansweredChats:
+		MetricNewContacts, MetricAvgResponseTime, MetricUnansweredChats, MetricAlertsCount:
 		return true
 	default:
 		return false
@@ -195,6 +196,18 @@ type AssignmentMetrics struct {
 	ResponseCount      int        `json:"response_count" db:"response_count"`
 	AvgResponseSeconds float64    `json:"avg_response_seconds" db:"avg_response_seconds"`
 	UnansweredChats    int        `json:"unanswered_chats" db:"unanswered_chats"`
+	AlertsCount        int        `json:"-" db:"alerts_count"`
+}
+
+type MetricGroups struct {
+	Total  AssignmentMetrics
+	Groups []MetricGroup
+}
+
+type MetricGroup struct {
+	Key   string
+	Label string
+	Stats AssignmentMetrics
 }
 
 type EmployeeMetricRows struct {
@@ -211,11 +224,22 @@ type MetricSeriesPoint struct {
 }
 
 type MetricPreview struct {
-	Metric             MetricKey              `json:"metric,omitempty"`
-	Unit               string                 `json:"unit"`
-	Total              *float64               `json:"total"`
-	Operands           map[MetricKey]*float64 `json:"operands,omitempty"`
-	Series             []MetricSeriesPoint    `json:"series"`
-	Assignments        []AssignmentMetrics    `json:"assignments,omitempty"`
-	ThresholdTriggered *bool                  `json:"threshold_triggered,omitempty"`
+	Metric             MetricKey               `json:"metric,omitempty"`
+	Unit               string                  `json:"unit"`
+	Total              *float64                `json:"total"`
+	Operands           map[MetricKey]*float64  `json:"operands,omitempty"`
+	Series             []MetricSeriesPoint     `json:"series"`
+	Assignments        []AssignmentMetrics     `json:"assignments,omitempty"`
+	ThresholdTriggered *bool                   `json:"threshold_triggered,omitempty"`
+	Comparison         *MetricPeriodComparison `json:"comparison,omitempty"`
+}
+
+type MetricPeriodComparison struct {
+	From     string                 `json:"from"`
+	To       string                 `json:"to"`
+	Total    *float64               `json:"total"`
+	Operands map[MetricKey]*float64 `json:"operands,omitempty"`
+	Delta    *float64               `json:"delta"`
+	Percent  *float64               `json:"percent"`
+	Series   []MetricSeriesPoint    `json:"series"`
 }

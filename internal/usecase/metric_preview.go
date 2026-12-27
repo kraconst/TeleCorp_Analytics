@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"time"
 
@@ -11,56 +12,118 @@ import (
 )
 
 const (
-	metricPreviewMaxDays = 366
-	metricPreviewTimeout = 10 * time.Second
+	metricPreviewMaxDays   = 366
+	metricPreviewMaxGroups = 200
+	metricPreviewTimeout   = 10 * time.Second
 )
 
 type MetricPreviewInput struct {
-	From      time.Time
-	To        time.Time
-	GroupBy   string
-	Filters   *domain.MetricFilters
-	Metric    domain.MetricKey
-	Formula   *domain.MetricFormula
-	Threshold *domain.MetricThreshold
+	From            time.Time
+	To              time.Time
+	GroupBy         string
+	Filters         *domain.MetricFilters
+	Metric          domain.MetricKey
+	Formula         *domain.MetricFormula
+	Threshold       *domain.MetricThreshold
+	ComparePrevious bool
 }
 
 func (u *AccountDailyStatsUsecase) PreviewMetric(ctx context.Context, companyID int64, input MetricPreviewInput) (*domain.MetricPreview, error) {
 	if err := input.validate(); err != nil {
 		return nil, err
 	}
-	queryCtx, cancel := context.WithTimeout(ctx, metricPreviewTimeout)
-	defer cancel()
-	if input.GroupBy == "employee" || input.Filters != nil {
-		return u.previewEmployeeMetrics(queryCtx, companyID, input)
-	}
-	stats, err := u.GetDashboard(queryCtx, companyID, input.From, input.To)
-	if err != nil {
-		return nil, err
-	}
-	if stats == nil {
-		return nil, errors.New("dashboard repository returned no metric data")
-	}
-
-	return input.preview(dashboardMetricValues(stats))
-}
-
-func (u *AccountDailyStatsUsecase) previewEmployeeMetrics(ctx context.Context, companyID int64, input MetricPreviewInput) (*domain.MetricPreview, error) {
 	if companyID <= 0 {
 		return nil, fmt.Errorf("%w: company_id must be a positive number", domain.ErrValidation)
 	}
 	if err := u.requireCompanyOwner(ctx, companyID); err != nil {
 		return nil, err
 	}
-	repo, ok := u.repo.(EmployeeMetricsRepository)
-	if !ok {
-		return nil, errors.New("employee metrics repository is not configured")
+	queryCtx, cancel := context.WithTimeout(ctx, metricPreviewTimeout)
+	defer cancel()
+	current, err := u.previewPeriod(queryCtx, companyID, input)
+	if err != nil || !input.ComparePrevious {
+		return current, err
 	}
+	input.From, input.To = input.previousPeriod()
+	previous, err := u.previewPeriod(queryCtx, companyID, input)
+	if err != nil {
+		return nil, fmt.Errorf("previous period: %w", err)
+	}
+	comparison := &domain.MetricPeriodComparison{
+		From: input.From.Format(time.DateOnly), To: input.To.Format(time.DateOnly),
+		Total: previous.Total, Series: previous.Series, Operands: previous.Operands,
+	}
+	if current.Total != nil && previous.Total != nil {
+		delta := *current.Total - *previous.Total
+		if !math.IsInf(delta, 0) && !math.IsNaN(delta) {
+			comparison.Delta = &delta
+			if *previous.Total != 0 {
+				percent := delta / math.Abs(*previous.Total) * 100
+				if !math.IsInf(percent, 0) && !math.IsNaN(percent) {
+					comparison.Percent = &percent
+				}
+			}
+		}
+	}
+	current.Comparison = comparison
+	return current, nil
+}
+
+func (input MetricPreviewInput) previousPeriod() (time.Time, time.Time) {
+	// Both dates are calendar labels normalized to UTC midnight, independent of DST.
+	days := int(input.To.Sub(input.From)/(24*time.Hour)) + 1
+	return input.From.AddDate(0, 0, -days), input.From.AddDate(0, 0, -1)
+}
+
+func (u *AccountDailyStatsUsecase) previewPeriod(ctx context.Context, companyID int64, input MetricPreviewInput) (*domain.MetricPreview, error) {
 	var filters domain.MetricFilters
 	if input.Filters != nil {
 		filters = *input.Filters
 	}
-	filters.IncludeCurrentOverdue = input.Metric == domain.MetricUnansweredChats || formulaUsesCurrentOverdue(input.Formula)
+	keys := input.metricKeys()
+	_, alerts := keys[domain.MetricAlertsCount]
+	_, filters.IncludeCurrentOverdue = keys[domain.MetricUnansweredChats]
+	if input.GroupBy == "none" && !alerts && input.Filters == nil {
+		stats, err := u.repo.GetDashboard(ctx, companyID, input.From, input.To)
+		if err != nil {
+			return nil, err
+		}
+		if stats == nil {
+			return nil, errors.New("dashboard repository returned no metric data")
+		}
+		return input.preview(dashboardMetricValues(stats))
+	}
+	if input.GroupBy == "employee" || input.GroupBy == "none" && !alerts {
+		return u.previewEmployeeMetrics(ctx, companyID, input, filters)
+	}
+	repo, ok := u.repo.(MetricGroupsRepository)
+	if !ok {
+		return nil, errors.New("metric groups repository is not configured")
+	}
+	rows, err := repo.GetMetricGroups(ctx, companyID, input.From, input.To, input.GroupBy, filters)
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return nil, errors.New("metric groups repository returned no metric data")
+	}
+	result, err := input.preview(assignmentMetricValues(rows.Total))
+	if err != nil || input.GroupBy == "none" {
+		return result, err
+	}
+	for _, group := range rows.Groups {
+		if err := input.appendGroup(result, group.Key, group.Label, group.Stats); err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}
+
+func (u *AccountDailyStatsUsecase) previewEmployeeMetrics(ctx context.Context, companyID int64, input MetricPreviewInput, filters domain.MetricFilters) (*domain.MetricPreview, error) {
+	repo, ok := u.repo.(EmployeeMetricsRepository)
+	if !ok {
+		return nil, errors.New("employee metrics repository is not configured")
+	}
 	rows, err := repo.GetEmployeeMetrics(ctx, companyID, input.From, input.To, filters)
 	if err != nil {
 		return nil, err
@@ -74,15 +137,9 @@ func (u *AccountDailyStatsUsecase) previewEmployeeMetrics(ctx context.Context, c
 		return result, err
 	}
 	for _, employee := range rows.Employees {
-		values := assignmentMetricValues(employee)
-		value, err := input.evaluate(values)
-		if err != nil {
+		if err := input.appendGroup(result, strconv.FormatInt(employee.EmployeeID, 10), employee.EmployeeName, employee); err != nil {
 			return nil, err
 		}
-		result.Series = append(result.Series, domain.MetricSeriesPoint{
-			Key: strconv.FormatInt(employee.EmployeeID, 10), Label: employee.EmployeeName, Value: value,
-			Operands: formulaOperands(input.Formula, values),
-		})
 	}
 	if len(filters.AccountIDs) == 1 {
 		result.Assignments = rows.Assignments
@@ -90,9 +147,26 @@ func (u *AccountDailyStatsUsecase) previewEmployeeMetrics(ctx context.Context, c
 	return result, nil
 }
 
-func formulaUsesCurrentOverdue(f *domain.MetricFormula) bool {
-	return f != nil && (f.Metric == domain.MetricUnansweredChats ||
-		formulaUsesCurrentOverdue(f.Left) || formulaUsesCurrentOverdue(f.Right))
+func (input MetricPreviewInput) appendGroup(result *domain.MetricPreview, key, label string, stats domain.AssignmentMetrics) error {
+	if len(result.Series) >= metricPreviewMaxGroups {
+		return fmt.Errorf("%w: too many metric groups", domain.ErrValidation)
+	}
+	values := assignmentMetricValues(stats)
+	value, err := input.evaluate(values)
+	if err != nil {
+		return err
+	}
+	result.Series = append(result.Series, domain.MetricSeriesPoint{
+		Key: key, Label: label, Value: value, Operands: formulaOperands(input.Formula, values),
+	})
+	return nil
+}
+
+func (input MetricPreviewInput) metricKeys() map[domain.MetricKey]*float64 {
+	if input.Formula == nil {
+		return map[domain.MetricKey]*float64{input.Metric: nil}
+	}
+	return formulaOperands(input.Formula, nil)
 }
 
 func formulaOperands(formula *domain.MetricFormula, values map[domain.MetricKey]float64) map[domain.MetricKey]*float64 {
@@ -168,7 +242,20 @@ func (input *MetricPreviewInput) validate() error {
 	if input.From.After(input.To) || !input.To.Before(input.From.AddDate(0, 0, metricPreviewMaxDays)) {
 		return fmt.Errorf("%w: 'from' and 'to' must cover between 1 and %d calendar days", domain.ErrValidation, metricPreviewMaxDays)
 	}
-	if input.GroupBy != "" && input.GroupBy != "none" && input.GroupBy != "employee" {
+	if input.ComparePrevious {
+		if from, _ := input.previousPeriod(); from.Year() < 1 {
+			return fmt.Errorf("%w: previous period out of range", domain.ErrValidation)
+		}
+	}
+	switch input.GroupBy {
+	case "":
+		input.GroupBy = "none"
+	case "day":
+		if !input.To.Before(input.From.AddDate(0, 0, metricPreviewMaxGroups)) {
+			return fmt.Errorf("%w: too many daily groups", domain.ErrValidation)
+		}
+	case "none", "employee", "week", "account", "status", "tag", "alert_type":
+	default:
 		return fmt.Errorf("%w: unsupported metric grouping %q", domain.ErrValidation, input.GroupBy)
 	}
 	if f := input.Filters; f != nil {
@@ -191,6 +278,17 @@ func (input *MetricPreviewInput) validate() error {
 		}
 	} else if !input.Metric.IsValid() {
 		return fmt.Errorf("%w: unsupported metric %q", domain.ErrValidation, input.Metric)
+	}
+	keys := input.metricKeys()
+	if _, overdue := keys[domain.MetricUnansweredChats]; overdue && (input.ComparePrevious || input.GroupBy == "day" || input.GroupBy == "week") {
+		return fmt.Errorf("%w: unanswered_chats has no historical snapshots", domain.ErrValidation)
+	}
+	if _, alerts := keys[domain.MetricAlertsCount]; alerts {
+		if len(keys) != 1 || input.GroupBy != "none" && input.GroupBy != "alert_type" {
+			return fmt.Errorf("%w: alerts_count requires only alert metrics and none or alert_type grouping", domain.ErrValidation)
+		}
+	} else if input.GroupBy == "alert_type" {
+		return fmt.Errorf("%w: alert_type requires alerts_count", domain.ErrValidation)
 	}
 	if input.Threshold != nil {
 		return input.Threshold.Validate()
@@ -242,6 +340,7 @@ func assignmentMetricValues(stats domain.AssignmentMetrics) map[domain.MetricKey
 		domain.MetricActiveChats:     float64(stats.ActiveChats),
 		domain.MetricNewContacts:     float64(stats.NewContacts),
 		domain.MetricUnansweredChats: float64(stats.UnansweredChats),
+		domain.MetricAlertsCount:     float64(stats.AlertsCount),
 	}
 	if stats.ResponseCount > 0 {
 		values[domain.MetricAvgResponseTime] = stats.AvgResponseSeconds

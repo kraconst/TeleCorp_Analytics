@@ -13,7 +13,7 @@ import (
 )
 
 const widgetPath = "/analytics/metrics/widgets"
-const widgetJSON = `{"title":"Ratio","chart_type":"table","position":2,"query":{"from":"2026-11-01","to":"2026-11-30","group_by":"employee","filters":{"account_ids":[30]},"formula":{"op":"div","left":{"metric":"messages_out"},"right":{"metric":"messages_in"}},"threshold":{"op":"gte","value":0}}}`
+const widgetJSON = `{"title":"Ratio","chart_type":"table","position":2,"query":{"from":"2026-11-01","to":"2026-11-30","group_by":"employee","compare_previous":true,"filters":{"account_ids":[30]},"formula":{"op":"div","left":{"metric":"messages_out"},"right":{"metric":"messages_in"}},"threshold":{"op":"gte","value":0}}}`
 
 type widgetHTTPRepo struct {
 	*mockDailyStatsRepoForHandler
@@ -89,6 +89,9 @@ func TestMetricWidgetHTTPOwnerLifecycle(t *testing.T) {
 		t.Fatal(empty.Body.String())
 	}
 	created := decodeAuthResponse[domain.MetricWidget](t, check("POST", "", widgetJSON, owner, 201))
+	if !created.Query.ComparePrevious {
+		t.Fatal("comparison flag missing from saved widget")
+	}
 	if created.CompanyID != authCompanyID || created.ID != 7 || created.Position != 2 || created.Query.Formula == nil || created.Query.Formula.Op != domain.MetricDivide || created.Query.Threshold == nil || created.Query.Threshold.Value != 0 || created.Query.Filters == nil || len(created.Query.Filters.AccountIDs) != 1 || created.Query.Filters.AccountIDs[0] != 30 {
 		t.Fatalf("created: %+v", created)
 	}
@@ -97,7 +100,7 @@ func TestMetricWidgetHTTPOwnerLifecycle(t *testing.T) {
 	check("PATCH", "/bad", `{"position":1}`, owner, 400)
 	check("PATCH", "/7", `{"title":"Updated","position":0}`, owner, 200)
 	listed := decodeAuthResponse[[]domain.MetricWidget](t, check("GET", "", "", owner, 200))
-	if len(listed) != 1 || listed[0].Title != "Updated" || listed[0].Position != 0 || listed[0].Query.Formula == nil {
+	if len(listed) != 1 || listed[0].Title != "Updated" || listed[0].Position != 0 || listed[0].Query.Formula == nil || !listed[0].Query.ComparePrevious {
 		t.Fatalf("listed: %+v", listed)
 	}
 	if deleted := check("DELETE", "/7", "", owner, 204); deleted.Body.Len() != 0 {
@@ -117,6 +120,7 @@ func TestMetricWidgetHTTPStrictJSON(t *testing.T) {
 		strings.Replace(widgetJSON, `"table"`, `"other"`, 1),
 		strings.Replace(widgetJSON, `,"value":0`, "", 1),
 		strings.Replace(widgetJSON, `"position":2`, `"position":null`, 1),
+		strings.Replace(widgetJSON, `"compare_previous":true`, `"compare_previous":1`, 1),
 	} {
 		assertAuthStatus(t, authHTTPRequest(router, "POST", widgetPath, body, ""), 400)
 	}

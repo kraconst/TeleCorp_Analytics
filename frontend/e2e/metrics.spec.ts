@@ -19,7 +19,15 @@ async function metricsBackend(page: Page, role: 'owner' | 'manager') {
     requests.push(key);
     if (key === 'GET /analytics/metrics/widgets') return respond(saved);
     if (key === 'POST /analytics/metrics/query') {
-      const { formula } = request.postDataJSON();
+      const { formula, group_by, compare_previous } = request.postDataJSON();
+      if (group_by === 'tag') return respond({
+        unit: 'count', total: 12,
+        series: [{ key: '7', label: 'Доставка', value: 12 }],
+        comparison: compare_previous ? {
+          from: '2026-11-01', to: '2026-11-07', total: 8, delta: 4, percent: 50,
+          series: [{ key: '7', label: 'Доставка', value: 8 }],
+        } : undefined,
+      });
       return respond({
         unit: 'number', series: [], total: formula?.op === 'div' ? 0.8 : 90,
         operands: { messages_in: 50, messages_out: 40 },
@@ -80,6 +88,40 @@ test('owner previews a ratio, restores it after reload, edits the operation and 
   await page.getByRole('dialog', { name: 'Удалить виджет?' }).getByRole('button', { name: 'Удалить', exact: true }).click();
   await expect(updated).toHaveCount(0);
   expect(backend.saved).toEqual([]);
+});
+
+test('tag grouping and comparison survive saving and reloading a widget', async ({ page }) => {
+  const backend = await metricsBackend(page, 'owner');
+  await page.goto('/metrics');
+  await page.getByRole('button', { name: 'Добавить виджет', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: 'Новый виджет' });
+  await editor.getByLabel('Название', { exact: true }).fill('Сообщения по тегам');
+  await editor.getByRole('button', { name: 'Показатель', exact: true }).click();
+  await editor.getByLabel('Метрика', { exact: true }).selectOption('total_messages');
+  await editor.getByLabel('Группировка', { exact: true }).selectOption('tag');
+  await editor.getByLabel('Начало периода').fill('2026-11-08');
+  await editor.getByLabel('Конец периода').fill('2026-11-14');
+  await editor.getByRole('checkbox', { name: 'Сравнить с предыдущим периодом' }).check();
+  await editor.getByRole('button', { name: 'Рассчитать' }).click();
+  await expect(editor.getByRole('columnheader', { name: 'Тег', exact: true })).toBeVisible();
+  await expect(editor.getByRole('row').filter({ hasText: 'Доставка' })).toContainText('8');
+  await editor.getByRole('button', { name: 'Сохранить', exact: true }).click();
+  const card = page.getByRole('article', { name: 'Сообщения по тегам' });
+  await expect(card).toBeVisible();
+  expect(backend.saved).toMatchObject([{
+    chart_type: 'table',
+    query: { metric: 'total_messages', group_by: 'tag', compare_previous: true, from: '2026-11-08', to: '2026-11-14' },
+  }]);
+  await page.reload();
+  const row = card.getByRole('row').filter({ hasText: 'Доставка' });
+  await expect(row.getByRole('cell', { name: '12', exact: true })).toBeVisible();
+  await expect(row.getByRole('cell', { name: '8', exact: true })).toBeVisible();
+  await expect(card).toContainText('Предыдущий период · 01.11.2026 — 07.11.2026');
+  await expect(card).toContainText('Изменение +4 (+50 %)');
+  await card.getByRole('button', { name: 'Изменить' }).click();
+  const edit = page.getByRole('dialog', { name: 'Изменить виджет' });
+  await expect(edit.getByLabel('Группировка', { exact: true })).toHaveValue('tag');
+  await expect(edit.getByRole('checkbox', { name: 'Сравнить с предыдущим периодом' })).toBeChecked();
 });
 
 test('manager cannot load metrics by direct URL or navigation', async ({ page }) => {
