@@ -5,7 +5,6 @@ import { useId, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { loginUser, registerCompany, type EmailVerificationChallenge } from '@/api/auth';
-import { ApiError } from '@/api/client';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
@@ -66,13 +65,6 @@ function getTimezoneOptions() {
     const utcOffset = offset === 'GMT' ? 'UTC+00:00' : offset?.replace(/^GMT/, 'UTC');
     return { value: timezone, label: utcOffset ? `${timezone} (${utcOffset})` : timezone };
   });
-}
-
-function authErrorText(error: Error): string {
-  if (error instanceof ApiError && error.status === 503) {
-    return 'Авторизация сейчас недоступна на сервере. Обратитесь к администратору.';
-  }
-  return error.message;
 }
 
 export function AuthForms({ onCancel }: { onCancel?: () => void }) {
@@ -191,7 +183,7 @@ export function AuthForms({ onCancel }: { onCancel?: () => void }) {
               </span>
             )}
           </label>
-          {loginMutation.isError && <ErrorState description={authErrorText(loginMutation.error)} />}
+          {loginMutation.isError && <ErrorState description={loginMutation.error.message} />}
           <div className="flex justify-end gap-2 border-t border-stone-200 pt-4">
             {onCancel && (
               <Button variant="ghost" onClick={onCancel}>
@@ -284,7 +276,7 @@ export function AuthForms({ onCancel }: { onCancel?: () => void }) {
             )}
           </div>
           {registerMutation.isError && (
-            <ErrorState description={authErrorText(registerMutation.error)} />
+            <ErrorState title="Не удалось начать регистрацию" description={registerMutation.error.message} />
           )}
           <div className="flex justify-end gap-2 border-t border-stone-200 pt-4">
             {onCancel && (

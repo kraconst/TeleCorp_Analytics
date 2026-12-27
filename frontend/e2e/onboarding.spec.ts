@@ -130,6 +130,118 @@ test('owner resumes setup, assigns their own account and retries first import', 
   await expect(page.getByRole('button', { name: 'Итог настройки' })).toBeVisible();
 });
 
+test('invitation address and delivery status belong to the selected employee', async ({ page }) => {
+  await mockSetup(page, 'owner', true);
+  const employees = ['Владелец', 'Анна', 'Борис'].map((name, index) => ({
+    id: 19 + index, company_id: 7, name, position: '', is_active: true,
+  }));
+  await page.route('**/api/employees?company_id=7', (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: employees });
+    const employee = { ...route.request().postDataJSON(), id: 22, is_active: true };
+    employees.push(employee);
+    return route.fulfill({ status: 201, json: employee });
+  });
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/api/users/invite', async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ employee_id: 20, email: 'anna@example.test' });
+    await pending;
+    await route.fulfill({ status: 202, json: { sent: true } });
+  });
+
+  await page.goto('/accounts');
+  const wizard = page.getByRole('dialog', { name: 'Настройка компании' });
+  await wizard.getByRole('button', { name: 'Продолжить', exact: true }).click();
+  const employee = wizard.getByLabel('Сотрудник для приглашения');
+  const email = wizard.getByLabel('Email сотрудника');
+  const send = wizard.getByRole('button', { name: 'Отправить приглашение' });
+  const add = wizard.getByRole('button', { name: 'Добавить сотрудника' });
+  const sent = wizard.getByText('Приглашение отправлено');
+  await employee.selectOption('21');
+  await email.fill('boris@example.test');
+  await employee.selectOption('20');
+  await expect(email).toHaveValue('');
+  await expect(send).toBeDisabled();
+  await wizard.getByLabel('Имя сотрудника').fill('Вера');
+  await email.fill('anna@example.test');
+  await send.click();
+  await expect(employee).toBeDisabled();
+  await expect(add).toBeDisabled();
+  await expect(email).toBeDisabled();
+  release();
+  await expect(sent).toBeVisible();
+  await email.fill('anna@example.test');
+  await expect(sent).toHaveCount(0);
+  await send.click();
+  await expect(sent).toBeVisible();
+  await add.click();
+  await expect(employee).toHaveValue('22');
+  await expect(sent).toHaveCount(0);
+  await expect(email).toHaveValue('');
+});
+
+test('Telegram setup remembers an active assignee but not the phone, and rejects a stale choice', async ({ page }) => {
+  await mockSetup(page);
+  let active = true;
+  await page.route('**/api/employees?company_id=7', (route) => route.fulfill({ json: [
+    { id: 19, company_id: 7, name: 'Владелец', position: '', is_active: true },
+    { id: 20, company_id: 7, name: 'Анна', position: '', is_active: active },
+  ] }));
+  await page.goto('/accounts');
+  await page.getByRole('button', { name: 'Настроить компанию' }).click();
+  const wizard = page.getByRole('dialog', { name: 'Настройка компании' });
+  const next = wizard.getByRole('button', { name: 'Продолжить', exact: true });
+  await next.click();
+  await expect(wizard.getByLabel('Имя сотрудника')).toBeVisible();
+  await next.click();
+  const assignee = wizard.getByLabel('Ответственный');
+  await assignee.selectOption('20');
+  await wizard.getByLabel('Номер телефона').fill('+15550100230');
+  const resume = async () => {
+    await wizard.getByRole('button', { name: 'Закрыть и продолжить позже' }).click();
+    await page.reload();
+    await page.getByRole('button', { name: 'Продолжить настройку' }).click();
+  };
+  await resume();
+  await expect(assignee).toHaveValue('20');
+  await expect(wizard.getByLabel('Номер телефона')).toHaveValue('');
+  active = false;
+  await resume();
+  await expect(assignee).toHaveValue('');
+  await expect(wizard.getByRole('button', { name: 'Создать и подключить' })).toBeDisabled();
+});
+
+test('back after postponing Telegram returns to account setup', async ({ page }) => {
+  await mockSetup(page, 'owner', true);
+  await page.goto('/accounts');
+  const wizard = page.getByRole('dialog', { name: 'Настройка компании' });
+  await wizard.getByRole('button', { name: 'Продолжить', exact: true }).click();
+  await wizard.getByRole('button', { name: 'Продолжить без сотрудников' }).click();
+  await wizard.getByRole('button', { name: 'Подключить Telegram позже' }).click();
+  await expect(wizard.getByText('Шаг 5 из 7. Теги и алерты')).toBeVisible();
+  await wizard.getByRole('button', { name: 'Назад' }).click();
+  await expect(wizard.getByLabel('Номер телефона')).toBeVisible();
+});
+
+test('setup cannot finish with missing import and unknown account status', async ({ page }) => {
+  await mockSetup(page, 'owner', true);
+  await page.addInitScript(() => localStorage.setItem('telecorp:onboarding:7:11', JSON.stringify({
+    step: 6, accountId: 23, complete: false,
+  })));
+  let fail = true;
+  await page.route('**/api/accounts?company_id=7', (route) => fail
+    ? route.fulfill({ status: 400, json: { error: 'Нет списка аккаунтов' } })
+    : route.fulfill({ json: [] }));
+  await page.goto('/accounts');
+  const wizard = page.getByRole('dialog', { name: 'Настройка компании' });
+  await expect(wizard.getByText('Не удалось проверить аккаунт')).toBeVisible();
+  await expect(wizard.getByRole('button', { name: 'Открыть дашборд' })).toHaveCount(0);
+  fail = false;
+  await wizard.getByRole('button', { name: 'Повторить', exact: true }).click();
+  await wizard.getByRole('button', { name: 'Выбрать другой аккаунт' }).click();
+  await expect(wizard.getByLabel('Номер телефона')).toBeVisible();
+});
+
 test('owner can add custom alert rules and retry the remaining rules in a starter set', async ({ page }) => {
   await mockSetup(page);
   await page.addInitScript(() => localStorage.setItem('telecorp:onboarding:7:11', JSON.stringify({

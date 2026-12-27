@@ -166,6 +166,17 @@ func (s *UserStorage) CreateEmailInvitation(ctx context.Context, invitation doma
 	if recent {
 		return domain.ErrEmailRateLimited
 	}
+	// Do not replace a working link with one that cannot be accepted.
+	// Only check this company's logins, never disclose membership elsewhere.
+	const occupiedEmail = `SELECT EXISTS (SELECT 1 FROM users
+		WHERE company_id = $1 AND LOWER(email) = LOWER($2))`
+	var occupied bool
+	if err := tx.GetContext(ctx, &occupied, occupiedEmail, invitation.CompanyID, invitation.Email); err != nil {
+		return authStorageError("check employee invitation email", err)
+	}
+	if occupied {
+		return fmt.Errorf("%w: email already in use", domain.ErrConflict)
+	}
 	if err := reserveEmailDelivery(ctx, tx, invitation.Email, invitation.SentAt, invitation.SentAt.Add(inviteCooldown)); err != nil {
 		return err
 	}

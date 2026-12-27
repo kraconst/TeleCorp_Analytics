@@ -19,7 +19,11 @@ function readProgress(key: string): OnboardingProgress | undefined {
       (progress.accountId === null || (Number.isSafeInteger(progress.accountId) && progress.accountId > 0)) &&
       typeof progress.complete === 'boolean'
     ) {
-      return { step: progress.step, accountId: progress.accountId, complete: progress.complete };
+      const saved: OnboardingProgress = { step: progress.step, accountId: progress.accountId, complete: progress.complete };
+      if (progress.employeeId !== undefined) {
+        saved.employeeId = Number.isSafeInteger(progress.employeeId) && progress.employeeId > 0 ? progress.employeeId : null;
+      }
+      return saved;
     }
   } catch {
     // The wizard can still be used when storage is unavailable.
