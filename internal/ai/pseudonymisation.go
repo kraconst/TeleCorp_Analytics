@@ -131,7 +131,7 @@ func (p *pseudonymiser) mask(ctx context.Context, texts []string, fallbackEnds .
 		totalBytes += len(text)
 		texts[i] = pseudonymToken.ReplaceAllString(text, concealedValue)
 	}
-	entities, err := recognizeEntities(ctx, p.recognizer, texts)
+	entities, err := recognizeFields(ctx, p.recognizer, texts, true)
 	if err != nil {
 		return 0, err
 	}
@@ -140,9 +140,14 @@ func (p *pseudonymiser) mask(ctx context.Context, texts []string, fallbackEnds .
 	}, fallbackEnds...)
 }
 
-// recognizeEntities never forwards provider errors containing request details.
-// Only explicitly unconfigured clients can operate with rules alone.
+// Assistant and embedding requests fail immediately on recognition errors.
 func recognizeEntities(ctx context.Context, r Recognizer, texts []string) ([][]Entity, error) {
+	return recognizeFields(ctx, r, texts, false)
+}
+
+// Only summary generation can pass sanitized Slovnet errors to the retry policy.
+// Other recognizers may include private request details in their errors.
+func recognizeFields(ctx context.Context, r Recognizer, texts []string, forSummary bool) ([][]Entity, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -152,6 +157,9 @@ func recognizeEntities(ctx context.Context, r Recognizer, texts []string) ([][]E
 	entities, err := r.Recognize(ctx, texts)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+	if _, trusted := r.(*Slovnet); forSummary && trusted && err != nil {
+		return nil, err
 	}
 	if err != nil || len(entities) != len(texts) {
 		return nil, errNER

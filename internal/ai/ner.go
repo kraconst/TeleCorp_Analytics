@@ -120,9 +120,12 @@ func (s *Slovnet) batch(ctx context.Context, texts []string) ([][]Entity, error)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return nil, errNER
+		return nil, classifyTransportError(ctx, err)
 	}
 	defer resp.Body.Close()
+	if code := resp.StatusCode; code == http.StatusTooManyRequests || (code >= 500 && code <= 599) {
+		return nil, statusError(resp, time.Now())
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, errNER
 	}

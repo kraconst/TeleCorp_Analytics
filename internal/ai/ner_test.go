@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kraconst/GO_server/internal/domain"
+	"github.com/kraconst/GO_server/internal/usecase"
 )
 
 func testSlovnet(t *testing.T, timeout time.Duration, handler http.HandlerFunc) *Slovnet {
@@ -98,6 +99,7 @@ func TestSlovnetFailClosed(t *testing.T) {
 				io.WriteString(w, response)
 			})
 			got, err := client.Recognize(t.Context(), []string{"🌐Анна"})
+			assertErrClass(t, err, errClass{unavailable: true, retryable: name == "429"})
 			if got != nil || !errors.Is(err, domain.ErrUnavailable) || strings.Contains(err.Error(), "secret") {
 				t.Fatal("bad response accepted or exposed")
 			}
@@ -133,8 +135,73 @@ func TestSlovnetCancellation(t *testing.T) {
 	cancel()
 	for c, want := range map[context.Context]error{ctx: context.Canceled, t.Context(): context.DeadlineExceeded} {
 		_, err := client.Recognize(c, []string{"secret"})
+		assertErrClass(t, err, errClass{unavailable: true})
 		if !errors.Is(err, domain.ErrUnavailable) || !errors.Is(err, want) {
 			t.Fatalf("expected %v, got %v", want, err)
 		}
+	}
+}
+
+func TestAnalyzeChat_SlovnetRecovery(t *testing.T) {
+	for _, code := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			var calls atomic.Int32
+			ner := testSlovnet(t, testTimeout, func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 {
+					w.Header().Set("Retry-After", "3")
+					http.Error(w, providerMarker, code)
+					return
+				}
+				var input struct{ Texts []string }
+				if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+					t.Error(err)
+					return
+				}
+				json.NewEncoder(w).Encode(map[string]any{"entities": make([][0]Entity, len(input.Texts))})
+			})
+			model := newStubServer(t, respondWith(http.StatusOK, envelope(t, analysisJSON(t, nil)), nil))
+			client := newTestClient(t, model.srv.URL, testTimeout, testMaxChars)
+			client.SetRecognizer(ner)
+			_, err := client.AnalyzeChat(t.Context(), testInput())
+			assertErrClass(t, err, errClass{unavailable: true, retryable: true})
+			assertNoLeak(t, err)
+			var ra usecase.RetryAfterError
+			if !errors.As(err, &ra) || ra.RetryAfter() != 3*time.Second {
+				t.Errorf("missing Retry-After: %v", err)
+			}
+			if calls.Load() != 1 || model.calls.Load() != 0 {
+				t.Fatal("unexpected retry or unprotected model request")
+			}
+			if _, err := client.AnalyzeChat(t.Context(), testInput()); err != nil || model.calls.Load() != 1 {
+				t.Fatalf("analysis after recovery: %v, model calls %d", err, model.calls.Load())
+			}
+		})
+	}
+}
+
+func TestSlovnetConnectionRefused(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+	ner, err := NewSlovnet(server.URL, testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = recognizeFields(t.Context(), ner, []string{"secret"}, true)
+	assertErrClass(t, err, errClass{unavailable: true, retryable: true})
+	if strings.Contains(err.Error(), server.URL) {
+		t.Fatal("recognizer endpoint exposed")
+	}
+}
+
+func TestSlovnetAssistantFailureIsNotRetryable(t *testing.T) {
+	model := newStubServer(t, respondWith(http.StatusOK, "", nil))
+	client := newTestClient(t, model.srv.URL, testTimeout, testMaxChars)
+	client.SetRecognizer(testSlovnet(t, testTimeout, respondWith(http.StatusServiceUnavailable, providerMarker, nil)))
+	session := newTestSession(t, client)
+	_, err := session.ChatWithTools(t.Context(), []domain.AssistantMessage{userMessage("Кто клиент?")}, nil)
+	assertErrClass(t, err, errClass{unavailable: true})
+	assertNoLeak(t, err)
+	if model.calls.Load() != 0 {
+		t.Fatal("unprotected model request")
 	}
 }
