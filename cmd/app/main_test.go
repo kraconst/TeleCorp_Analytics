@@ -324,7 +324,7 @@ func TestNewSearchBackends_DisabledWithoutURL(t *testing.T) {
 	logs := captureSlog(t)
 
 	// Эмбеддинги настроены, но без OpenSearch эмбеддер не создаётся.
-	index, embedder, err := newSearchBackends(config.SearchConfig{Index: config.DefaultOpenSearchIndex}, enabledEmbedding())
+	index, embedder, err := newSearchBackends(config.SearchConfig{Index: config.DefaultOpenSearchIndex}, enabledEmbedding(), nil)
 	if err != nil {
 		t.Fatalf("expected nil error, got %v", err)
 	}
@@ -347,7 +347,7 @@ func TestNewSearchBackends_FulltextOnly(t *testing.T) {
 		Username: "admin",
 		Password: testSearchPassword,
 		Index:    config.DefaultOpenSearchIndex,
-	}, emb)
+	}, emb, nil)
 	if err != nil {
 		t.Fatalf("expected nil error, got %v", err)
 	}
@@ -378,7 +378,7 @@ func TestNewSearchBackends_WithEmbeddings(t *testing.T) {
 		Username: "admin",
 		Password: testSearchPassword,
 		Index:    "custom",
-	}, enabledEmbedding())
+	}, enabledEmbedding(), nil)
 	if err != nil {
 		t.Fatalf("expected nil error, got %v", err)
 	}
@@ -416,7 +416,7 @@ func TestNewSearchBackends_InvalidConfig(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			captureSlog(t)
-			index, embedder, err := newSearchBackends(tc.search, tc.emb)
+			index, embedder, err := newSearchBackends(tc.search, tc.emb, nil)
 			if err == nil {
 				t.Fatal("expected configuration error, got nil")
 			}
@@ -576,6 +576,70 @@ func assistantTestConfig(baseURL string) (config.AIConfig, config.AssistantConfi
 		config.AssistantConfig{Model: "gpt-tools", Timeout: 10 * time.Second, MaxSteps: 2, MaxHistoryMessages: 10, MaxHistoryChars: 8000}
 }
 
+func TestRecognizerConfig(t *testing.T) {
+	if r, err := newRecognizer(config.NERConfig{Enabled: false}); err != nil || r != nil {
+		t.Fatalf("unexpected recognizer when disabled: %T, %v", r, err)
+	}
+	if _, err := newRecognizer(config.NERConfig{Enabled: true, URL: "http://external.example:8091", Timeout: time.Second}); err == nil {
+		t.Fatal("accepted remote NER endpoint")
+	}
+}
+
+func TestRecognizerFailureBlocksAllAIClients(t *testing.T) {
+	var nerCalls, modelCalls atomic.Int32
+	ner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		nerCalls.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer ner.Close()
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		modelCalls.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer model.Close()
+	r, err := newRecognizer(config.NERConfig{Enabled: true, URL: ner.URL, Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	aiCfg, assistantCfg := assistantTestConfig(model.URL)
+	aiCfg.Model = "summary"
+	summary, err := newSummarizer(aiCfg, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assistant, err := newAssistant(aiCfg, assistantCfg, readtools.Dependencies{Chats: stubChats{}}, &stubContactNames{}, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emb := enabledEmbedding()
+	emb.BaseURL = model.URL
+	_, embedder, err := newSearchBackends(config.SearchConfig{URL: model.URL, Index: config.DefaultOpenSearchIndex}, emb, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nerCalls.Load() != 0 {
+		t.Fatal("NER called during startup")
+	}
+	const text = "Что заказала Анна?"
+	ctx := context.Background()
+	_, err = summary.AnalyzeChat(ctx, usecase.AnalyzeChatInput{Messages: []domain.Message{{Text: text, Direction: "in"}}})
+	if !errors.Is(err, domain.ErrUnavailable) {
+		t.Errorf("summary: expected unavailable, got %v", err)
+	}
+	_, err = assistant.Query(ctx, 1, domain.AssistantQuery{Question: text})
+	// Query maps session failures to ErrBadGateway.
+	if !errors.Is(err, domain.ErrBadGateway) {
+		t.Errorf("assistant: expected gateway error, got %v", err)
+	}
+	_, err = embedder.Embed(ctx, []string{text})
+	if !errors.Is(err, domain.ErrUnavailable) {
+		t.Errorf("embedding: expected unavailable, got %v", err)
+	}
+	if nerCalls.Load() != 3 || modelCalls.Load() != 0 {
+		t.Errorf("NER calls=%d, model calls=%d, want 3 and 0", nerCalls.Load(), modelCalls.Load())
+	}
+}
+
 func TestNewAssistant_Disabled(t *testing.T) {
 	aiCfg, cfg := assistantTestConfig("")
 	noKey := aiCfg
@@ -592,7 +656,7 @@ func TestNewAssistant_Disabled(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := newAssistant(tc.ai, tc.cfg, readtools.Dependencies{}, &stubContactNames{})
+			got, err := newAssistant(tc.ai, tc.cfg, readtools.Dependencies{}, &stubContactNames{}, nil)
 			if err != nil || got != nil {
 				t.Fatalf("newAssistant() = %v, %v, want nil, nil", got, err)
 			}
@@ -602,7 +666,7 @@ func TestNewAssistant_Disabled(t *testing.T) {
 
 func TestNewAssistant_InvalidBaseURL(t *testing.T) {
 	aiCfg, cfg := assistantTestConfig("ftp://llm.example.com")
-	got, err := newAssistant(aiCfg, cfg, readtools.Dependencies{}, &stubContactNames{})
+	got, err := newAssistant(aiCfg, cfg, readtools.Dependencies{}, &stubContactNames{}, nil)
 	if err == nil || got != nil {
 		t.Fatalf("newAssistant() = %v, %v, want an error", got, err)
 	}
@@ -667,7 +731,7 @@ func TestNewAssistant_AppliesConfig(t *testing.T) {
 	aiCfg.MaxChars = 2000
 	cfg.MaxSteps = 1
 	cfg.MaxHistoryMessages = 1
-	assistant, err := newAssistant(aiCfg, cfg, readtools.Dependencies{Chats: stubChats{}}, names)
+	assistant, err := newAssistant(aiCfg, cfg, readtools.Dependencies{Chats: stubChats{}}, names, nil)
 	if err != nil || assistant == nil {
 		t.Fatalf("newAssistant() = %v, %v", assistant, err)
 	}

@@ -3,9 +3,11 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -62,7 +64,15 @@ func TestAnalyzeChat_PseudonymisesMessagesAndPreviousThenRestores(t *testing.T) 
 			t.Errorf("expected six full pseudonyms in the message, got %d", len(tokens))
 			return nil
 		}
-		for _, repeated := range tokens[:3] {
+		for i, kind := range []string{"PERSON", "LEGAL", "CONTRACT", "EMAIL", "TELEGRAM", "PHONE"} {
+			if !strings.HasPrefix(tokens[i], "["+kind+"_") {
+				t.Errorf("token %d: want %s, got %q", i, kind, tokens[i])
+			}
+		}
+		if !strings.Contains(content, "Поставщик [ORG_") || strings.Count(content, tokens[1]) != 1 {
+			t.Error("bare company and legal name must have separate markers")
+		}
+		for _, repeated := range []string{tokens[0], tokens[2]} {
 			if strings.Count(content, repeated) != 2 {
 				t.Errorf("the previous summary and the message did not share token %q", repeated)
 			}
@@ -83,13 +93,82 @@ func TestAnalyzeChat_PseudonymisesMessagesAndPreviousThenRestores(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Topic != person+" из "+company || result.Agreements != contract ||
+	if result.Topic != person+" из ООО „"+company+"“" || result.Agreements != contract ||
 		result.NextStep != email+" / "+handle+" / "+phone ||
 		result.OpenQuestions != "Поддельная метка "+concealedValue || result.ClientReplyState != usecase.ClientReplyClosed {
 		t.Errorf("unexpected restored analysis: %+v", result)
 	}
 	if in.Messages[0].Text != text || in.Previous.Topic != person || in.Previous.NextStep != contract {
 		t.Error("pseudonymisation mutated the original analysis input")
+	}
+}
+
+func TestAnalyzeChat_TypedNERIncludesRulesAndTags(t *testing.T) {
+	const message = "✉ Мила ждёт ответ. Маяк, Тула."
+	client := pseudonymTestClient(t, testMaxChars, func(content string) map[string]string {
+		for _, raw := range []string{"Мила", "Маяк", "Тула"} {
+			if strings.Contains(content, raw) {
+				t.Errorf("unprotected %s", raw)
+			}
+		}
+		tokens := pseudonymToken.FindAllString(content, -1)
+		if len(tokens) != 5 || tokens[1] != tokens[3] || tokens[2] != tokens[4] {
+			t.Errorf("unexpected marker reuse: %v", tokens)
+			return nil
+		}
+		for i, kind := range []string{"PERSON", "ORG", "LOCATION"} {
+			if !strings.HasPrefix(tokens[i], "["+kind+"_") {
+				t.Errorf("expected %s", kind)
+			}
+		}
+		return map[string]string{
+			"topic":          strings.Join(tokens[:3], ", "),
+			"open_questions": strings.Replace(tokens[0], "PERSON", "ORG", 1),
+		}
+	})
+	calls := 0
+	client.SetRecognizer(assistantRecognizer(func(_ context.Context, texts []string) ([][]Entity, error) {
+		calls++
+		if len(texts) != 3 || texts[0] != message || texts[1] != "Маяк" || texts[2] != "Тула" {
+			t.Fatalf("expected one batch including the rule and tag: %q", texts)
+		}
+		return [][]Entity{
+			{{Start: len("✉ "), End: len("✉ Мила"), Kind: "PERSON"}},
+			{{End: len("Маяк"), Kind: "ORG"}},
+			{{End: len("Тула"), Kind: "LOCATION"}},
+		}, nil
+	}))
+	got, err := client.AnalyzeChat(t.Context(), usecase.AnalyzeChatInput{
+		Messages:      []domain.Message{msg(1, domain.MessageDirectionIn, message, baseTime)},
+		CustomRules:   []domain.AlertRule{{ID: 1, IsActive: true, Revision: 1, Condition: "Маяк"}},
+		AvailableTags: []domain.Tag{{ID: 1, Name: "Тула"}},
+	})
+	if err != nil || calls != 1 || got.Topic != "Мила, Маяк, Тула" || got.OpenQuestions != concealedValue {
+		t.Fatalf("calls=%d result=%+v err=%v", calls, got, err)
+	}
+}
+
+func TestRecognitionFailureBlocksAnalysisAndEmbeddings(t *testing.T) {
+	s := newStubServer(t, respondWith(http.StatusOK, "", nil))
+	c := newTestClient(t, s.srv.URL, testTimeout, testMaxChars)
+	e := newTestEmbeddingClient(t, s.srv.URL, "bge-m3", 2, testTimeout)
+	r := assistantRecognizer(func(_ context.Context, texts []string) ([][]Entity, error) {
+		return nil, errors.New(texts[0])
+	})
+	c.SetRecognizer(r)
+	e.SetRecognizer(r)
+	_, analysisErr := c.AnalyzeChat(t.Context(), usecase.AnalyzeChatInput{
+		Messages: []domain.Message{msg(1, domain.MessageDirectionIn, inputMarker, baseTime)},
+	})
+	_, embedErr := e.Embed(t.Context(), []string{inputMarker})
+	_, queryErr := e.EmbeddingQueryRedacted(t.Context(), inputMarker)
+	for _, err := range []error{analysisErr, embedErr, queryErr} {
+		if !errors.Is(err, domain.ErrUnavailable) || strings.Contains(err.Error(), inputMarker) {
+			t.Errorf("unexpected error: %v", err)
+		}
+	}
+	if s.calls.Load() != 0 {
+		t.Error("provider received unprotected request")
 	}
 }
 
@@ -169,7 +248,8 @@ func TestAnalyzeChat_PseudonymisesValuesBelowLabels(t *testing.T) {
 			t.Errorf("expected each repeated identifier to be masked: %s", content)
 			return nil
 		}
-		if !strings.Contains(content, "Клиент: Контакт: "+tokens[0]+", Договор № "+tokens[1]+", ООО «"+tokens[2]+"»\n") {
+		if !strings.Contains(content, "Клиент: Контакт: "+tokens[0]+", Договор № "+tokens[1]+", "+tokens[2]+"\n") ||
+			!strings.HasPrefix(tokens[2], "[LEGAL_") || !strings.HasPrefix(tokens[5], "[ORG_") {
 			t.Errorf("identifier leaked or labels were lost: %s", content)
 		}
 		return map[string]string{"topic": strings.Join(tokens[3:], " / ")}
@@ -197,7 +277,7 @@ func TestAnalyzeChat_DamagedPseudonymIsConcealed(t *testing.T) {
 			return nil
 		}
 		// Drop the first letter of the nonce, keeping the correct counter.
-		broken := "⟦PS_" + token[len("⟦PS_")+1:]
+		broken := "[EMAIL_" + token[len("[EMAIL_")+1:]
 		return map[string]string{"topic": broken + " / " + token}
 	})
 	result, err := client.AnalyzeChat(context.Background(), usecase.AnalyzeChatInput{
@@ -217,14 +297,25 @@ func TestPseudonymiser_DamagedMarkers(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := p.token("valid")
+	const legacy = "ABCDEFGHIJKLMNOPABCDEFGH"
 	for _, marker := range []string{
+		strings.Trim(token, "[]"),
+		strings.TrimSuffix(token, "]"),
+		strings.ToLower(token),
+		token[:len(token)-4],
+		"[" + token + "]",
+		"[WRONG_" + p.prefix + "_1]",
+		"[PERSON_1]",
+		"⟦PS_PERSON_" + legacy + "_000001⟧",
 		"⟦PS_PKEPFHAHKOPJGAMNPODAAEM_000001⟧",
-		"⟦PS_" + p.prefix + "_01⟧",
-		"⟦PS_" + p.prefix + "_0000O1⟧",
-		"⟦ PS_ " + p.prefix + " _000001 ⟧",
-		"⟦PS_" + p.prefix[:13],
-		"[[PS_" + p.prefix + "_000001]]",
-		"PS_" + p.prefix + "_000001",
+		"⟦PS_" + legacy + "_01⟧",
+		"⟦PS_" + legacy + "_0000O1⟧",
+		"⟦ PS_ " + legacy + " _000001 ⟧",
+		"⟦PS_" + legacy[:13],
+		"[[PS_" + legacy + "_000001]]",
+		"PS_" + legacy + "_000001",
+		"PS_PERSON_" + legacy + "_000001",
+		"⟦PS_ORG_" + legacy[:12],
 	} {
 		text := "PS_VERSION [PS_1] " + marker + ", " + token + "!"
 		if got := p.restore(text); got != "PS_VERSION [PS_1] "+concealedValue+", valid!" {
@@ -233,14 +324,42 @@ func TestPseudonymiser_DamagedMarkers(t *testing.T) {
 	}
 }
 
+func TestCompactPseudonymsAreSessionScoped(t *testing.T) {
+	makeSession := func() *pseudonymiser {
+		p, err := newPseudonymiser()
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.kinds = map[string]string{"Анна": "PERSON"}
+		return p
+	}
+	p, other := makeSession(), makeSession()
+	token := p.token("Анна")
+	if !regexp.MustCompile(`^\[PERSON_[A-Z]{12}_1\]$`).MatchString(token) ||
+		p.token("Анна") != token || p.token("другое") != "[VALUE_"+p.prefix+"_2]" {
+		t.Fatal("invalid compact type, nonce or counter")
+	}
+	foreign := other.token("Анна")
+	if foreign == token || p.restore(foreign) != concealedValue || other.restore(token) != concealedValue {
+		t.Fatal("marker accepted across sessions")
+	}
+	if got := p.restore("Имя: " + token + ", " + token); got != "Имя: Анна, Анна" {
+		t.Fatal(got)
+	}
+	const normal = "[PERSON] [EMAIL] [PHONE_NUMBER] [ORG_NAME] [PHONE_EXTENSION] [EMAIL_ADDRESS_WORK] [ORG_REGISTRATION] [CONTRACT_DESCRIPTION_LONG] VALUE_ID PS_VERSION"
+	if got := p.restore(normal); got != normal {
+		t.Errorf("changed ordinary labels: %q", got)
+	}
+}
+
 func TestAnalyzeChat_DroppedPseudonymCannotBeRestored(t *testing.T) {
 	client := pseudonymTestClient(t, len([]rune(examplePseudonym)), func(content string) map[string]string {
 		tokens := pseudonymToken.FindAllString(content, -1)
-		if len(tokens) != 1 || !strings.HasSuffix(tokens[0], "_000002⟧") {
+		if len(tokens) != 1 || !strings.HasSuffix(tokens[0], "_2]") {
 			t.Errorf("expected only the newest message's pseudonym")
 			return nil
 		}
-		guessed := strings.TrimSuffix(tokens[0], "_000002⟧") + "_000001⟧"
+		guessed := strings.TrimSuffix(tokens[0], "_2]") + "_1]"
 		return map[string]string{"topic": guessed + " / " + tokens[0]}
 	})
 	in := usecase.AnalyzeChatInput{Messages: []domain.Message{
@@ -258,7 +377,7 @@ func TestAnalyzeChat_DroppedPseudonymCannotBeRestored(t *testing.T) {
 
 func TestAnalyzeChat_PseudonymIsNotSplitAtContextLimit(t *testing.T) {
 	client := pseudonymTestClient(t, 16, func(content string) map[string]string {
-		if strings.Contains(content, "⟦") || strings.Contains(content, "example.invalid") ||
+		if strings.Contains(content, "[EMAIL_") || strings.Contains(content, "example.invalid") ||
 			!strings.Contains(content, "Клиент: Почта \n") || !strings.Contains(content, "текст сообщения обрезан") {
 			t.Errorf("truncated text contained part of a pseudonym or the original value: %s", content)
 		}

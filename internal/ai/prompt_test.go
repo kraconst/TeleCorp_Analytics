@@ -275,7 +275,7 @@ func TestAnalyzeChat_ContextTruncatesSingleLongMessage(t *testing.T) {
 	})
 }
 
-const examplePseudonym = "⟦PS_ABCDEFGHIJKLMNOPABCDEFGH_000001⟧"
+const examplePseudonym = "[PHONE_ABCDEFGHIJKL_1]"
 
 func withStablePhoneMarkers(content string) string {
 	return pseudonymToken.ReplaceAllString(content, phoneMask)

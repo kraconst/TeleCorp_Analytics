@@ -94,6 +94,13 @@ func (c DBConfig) GoString() string {
 		c.Host, c.Port, c.User, maskSecret(c.Password), c.Name, c.SSLMode)
 }
 
+// NERConfig задаёт локальное распознавание сущностей перед отправкой текста моделям.
+type NERConfig struct {
+	Enabled bool
+	URL     string
+	Timeout time.Duration
+}
+
 // AIConfig — настройки OpenAI-совместимого провайдера (RFC 02, D10).
 // Пустой APIKey означает, что AI отключён. APIKey не выводится через fmt (см. String/GoString).
 type AIConfig struct {
@@ -233,6 +240,7 @@ type Config struct {
 	DB        DBConfig
 	Telegram  TelegramConfig
 	AI        AIConfig
+	NER       NERConfig
 	Assistant AssistantConfig
 	MCP       MCPConfig
 	Search    SearchConfig
@@ -316,6 +324,10 @@ func Load() (Config, error) {
 	if err != nil {
 		errs = append(errs, err)
 	}
+	ner, err := loadNER()
+	if err != nil {
+		errs = append(errs, err)
+	}
 	assistant, err := loadAssistant()
 	if err != nil {
 		errs = append(errs, err)
@@ -363,6 +375,7 @@ func Load() (Config, error) {
 		},
 		Telegram:  loadTelegram(),
 		AI:        aiCfg,
+		NER:       ner,
 		Assistant: assistant,
 		MCP:       mcpCfg,
 		Search:    loadSearch(),
@@ -372,6 +385,25 @@ func Load() (Config, error) {
 		},
 		Auth:  auth,
 		Email: email,
+	}, nil
+}
+
+func loadNER() (NERConfig, error) {
+	enabled, err := strconv.ParseBool(strings.TrimSpace(getEnv("NER_ENABLED", "true")))
+	if err != nil {
+		return NERConfig{}, errors.New("config: NER_ENABLED must be a boolean")
+	}
+	timeout, err := positiveDurationEnv("NER_TIMEOUT", 15*time.Second)
+	if err != nil {
+		return NERConfig{}, err
+	}
+	if timeout > MaxAITimeout {
+		return NERConfig{}, errors.New("config: NER_TIMEOUT must be at most 5m")
+	}
+	return NERConfig{
+		Enabled: enabled,
+		URL:     strings.TrimSpace(getEnv("NER_URL", "http://127.0.0.1:8091")),
+		Timeout: timeout,
 	}, nil
 }
 

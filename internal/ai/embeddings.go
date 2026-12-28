@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -38,6 +39,7 @@ var _ usecase.EmbeddingClient = (*EmbeddingClient)(nil)
 // EmbeddingClient — OpenAI-совместимый клиент POST /embeddings (RFC 09).
 // Ни API-ключ, ни тело ответа провайдера, ни входные тексты не попадают в ошибки.
 type EmbeddingClient struct {
+	recognizer     Recognizer
 	endpoint       string
 	apiKey         string
 	model          string
@@ -46,6 +48,11 @@ type EmbeddingClient struct {
 	httpClient     *http.Client
 	now            func() time.Time
 }
+
+// SetRecognizer подключает локальный NER до первого использования клиента.
+func (c *EmbeddingClient) SetRecognizer(r Recognizer) { c.recognizer = r }
+
+var embeddingMarker = regexp.MustCompile(`\[(?:PERSON|ORG|LOCATION|PHONE|EMAIL|TELEGRAM|CONTRACT|VALUE|скрыто)\]`)
 
 type embeddingRequest struct {
 	Model          string   `json:"model"`
@@ -108,30 +115,48 @@ func (c *EmbeddingClient) EmbeddingModel() string { return c.model }
 // В одном пакете индексации бывают сообщения разных компаний. Повторы
 // распознанного значения скрываем только в пределах одного текста. Для
 // эмбеддингов не нужны ни обратный словарь, ни случайная часть метки.
-func protectEmbeddingInput(ctx context.Context, text string) (string, error) {
-	fields := []string{strings.TrimSpace(text)}
-	err := maskFields(ctx, fields, func(text string, spans []textSpan) string {
-		return replaceSensitiveSpans(text, spans, func(string) string { return concealedValue })
-	})
-	if errors.Is(err, errPseudonymisationLimit) {
-		return "", fmt.Errorf("%w: ai embeddings: %w", domain.ErrUnavailable, err)
+func (c *EmbeddingClient) protectInputs(ctx context.Context, texts []string) ([]string, error) {
+	fields := make([]string, len(texts))
+	for i, text := range texts {
+		text = strings.TrimSpace(text)
+		if len(text) > maxPseudonymisationInputBytes {
+			return nil, fmt.Errorf("%w: ai embeddings: %w", domain.ErrUnavailable, errPseudonymisationLimit)
+		}
+		fields[i] = pseudonymToken.ReplaceAllString(text, concealedValue)
 	}
+	entities, err := recognizeEntities(ctx, c.recognizer, fields)
 	if err != nil {
-		return "", fmt.Errorf("ai embeddings: %w", classifyTransportError(ctx, err))
+		if errors.Is(err, domain.ErrUnavailable) {
+			return nil, err
+		}
+		return nil, classifyTransportError(ctx, err)
 	}
-	// Сначала распознаём весь адрес или номер, даже если он пересекает границу.
-	return truncateRunes(fields[0], MaxEmbeddingInputRunes), nil
+	for i := range fields {
+		p := pseudonymiser{embedding: true}
+		_, err := p.maskFieldPrefix(ctx, fields[i:i+1], entities[i:i+1], func(text string, spans []textSpan) string {
+			return replaceSensitiveSpans(text, spans, func(value string) string { return "[" + p.kind(value) + "]" })
+		})
+		if errors.Is(err, errPseudonymisationLimit) {
+			return nil, fmt.Errorf("%w: ai embeddings: %w", domain.ErrUnavailable, err)
+		}
+		if err != nil {
+			return nil, classifyTransportError(ctx, err)
+		}
+		// Сначала распознаём весь адрес или номер, даже если он пересекает границу.
+		fields[i] = truncateRunes(fields[i], MaxEmbeddingInputRunes)
+	}
+	return fields, nil
 }
 
 // EmbeddingQueryRedacted сообщает, что вместо запроса остались лишь
 // заменители и разделители. Близость таких векторов не указывает на совпадение.
 func (c *EmbeddingClient) EmbeddingQueryRedacted(ctx context.Context, query string) (bool, error) {
-	input, err := protectEmbeddingInput(ctx, query)
+	inputs, err := c.protectInputs(ctx, []string{query})
 	if err != nil {
 		return false, err
 	}
-	rest := strings.ReplaceAll(input, concealedValue, "")
-	return rest != input && !strings.ContainsFunc(rest, func(r rune) bool {
+	rest := embeddingMarker.ReplaceAllString(inputs[0], "")
+	return rest != inputs[0] && !strings.ContainsFunc(rest, func(r rune) bool {
 		return unicode.IsLetter(r) || unicode.IsNumber(r)
 	}), nil
 }
@@ -150,16 +175,14 @@ func (c *EmbeddingClient) Embed(ctx context.Context, texts []string) ([][]float3
 	if len(texts) == 0 {
 		return [][]float32{}, nil
 	}
-	inputs := make([]string, len(texts))
-	for i, text := range texts {
-		input, err := protectEmbeddingInput(ctx, text)
-		if err != nil {
-			return nil, err
-		}
+	inputs, err := c.protectInputs(ctx, texts)
+	if err != nil {
+		return nil, err
+	}
+	for i, input := range inputs {
 		if input == "" {
 			return nil, fmt.Errorf("%w: ai embeddings: input %d is empty", domain.ErrValidation, i)
 		}
-		inputs[i] = input
 	}
 
 	request := embeddingRequest{Model: c.model, Input: inputs, EncodingFormat: "float"}

@@ -39,6 +39,7 @@ var _ usecase.ChatSummarizer = (*Client)(nil)
 
 // Client — OpenAI-совместимый клиент chat completions.
 type Client struct {
+	recognizer Recognizer
 	endpoint   string
 	apiKey     string
 	model      string
@@ -46,6 +47,9 @@ type Client struct {
 	httpClient *http.Client
 	now        func() time.Time
 }
+
+// SetRecognizer подключает локальный NER до первого использования клиента.
+func (c *Client) SetRecognizer(r Recognizer) { c.recognizer = r }
 
 // NewClient создаёт клиент. Пустой baseURL заменяется на DefaultBaseURL, хвостовой "/" обрезается.
 // timeout задаёт http.Client.Timeout на весь запрос, maxChars — лимит символов (рун) текста сообщений в контексте.
@@ -139,7 +143,11 @@ func (c *Client) AnalyzeChat(ctx context.Context, in usecase.AnalyzeChatInput) (
 	if err != nil {
 		return nil, fmt.Errorf("%w: ai: cannot prepare protected request", domain.ErrUnavailable)
 	}
+	pseudonyms.recognizer = c.recognizer
 	userContent, prompt, err := buildUserContent(ctx, in, c.maxChars, pseudonyms)
+	if errors.Is(err, domain.ErrUnavailable) {
+		return nil, err
+	}
 	if errors.Is(err, errPseudonymisationLimit) {
 		return nil, fmt.Errorf("%w: %w", domain.ErrUnavailable, err)
 	}
@@ -159,6 +167,9 @@ func (c *Client) AnalyzeChat(ctx context.Context, in usecase.AnalyzeChatInput) (
 	if len(prompt.tagIDs) != 0 {
 		system += suggestedTagInstructions
 	}
+	if _, ok := c.recognizer.(inflector); ok {
+		system += summaryCasesInstruction
+	}
 
 	payload, err := json.Marshal(chatCompletionRequest{
 		Model: c.model,
@@ -176,14 +187,13 @@ func (c *Client) AnalyzeChat(ctx context.Context, in usecase.AnalyzeChatInput) (
 	if err != nil {
 		return nil, err
 	}
-	result, err := parseCompletion(body, prompt)
+	result, cases, err := parseCompletion(body, prompt)
 	if err != nil {
 		return nil, err
 	}
-	result.Topic = pseudonyms.restore(result.Topic)
-	result.Agreements = pseudonyms.restore(result.Agreements)
-	result.NextStep = pseudonyms.restore(result.NextStep)
-	result.OpenQuestions = pseudonyms.restore(result.OpenQuestions)
+	fields := pseudonyms.restoreFields(ctx, c.recognizer,
+		[]string{result.Topic, result.Agreements, result.NextStep, result.OpenQuestions}, cases)
+	result.Topic, result.Agreements, result.NextStep, result.OpenQuestions = fields[0], fields[1], fields[2], fields[3]
 	return result, nil
 }
 

@@ -322,7 +322,7 @@ func TestEmbed_ProtectsDocumentsAndQueriesIndependently(t *testing.T) {
 			t.Fatal("embedding input contains sensitive data or a random token")
 		}
 	}
-	if strings.Count(sent.Input[0], concealedValue) != 8 {
+	if sent.Input[0] != "Меня зовут [PERSON], ООО «[ORG]», [TELEGRAM]. Договор № [CONTRACT]. [PERSON] ждёт [CONTRACT]. Почта [EMAIL], телефон [PHONE]" {
 		t.Error("expected stable placeholders including repeats")
 	}
 	q := newStubServer(t, respondWith(http.StatusOK, embeddingsBody(t, datum(0, testVector(1, 2))), nil))
@@ -339,6 +339,32 @@ func TestEmbed_ProtectsDocumentsAndQueriesIndependently(t *testing.T) {
 	}
 }
 
+func TestEmbed_TypedNERKeepsDocumentsIndependent(t *testing.T) {
+	s := newStubServer(t, respondWith(http.StatusOK, embeddingsBody(t,
+		datum(0, testVector(1, 2)), datum(1, testVector(2, 2))), nil))
+	c := newTestEmbeddingClient(t, s.srv.URL, "bge-m3", 2, testTimeout)
+	calls := 0
+	c.SetRecognizer(assistantRecognizer(func(_ context.Context, texts []string) ([][]Entity, error) {
+		calls++
+		out := make([][]Entity, len(texts))
+		out[0] = []Entity{{End: len("Тула"), Kind: "LOCATION"}}
+		return out, nil
+	}))
+	if _, err := c.Embed(t.Context(), []string{"Тула и Тула", "Тула"}); err != nil {
+		t.Fatal(err)
+	}
+	var sent embeddingRequest
+	if err := json.Unmarshal(s.lastRequest(t).Body, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || !reflect.DeepEqual(sent.Input, []string{"[LOCATION] и [LOCATION]", "Тула"}) {
+		t.Errorf("calls=%d protected=%q", calls, sent.Input)
+	}
+	if hidden, err := c.EmbeddingQueryRedacted(t.Context(), "Тула"); err != nil || !hidden {
+		t.Errorf("entity-only search should be redacted: %v, %v", hidden, err)
+	}
+}
+
 func TestEmbed_ProtectsBeforeTruncationAndFailsClosed(t *testing.T) {
 	s := newStubServer(t, respondWith(http.StatusOK, embeddingsBody(t, datum(0, testVector(1, 2))), nil))
 	c := newTestEmbeddingClient(t, s.srv.URL, "bge-m3", 2, testTimeout)
@@ -350,7 +376,7 @@ func TestEmbed_ProtectsBeforeTruncationAndFailsClosed(t *testing.T) {
 	if err := json.Unmarshal(s.lastRequest(t).Body, &sent); err != nil {
 		t.Fatal(err)
 	}
-	if len(sent.Input) != 1 || sent.Input[0] != prefix+concealedValue {
+	if len(sent.Input) != 1 || sent.Input[0] != prefix+"[EMAIL]" {
 		t.Error("truncation exposed part of an email address")
 	}
 	tooLarge := inputMarker + strings.Repeat("a", maxPseudonymisationInputBytes)

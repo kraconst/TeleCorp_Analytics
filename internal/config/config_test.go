@@ -11,6 +11,9 @@ import (
 const testAPIKey = "sk-test-secret-value-123"
 
 var aiEnvKeys = []string{
+	"NER_ENABLED",
+	"NER_URL",
+	"NER_TIMEOUT",
 	"AI_API_BASE_URL",
 	"AI_API_KEY",
 	"AI_MODEL",
@@ -62,6 +65,34 @@ func clearAIEnv(t *testing.T) {
 	}
 	for _, k := range mcpEnvKeys {
 		t.Setenv(k, "")
+	}
+}
+
+func TestLoadNER(t *testing.T) {
+	clearAIEnv(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.NER.Enabled || cfg.NER.URL != "http://127.0.0.1:8091" || cfg.NER.Timeout != 15*time.Second {
+		t.Fatal("unexpected NER defaults")
+	}
+	t.Setenv("NER_ENABLED", "false")
+	t.Setenv("NER_URL", "http://slovnet:8091")
+	t.Setenv("NER_TIMEOUT", "2s")
+	cfg, err = Load()
+	if err != nil || cfg.NER.Enabled || cfg.NER.URL != "http://slovnet:8091" || cfg.NER.Timeout != 2*time.Second {
+		t.Fatalf("unexpected NER overrides, error: %v", err)
+	}
+	for _, tc := range []struct{ key, value string }{
+		{"NER_ENABLED", "flase"}, {"NER_TIMEOUT", "0s"}, {"NER_TIMEOUT", "301s"},
+	} {
+		t.Run(tc.key+"="+tc.value, func(t *testing.T) {
+			t.Setenv(tc.key, tc.value)
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), tc.key) {
+				t.Fatalf("expected error for %s, got %v", tc.key, err)
+			}
+		})
 	}
 }
 

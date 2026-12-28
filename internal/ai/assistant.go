@@ -73,7 +73,7 @@ type AssistantSession struct {
 	words   map[string]struct{}
 	phrases map[string]struct{}
 	// replies сопоставляет восстановленный текст модели с исходным, где стоят метки. Без него
-	// "⟦PS…⟧у" после восстановления ("Ивану") не совпало бы с известным именем на следующем шаге.
+	// "[PERSON_…]у" после восстановления ("Ивану") не совпало бы с известным именем на следующем шаге.
 	replies map[string]string
 	// generatedIDs — счётчик идентификаторов, выданных вызовам без собственного id.
 	generatedIDs int
@@ -189,9 +189,29 @@ func (s *AssistantSession) ChatWithTools(ctx context.Context, messages []domain.
 		if errors.Is(err, errPseudonymisationLimit) {
 			return domain.AssistantReply{}, fmt.Errorf("%w: %w", domain.ErrUnavailable, err)
 		}
+		if errors.Is(err, domain.ErrUnavailable) {
+			return domain.AssistantReply{}, withInterruptCause(err)
+		}
 		return domain.AssistantReply{}, withInterruptCause(classifyTransportError(ctx, err))
 	}
 
+	var instructions string
+	for token := range s.pseudonyms.originals {
+		if strings.HasPrefix(token, "[ORG_") || strings.HasPrefix(token, "[LEGAL_") {
+			instructions = organizationInstructions
+			break
+		}
+	}
+	if _, ok := s.client.recognizer.(inflector); ok {
+		instructions += assistantCasesInstruction
+	}
+	if instructions != "" {
+		if masked[0].Role == string(domain.AssistantRoleSystem) {
+			*masked[0].Content += instructions
+		} else {
+			masked = append([]assistantMessage{{Role: string(domain.AssistantRoleSystem), Content: &instructions}}, masked...)
+		}
+	}
 	request := assistantRequest{Model: s.client.model, Messages: masked, Temperature: requestTemperature}
 	for _, tool := range tools {
 		request.ToolChoice = "auto"
@@ -207,7 +227,7 @@ func (s *AssistantSession) ChatWithTools(ctx context.Context, messages []domain.
 	if err != nil {
 		return domain.AssistantReply{}, withInterruptCause(err)
 	}
-	return s.parseReply(body)
+	return s.parseReply(ctx, body)
 }
 
 func validateAssistantMessages(messages []domain.AssistantMessage) error {
@@ -266,7 +286,7 @@ func (s *AssistantSession) maskMessages(ctx context.Context, messages []domain.A
 		part := maskedPart{dst: dst, fragments: splitFragments(text, structured)}
 		for i := range part.fragments {
 			if f := &part.fragments[i]; !f.fixed {
-				f.replace(s.concealTokens(f.text, ownTokens, role == domain.AssistantRoleAssistant))
+				f.replace(s.concealTokens(f.text, ownTokens))
 			}
 		}
 		parts = append(parts, part)
@@ -311,8 +331,63 @@ func (s *AssistantSession) maskMessages(ctx context.Context, messages []domain.A
 	return out, nil
 }
 
+// recognizeParts отправляет в NER только декодированные значения. Нельзя распознавать
+// внутри меток из прошлых ответов модели или склеивать сущности по разные стороны метки.
+func (s *AssistantSession) recognizeParts(ctx context.Context, parts []maskedPart) error {
+	if s.client.recognizer == nil {
+		return nil
+	}
+	type segment struct {
+		dst    *fragment
+		offset int
+	}
+	var segments []segment
+	var texts []string
+	add := func(f *fragment, start, end int) {
+		if strings.TrimSpace(f.text[start:end]) != "" {
+			segments = append(segments, segment{f, start})
+			texts = append(texts, f.text[start:end])
+		}
+	}
+	for _, part := range parts {
+		for i := range part.fragments {
+			f := &part.fragments[i]
+			if f.fixed {
+				continue
+			}
+			start := 0
+			for _, pos := range pseudonymToken.FindAllStringIndex(f.text, -1) {
+				add(f, start, pos[0])
+				start = pos[1]
+			}
+			add(f, start, len(f.text))
+		}
+	}
+	if len(texts) == 0 {
+		return nil
+	}
+	entities, err := recognizeEntities(ctx, s.client.recognizer, texts)
+	if err != nil {
+		return err
+	}
+	for i, seg := range segments {
+		for _, entity := range entities[i] {
+			entity.Start += seg.offset
+			entity.End += seg.offset
+			seg.dst.entities = append(seg.dst.entities, entity)
+		}
+	}
+	return nil
+}
+
 func (s *AssistantSession) maskParts(ctx context.Context, parts []maskedPart, totalBytes int) error {
 	overLimit := func() bool { return totalBytes != 0 && len(s.phrases) > maxPseudonymisationScan/totalBytes }
+	if overLimit() {
+		return errPseudonymisationLimit
+	}
+	if err := s.recognizeParts(ctx, parts); err != nil {
+		return err
+	}
 	for _, part := range parts {
 		for i := range part.fragments {
 			f := &part.fragments[i]
@@ -328,7 +403,7 @@ func (s *AssistantSession) maskParts(ctx context.Context, parts []maskedPart, to
 			f.timestamps = timestampValue.FindAllStringIndex(f.text, -1)
 			// Явно подписанный номер договора в виде даты начинается вместе с ней и остаётся скрытым,
 			// а ложный "телефон" из долей секунды лежит внутри метки времени.
-			f.spans = slices.DeleteFunc(detectSensitiveSpans(f.text), func(span textSpan) bool {
+			f.spans = slices.DeleteFunc(s.pseudonyms.detect(f.text, f.entities), func(span textSpan) bool {
 				return f.insideTimestamp(span, 1)
 			})
 			for _, span := range f.spans {
@@ -388,13 +463,9 @@ func (s *AssistantSession) appendWordSpans(spans []textSpan, text string) []text
 
 // concealTokens убирает чужие метки. Метки этой сессии сохраняются только в исходных ответах
 // модели (own): в тексте пользователя или инструмента метка не может быть настоящей.
-func (s *AssistantSession) concealTokens(text string, own, assistant bool) string {
+func (s *AssistantSession) concealTokens(text string, own bool) string {
 	// В сохранённом ответе модели может быть исходный испорченный маркер.
-	pattern := pseudonymToken
-	if assistant {
-		pattern = pseudonymCandidate
-	}
-	return pattern.ReplaceAllStringFunc(text, func(token string) string {
+	return s.pseudonyms.replaceMarkers(text, func(token string) string {
 		if _, ok := s.pseudonyms.originals[token]; own && ok {
 			return token
 		}
@@ -402,7 +473,7 @@ func (s *AssistantSession) concealTokens(text string, own, assistant bool) strin
 	})
 }
 
-func (s *AssistantSession) parseReply(body []byte) (domain.AssistantReply, error) {
+func (s *AssistantSession) parseReply(ctx context.Context, body []byte) (domain.AssistantReply, error) {
 	var resp assistantResponse
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return domain.AssistantReply{}, fmt.Errorf("%w: ai response is not a valid chat completion", domain.ErrBadGateway)
@@ -417,7 +488,19 @@ func (s *AssistantSession) parseReply(body []byte) (domain.AssistantReply, error
 
 	var reply domain.AssistantReply
 	if message.Content != nil && strings.TrimSpace(*message.Content) != "" {
-		reply.Content = s.restoreReply(*message.Content, false)
+		if _, ok := s.client.recognizer.(inflector); ok && len(message.ToolCalls) == 0 {
+			text, codes, err := parseAssistantAnswer(*message.Content)
+			if err != nil {
+				return domain.AssistantReply{}, err
+			}
+			reply.Content = s.pseudonyms.restoreFields(ctx, s.client.recognizer, []string{text}, [][]string{codes})[0]
+			if reply.Content != text {
+				// В историю можно вернуть только маскированный текст без служебной обёртки.
+				s.replies[reply.Content] = text
+			}
+		} else {
+			reply.Content = s.restoreReply(*message.Content, false)
+		}
 	}
 	ids := make(map[string]struct{}, len(message.ToolCalls))
 	for _, call := range message.ToolCalls {
@@ -444,12 +527,106 @@ func (s *AssistantSession) parseReply(body []byte) (domain.AssistantReply, error
 	return reply, nil
 }
 
+func parseAssistantAnswer(content string) (string, []string, error) {
+	text := stripCodeFence(content)
+	if tail, ok := strings.CutPrefix(text, "["); ok {
+		// Reject truncated arrays rather than leaking their JSON wrapper, but
+		// keep a plain answer starting with an unquoted pseudonym intact.
+		tail = strings.TrimSpace(tail)
+		if strings.HasPrefix(tail, `"`) || strings.HasPrefix(tail, "{") || json.Valid([]byte(text)) {
+			return parseAnswerParts(json.RawMessage(text))
+		}
+	}
+	if !strings.HasPrefix(text, "{") {
+		return content, nil, nil // Провайдер ответил обычным текстом.
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal([]byte(text), &obj) != nil {
+		return "", nil, fmt.Errorf("%w: invalid assistant answer", domain.ErrBadGateway)
+	}
+	if raw := obj["answer"]; len(raw) > 0 && raw[0] == '[' {
+		return parseAnswerParts(raw)
+	}
+	answer, err := requiredString(obj, "answer")
+	if err != nil || answer == "" {
+		return "", nil, fmt.Errorf("%w: missing assistant answer", domain.ErrBadGateway)
+	}
+	return answer, parseCases(answer, obj["cases"]), nil
+}
+
+// parseAnswerParts keeps case metadata attached to its own occurrence. Offsets
+// are in the masked answer, never in the text restored for the user.
+func parseAnswerParts(raw json.RawMessage) (string, []string, error) {
+	invalid := fmt.Errorf("%w: invalid assistant answer parts", domain.ErrBadGateway)
+	var parts []json.RawMessage
+	if json.Unmarshal(raw, &parts) != nil {
+		return "", nil, invalid
+	}
+	var joined strings.Builder
+	ends := make([]int, 0, len(parts))
+	byOffset := make(map[int]string)
+	for _, part := range parts {
+		if part[0] == '"' {
+			var prose string
+			if json.Unmarshal(part, &prose) != nil {
+				return "", nil, invalid
+			}
+			joined.WriteString(prose)
+		} else {
+			var entry struct {
+				Marker string          `json:"marker"`
+				Case   json.RawMessage `json:"case"`
+			}
+			if json.Unmarshal(part, &entry) != nil || entry.Marker == "" {
+				return "", nil, invalid
+			}
+			if pseudonymToken.FindString(entry.Marker) != entry.Marker {
+				joined.WriteString(concealedValue)
+			} else {
+				var code string
+				if json.Unmarshal(entry.Case, &code) == nil && validCaseCode(code) {
+					byOffset[joined.Len()] = code
+				}
+				joined.WriteString(entry.Marker)
+			}
+		}
+		ends = append(ends, joined.Len())
+	}
+	text := joined.String()
+	if strings.TrimSpace(text) == "" {
+		return "", nil, invalid
+	}
+	// A token split across parts must not become a dictionary key when joined.
+	// Bare tokens in prose get an empty case and cannot shift later forms.
+	var safe strings.Builder
+	var codes []string
+	last := 0
+	for _, span := range pseudonymCandidate.FindAllStringIndex(text, -1) {
+		for ends[0] <= span[0] {
+			ends = ends[1:]
+		}
+		if span[1] > ends[0] {
+			safe.WriteString(text[last:span[0]])
+			safe.WriteString(concealedValue)
+			last = span[1]
+		} else if inflectedKind(text[span[0]:span[1]]) != "" {
+			codes = append(codes, byOffset[span[0]])
+		}
+	}
+	safe.WriteString(text[last:])
+	return safe.String(), codes, nil
+}
+
 // restoreReply восстанавливает метки в тексте модели и запоминает его исходный вид.
 func (s *AssistantSession) restoreReply(text string, structured bool) string {
 	var out strings.Builder
 	for _, f := range splitFragments(text, structured) {
 		if !f.fixed {
-			f.replace(s.pseudonyms.restore(f.text))
+			value := f.text
+			if !structured {
+				value = s.pseudonyms.formatOrganizations(value)
+			}
+			f.replace(s.pseudonyms.restore(value))
 		}
 		out.WriteString(f.raw)
 	}
@@ -469,6 +646,7 @@ type fragment struct {
 	quoted     bool
 	timestamps [][]int
 	spans      []textSpan
+	entities   []Entity
 }
 
 // replace меняет значение. Неизменённая строка сохраняет исходную запись в JSON.

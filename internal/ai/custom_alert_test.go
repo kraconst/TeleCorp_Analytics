@@ -280,7 +280,7 @@ func TestAnalyzeChat_CustomRulesOverBudgetKeepBuiltinAnalysis(t *testing.T) {
 				t.Error("discarded catalogue exposed an identifier or was still sent")
 				return nil
 			}
-			return map[string]string{"topic": tokens[0] + " / " + strings.Replace(tokens[0], "_000001", "_000002", 1)}
+			return map[string]string{"topic": tokens[0] + " / " + strings.Replace(tokens[0], "_1]", "_2]", 1)}
 		})
 		result, err := client.AnalyzeChat(context.Background(), in)
 		if err != nil || result.Topic != number+" / "+concealedValue {
