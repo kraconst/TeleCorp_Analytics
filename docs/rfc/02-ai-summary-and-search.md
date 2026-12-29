@@ -1,5 +1,7 @@
 # RFC 02: AI-саммари, автостатусы и алерты, поиск и фильтры чатов
 
+> В Wave 3 фоновую очередь приложения с PostgreSQL описывает [RFC 14](14-durable-summary-queue.md). Для поиска актуален [RFC 09](09-vector-and-elastic-search.md), для защиты запросов — [RFC 13](13-ai-summary-pseudonymisation.md).
+
 - **Status:** Draft
 - **Date:** 2026-11-24
 - **Owner:** Группа 2 (треки 2A, 2B, 2C)

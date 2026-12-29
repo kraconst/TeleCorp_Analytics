@@ -4,6 +4,8 @@
 
 Менеджер корпоративных Telegram-аккаунтов для малого и среднего бизнеса: контроль переписок и активности сотрудников без ручного просмотра чатов.
 
+**Wave 3** · [Установка, обновление, резервная копия и откат](docs/wave3-release.md) · [Параметры сервера](DEPLOY.md) · [Ручная приёмка](docs/wave3-manual-test.md)
+
 ## Структура
 
 ```
@@ -20,25 +22,25 @@ internal/storage/postgres/    реализация работы с базой д
 
 ## Как запустить
 
-Понадобятся [Go 1.26+](https://go.dev/dl/) и [Docker](https://www.docker.com/products/docker-desktop/) для запуска в контейнере.
+### Docker Compose
 
-### Локально
+Для нового локального проекта настройте [`.env`](docs/wave3-release.md#env) и выполните команды из корня. Нужны Docker Compose v2, Node.js 22 и npm. Для регистрации компании понадобится почтовый приёмник. Не используйте локальные настройки авторизации на публичном сервере.
 
 ```bash
+( cd frontend && npm ci && npm run build )
+docker compose up -d --build --wait --wait-timeout 240
+curl -fsS http://localhost/api/health
+```
+
+Caddy раздаёт `frontend/dist` и передаёт `/api/*` в Go. При изменённом `CADDY_HTTP_PORT` добавьте порт к адресу. Для действующего проекта используйте [инструкцию обновления](docs/wave3-release.md#prepare).
+
+### Go на хосте
+
+Нужны Go 1.26.5 или совместимая более новая версия и PostgreSQL 16. Передайте параметры из `.env` через окружение процесса. Сервер сам файл не загружает. Запускайте из корня, чтобы были доступны SQL-файлы. Для AI и эмбеддингов отдельно запустите [Slovnet](#псевдонимизация-перед-обращением-к-моделям).
+
+```bash
+docker compose up -d --wait postgres
 go run ./cmd/app
-```
-
-### В Docker
-
-```bash
-docker build -t go-server:1 .
-docker run --rm -p 8080:8080 go-server:1
-```
-
-Готовый образ без сборки:
-
-```bash
-docker run --rm -p 8080:8080 ghcr.io/kraconst/go-server:1
 ```
 
 ### Frontend
@@ -97,7 +99,7 @@ npm run e2e
 
 ### Псевдонимизация перед обращением к моделям
 
-Для обновления пересоберите оба сервиса командой `docker compose up -d --build slovnet app`.
+При обновлении пересоберите API и Slovnet из одного коммита по [инструкции релиза](docs/wave3-release.md#prepare).
 Slovnet работает в закрытой сети без публикации порта. В его образ входят pymorphy3 и русский словарь.
 При первом запуске сборка загружает модели Slovnet и Navec. Для запуска Go на хосте
 запустите сервис отдельно, оставив `NER_URL` незаданным.
@@ -144,19 +146,7 @@ docker compose up -d postgres
 | GET   | `/accounts/:id`  | `200` — аккаунт, `404` — нет такого, `400` — id не число |
 | POST  | `/accounts`      | `201` — аккаунт создан, `400` — не хватает полей |
 
-Пример запроса на создание:
-
-```bash
-curl -X POST http://localhost:8080/accounts \
-  -H "Content-Type: application/json" \
-  -d '{"phone":"+79990000000","username":"@new","employee_name":"Ира"}'
-```
-
-В PowerShell вместо `curl` пишите `curl.exe`, а для POST удобнее `Invoke-RestMethod`:
-
-```powershell
-Invoke-RestMethod -Method Post -Uri http://localhost:8080/accounts -ContentType "application/json" -Body '{"phone":"+79990000000","username":"@new","employee_name":"Ира"}'
-```
+[Спецификация HTTP API](api/openapi.yaml). На сервере с `AUTH_REQUIRED=true` используйте JWT своей учётной записи. Для проверки готовности достаточно `GET /health` без авторизации.
 
 ## Наблюдаемость
 
@@ -182,41 +172,11 @@ Invoke-RestMethod -Method Post -Uri http://localhost:8080/accounts -ContentType 
 | GET | `/alerts` | `200` — активные уведомления компании, новые первыми; пустой список — `[]` |
 | POST | `/alerts/:id/resolve` | `200` — обработано, `404` — уведомление не найдено в компании, `400` — некорректный ID |
 
-Типы: `no_reply`, `complaint`, `refusal`, `negative`, `urgent`. Закрытие сохраняет
-`resolved_at`; повторный POST успешен и не изменяет время первого закрытия.
-После обработки уведомление исчезает из активной ленты, запись остаётся в БД.
-Как и остальные текущие ручки, API пока использует компанию с ID 1; JWT и роли
-будут добавлены отдельно. Чтение и закрытие в хранилище ограничены `company_id`.
+Алерты чатов включают `no_reply`, `complaint`, `refusal`, `negative`, `urgent`, `custom` и `personal_chat`. Доступ ограничен компанией и ролью пользователя. После обработки алерт остаётся в архиве. Интервал проверки ожидания задаёт `NO_REPLY_CHECK_INTERVAL`.
 
-Создание предусмотрено через `AlertUsecase.Create` для будущих обработчиков
-событий Telegram и AI. Автоматическое обнаружение проблем и отправка во внешние
-каналы в этой реализации не запускаются. Пока таблица `chats` разрабатывается
-в другой ветке, `chat_id` хранится как положительный ID без внешнего ключа —
-аналогично текущей таблице `messages`.
+Уведомления по порогам сохранённых виджетов доступны владельцам отдельно через `GET /analytics/metrics/notifications`. Включённые правила проверяются при старте и каждые 15 минут. [Конструктор метрик](docs/rfc/12-custom-metrics-builder.md)
 
-При первом запуске PostgreSQL с новым томом Compose применяет up-миграции
-`000001`, `000002` и `000005`. Номера `000003` и `000004` заняты отдельными
-ветками контактов/чатов и статистики. Для существующего тома выполните из корня
-проекта (PowerShell):
-
-```powershell
-Get-Content -Raw migrations/000005_create_alerts.up.sql | docker compose exec -T postgres psql -U telecorp -d telecorp_db -v ON_ERROR_STOP=1
-```
-
-Если PostgreSQL недоступен, демонстрационная лента работает в памяти процесса:
-уведомления можно закрыть, а при перезапуске сервера демонстрационные данные
-восстанавливаются.
-
-Проверки уведомлений:
-
-```powershell
-go test ./internal/usecase ./internal/handler
-$env:TEST_POSTGRES_DSN = "postgres://telecorp:telecorp_secret@localhost:5432/telecorp_db?sslmode=disable"
-go test ./internal/storage/postgres -run TestAlertPostgresLifecycle -v
-```
-
-Интеграционный тест создаёт отдельную временную схему и удаляет её после проверки;
-нужны права на создание схем. Без `TEST_POSTGRES_DSN` он пропускается.
+При включённом AI новые сообщения рабочего чата и задание на саммари сохраняются вместе в PostgreSQL. После перезапуска очередь продолжает работу. [Повторы и восстановление](docs/rfc/14-durable-summary-queue.md)
 
 ## Тестовое подключение Telegram
 
