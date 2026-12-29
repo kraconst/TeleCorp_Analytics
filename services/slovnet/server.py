@@ -130,6 +130,12 @@ def entities(model, texts):
     return results
 
 
+class InferenceServer(HTTPServer):
+    # Queue short connection bursts while the single model handles a batch.
+    # The default listen backlog of 5 can drop clients before do_POST runs.
+    request_queue_size = 64
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 5
 
@@ -191,7 +197,7 @@ if __name__ == "__main__":
     ner.navec(Navec.load("nav.tar"))
     address = (os.environ.get("SLOVNET_BIND", "127.0.0.1"), 8091)
     # Serialize inference to bound memory and CPU, even with concurrent clients.
-    with HTTPServer(address, Handler) as server:
+    with InferenceServer(address, Handler) as server:
         server.model = ner
         server.morph = MorphAnalyzer()
         server.serve_forever()

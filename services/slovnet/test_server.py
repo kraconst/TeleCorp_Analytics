@@ -3,14 +3,13 @@ import json
 import unittest
 from contextlib import redirect_stderr
 from http.client import HTTPConnection
-from http.server import HTTPServer
-from threading import Thread
+from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 from pymorphy3 import MorphAnalyzer
 
-from server import Handler, MAX_FIELDS, MAX_INPUT
+from server import Handler, InferenceServer, MAX_FIELDS, MAX_INPUT
 
 
 class ServiceTest(unittest.TestCase):
@@ -19,7 +18,7 @@ class ServiceTest(unittest.TestCase):
         cls.morph = MorphAnalyzer()
 
     def setUp(self):
-        self.httpd = HTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd = InferenceServer(("127.0.0.1", 0), Handler)
         self.httpd.model = Mock()
         self.httpd.morph = self.morph
         worker = Thread(target=self.httpd.serve_forever, args=(0.01,))
@@ -27,6 +26,32 @@ class ServiceTest(unittest.TestCase):
         self.addCleanup(self.httpd.server_close)
         self.addCleanup(worker.join)
         self.addCleanup(self.httpd.shutdown)
+
+    def test_clients_can_queue_while_model_is_busy(self):
+        entered, release = Event(), Event()
+
+        def recognize(texts):
+            entered.set()
+            release.wait(timeout=5)
+            return [SimpleNamespace(text=text, spans=[]) for text in texts]
+
+        self.httpd.model.map.side_effect = recognize
+        clients = []
+        try:
+            for i in range(33):
+                conn = HTTPConnection(*self.httpd.server_address, timeout=2)
+                self.addCleanup(conn.close)
+                conn.request("POST", "/recognize", json.dumps({"texts": [str(i)]}),
+                             {"Content-Type": "application/json"})
+                clients.append(conn)
+                if i == 0:
+                    self.assertTrue(entered.wait(timeout=2))
+        finally:
+            release.set()
+        for conn in clients:
+            with conn.getresponse() as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(json.load(response), {"entities": [[]]})
 
     def request(self, texts):
         return self.post("/recognize", {"texts": texts})
