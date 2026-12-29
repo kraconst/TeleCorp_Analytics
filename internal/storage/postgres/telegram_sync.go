@@ -18,6 +18,7 @@ import (
 type TelegramSyncStorage struct {
 	db           *sqlx.DB
 	searchOutbox bool
+	summaryQueue bool
 }
 
 var _ usecase.SyncRepository = (*TelegramSyncStorage)(nil)
@@ -31,6 +32,11 @@ func NewTelegramSyncStorage(db *sqlx.DB) *TelegramSyncStorage {
 // default and must be called during assembly, before the storage is used.
 func (s *TelegramSyncStorage) EnableSearchOutbox() {
 	s.searchOutbox = true
+}
+
+// EnableSummaryQueue enables transactional scheduling at assembly time.
+func (s *TelegramSyncStorage) EnableSummaryQueue() {
+	s.summaryQueue = true
 }
 
 type syncAccountRow struct {
@@ -120,6 +126,11 @@ func (s *TelegramSyncStorage) ImportDialog(ctx context.Context, companyID, accou
 		return result, err
 	}
 	if inserted > 0 {
+		if s.summaryQueue {
+			if err := enqueueSummaryLocked(ctx, tx, companyID, chatID); err != nil {
+				return result, err
+			}
+		}
 		const query = `UPDATE accounts SET last_activity_at = GREATEST(last_activity_at, $3) WHERE company_id = $1 AND id = $2`
 		if _, err := tx.ExecContext(ctx, query, companyID, accountID, last); err != nil {
 			return result, mapPgError(fmt.Errorf("update Telegram account activity: %w", err))

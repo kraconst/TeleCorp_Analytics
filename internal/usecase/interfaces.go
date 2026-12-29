@@ -315,6 +315,17 @@ type ChatSummaryRepository interface {
 	GetByChatID(ctx context.Context, companyID, chatID int64) (*domain.ChatSummary, error)
 }
 
+// SummaryQueueRepository хранит задания доверенного фонового воркера (RFC 14).
+// Продление и завершение устаревшей аренды возвращают domain.ErrConflict.
+type SummaryQueueRepository interface {
+	EnqueueSummary(ctx context.Context, companyID, chatID int64) error
+	// ClaimSummary возвращает (nil, nil), если доступных заданий нет.
+	ClaimSummary(ctx context.Context, lease time.Duration) (*domain.SummaryJob, error)
+	RenewSummary(ctx context.Context, job domain.SummaryJob, lease time.Duration) error
+	FinishSummary(ctx context.Context, job domain.SummaryJob, outcome domain.SummaryOutcome, delay time.Duration) error
+	SummaryQueueDepth(ctx context.Context) (int, error)
+}
+
 // AnalyzeChatInput — контекст AI-анализа диалога (RFC 02, D3).
 type AnalyzeChatInput struct {
 	Messages      []domain.Message    // хронологически, не более AI_MAX_MESSAGES

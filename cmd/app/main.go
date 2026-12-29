@@ -281,23 +281,24 @@ func run(ctx context.Context, args []string) error {
 	}
 	h.SetAccountConnect(usecase.NewAccountConnectUsecase(accountRepo, connector, locks))
 	client, err := telegram.NewSyncClient(cfg.Telegram, accountRepo)
-	// syncer и syncStorage создаются до проверки клиента: маршруты first import отвечают
-	// корректной ошибкой и без Telegram, а outbox индексации включается до запуска воркеров.
+	// Настраиваем очереди до запуска воркеров, даже если Telegram недоступен.
 	syncStorage := postgres.NewTelegramSyncStorage(db)
+	jobTimeout := summaryBudget + requestReserve
+	if cfg.NER.Enabled {
+		// После распознавания и генерации возможна вторая фаза NER — склонение.
+		jobTimeout += cfg.NER.Timeout
+	}
+	configureSummaryQueue(summaryUsecase, summaryRepo, syncStorage, summarizer, jobTimeout)
 	if searchIndex != nil {
 		// До запуска sync-воркеров: каждое новое сообщение попадает в outbox индексации
 		// в той же транзакции, что и вставка (RFC 09, «Транзакционность»).
 		syncStorage.EnableSearchOutbox()
 	}
-	syncer := usecase.NewSyncUsecase(syncStorage, client, usecase.SyncOptions{
-		OnChatUpdated: summaryUsecase.Enqueue,
-		Locks:         locks,
-	})
+	syncer := usecase.NewSyncUsecase(syncStorage, client, usecase.SyncOptions{Locks: locks})
 	h.SetAccountSync(syncer)
 	if err != nil {
 		slog.Warn("Telegram sync disabled", "error", err)
 	} else {
-		workers.Go(func() { syncer.RunNotifications(appCtx) })
 		workers.Go(func() {
 			syncer.RunFirstImports(appCtx, func(account usecase.SyncAccountRef, result usecase.SyncResult, err error) {
 				reportTelegramSync(h.Metrics(), account, result, err)
@@ -325,7 +326,7 @@ func run(ctx context.Context, args []string) error {
 		BaseContext:  func(net.Listener) context.Context { return appCtx },
 	}
 
-	// Воркер AI-саммаризации запускается всегда: без AI Enqueue — no-op, Run просто ждёт отмены.
+	// Без AI Run завершается, оставляя сохранённые задания до следующего запуска с AI.
 	workers.Go(func() { summaryUsecase.Run(appCtx) })
 	workers.Go(func() {
 		runMetricNotificationWorker(appCtx, accountDailyStatsUsecase, metricNotificationInterval)
@@ -365,6 +366,15 @@ func run(ctx context.Context, args []string) error {
 		shutdownErr = errors.Join(shutdownErr, srv.Close())
 	}
 	return finishShutdown(cancelApp, &workers, workerStopTimeout, serveErr, shutdownErr)
+}
+
+// Глубина очереди доступна и без AI. Импорт создаёт задания только при наличии модели.
+func configureSummaryQueue(summaryUsecase *usecase.ChatSummaryUsecase, summaryRepo usecase.SummaryQueueRepository,
+	syncStorage interface{ EnableSummaryQueue() }, summarizer usecase.ChatSummarizer, jobTimeout time.Duration) {
+	summaryUsecase.SetSummaryQueue(summaryRepo, jobTimeout)
+	if summarizer != nil {
+		syncStorage.EnableSummaryQueue()
+	}
 }
 
 // finishShutdown останавливает фоновые воркеры и собирает итог остановки сервера.

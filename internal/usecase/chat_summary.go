@@ -54,6 +54,9 @@ type ChatSummaryUsecase struct {
 	analysis    ChatAnalysisHandler
 	maxMessages int
 
+	durable    SummaryQueueRepository
+	jobTimeout time.Duration
+	worker     sync.Mutex
 	queue      chan summaryJob
 	mu         sync.Mutex
 	queued     map[int64]struct{}      // chatID задач, стоящих в очереди
@@ -490,14 +493,22 @@ func validatedCustomAlertMatches(matches []domain.CustomAlertMatch, rules []doma
 }
 
 // Enqueue ставит фоновую генерацию саммари в очередь. Сигнатура совпадает с OnChatUpdated.
-// Не блокирует и не возвращает ошибок; ctx вызывающего не используется.
-// Повторный вызов для чата, уже стоящего в очереди, — no-op; при полном буфере задача отбрасывается.
+// Импорт с сохраняемой очередью ставит задачу в своей транзакции без этого callback.
+// В режиме очереди в памяти отправка неблокирующая, повторные вызовы объединяются.
 func (u *ChatSummaryUsecase) Enqueue(_ context.Context, companyID, chatID int64) {
 	if companyID <= 0 || chatID <= 0 {
 		log.Printf("chat summary: enqueue dropped, invalid ids: company_id=%d chat_id=%d", companyID, chatID)
 		return
 	}
-	if !u.aiEnabled() || u.queue == nil {
+	if !u.aiEnabled() {
+		return
+	}
+	if u.durable != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), summaryQueueTimeout)
+		defer cancel()
+		if err := u.durable.EnqueueSummary(ctx, companyID, chatID); err != nil {
+			log.Printf("chat summary: enqueue failed: company_id=%d chat_id=%d err=%v", companyID, chatID, err)
+		}
 		return
 	}
 
@@ -515,16 +526,34 @@ func (u *ChatSummaryUsecase) Enqueue(_ context.Context, companyID, chatID int64)
 }
 
 // QueueLen возвращает число задач, ожидающих обработки в очереди саммари.
-// 0, если очередь не создана или AI отключён.
+// При отключённом AI сохранённые задания остаются в очереди.
 func (u *ChatSummaryUsecase) QueueLen() int {
-	if u == nil || u.queue == nil {
+	if u == nil {
 		return 0
+	}
+	if u.durable != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), summaryQueueTimeout)
+		defer cancel()
+		depth, err := u.durable.SummaryQueueDepth(ctx)
+		if err != nil {
+			log.Printf("chat summary: queue depth unavailable: %v", err)
+			return 0
+		}
+		return depth
 	}
 	return len(u.queue)
 }
 
-// Run — единственный фоновый воркер очереди. Блокирует до ctx.Done(); оставшиеся задачи отбрасываются.
+// Run запускает один воркер на экземпляр сервиса.
 func (u *ChatSummaryUsecase) Run(ctx context.Context) {
+	if !u.aiEnabled() || !u.worker.TryLock() {
+		return
+	}
+	defer u.worker.Unlock()
+	if u.durable != nil {
+		u.runSummaryQueue(ctx)
+		return
+	}
 	for {
 		select {
 		case <-ctx.Done():
