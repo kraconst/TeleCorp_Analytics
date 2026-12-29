@@ -10,9 +10,7 @@ import (
 
 const maxEmployeeMetricRows = 200
 
-// Compute the reply clock and first working contact before applying assignee
-// filters. In particular, the assignee at reply time owns the entire delay.
-const employeeMetricsSQL = `
+const employeeMetricScopeSQL = `
 	WITH bounds AS (
 		SELECT id, timezone, no_reply_threshold,
 		       $2::date::timestamp AT TIME ZONE timezone AS start_at,
@@ -45,7 +43,35 @@ const employeeMetricsSQL = `
 		WHERE NOT EXISTS (
 			SELECT 1 FROM confirmed_personal_chats p WHERE p.company_id = b.id AND p.chat_id = c.id
 		)
-	), first_contacts AS (
+	)`
+
+// Count each chat within the intersection of the local date range and the
+// assignment. Only these counts need to reach the employee and total groups.
+const employeeMessageCountsSQL = employeeMetricScopeSQL + `
+	SELECT COALESCE(p.employee_id, 0) AS employee_id, COALESCE(MAX(p.name), '') AS employee_name,
+	       SUM(m.incoming) AS messages_in, SUM(m.outgoing) AS messages_out,
+	       EXISTS (SELECT 1 FROM history WHERE next_start < COALESCE(to_time, 'infinity')) AS overlapping
+	FROM periods p
+	LEFT JOIN working w ON w.account_id = p.account_id AND w.matches_filter
+	CROSS JOIN LATERAL (
+		SELECT COUNT(*) FILTER (WHERE direction = 'in') AS incoming,
+		       COUNT(*) FILTER (WHERE direction = 'out') AS outgoing
+		FROM messages
+		-- A repeated midnight can resolve to its later occurrence. Keep the
+		-- index range broad enough for both and match the full query's local day.
+		WHERE chat_id = w.id AND sent_at >= GREATEST(w.start_at - INTERVAL '24 hours', p.from_time)
+		  AND sent_at < LEAST(w.end_at, p.to_time)
+		  AND (sent_at AT TIME ZONE w.timezone)::date BETWEEN $2::date AND $3::date
+	) m
+	WHERE p.in_range
+	GROUP BY GROUPING SETS ((p.employee_id), ())
+	HAVING COUNT(*) > 0
+	ORDER BY p.employee_id NULLS FIRST
+	LIMIT $6`
+
+// Compute the reply clock and first working contact before applying assignee
+// filters. In particular, the assignee at reply time owns the entire delay.
+const employeeMetricsSQL = employeeMetricScopeSQL + `, first_contacts AS (
 		SELECT DISTINCT ON (w.contact_id) w.account_id, w.matches_filter, COALESCE(m.sent_at, w.last_message_at) AS first_at
 		FROM working w
 		LEFT JOIN LATERAL (
@@ -114,9 +140,16 @@ func (s *AccountDailyStatsStorage) GetEmployeeMetrics(ctx context.Context, compa
 		Overlapping bool `db:"overlapping"`
 	}
 	// One overall total plus two independently bounded lists and one overflow row.
-	err := s.db.SelectContext(ctx, &rows, employeeMetricsSQL, companyID, from.Format(time.DateOnly),
-		to.Format(time.DateOnly), filters.AccountIDs, filters.EmployeeIDs, 2*maxEmployeeMetricRows+2, filters.IncludeCurrentOverdue || filters.IncludeCurrentChats,
-		filters.Statuses, filters.TagIDs, filters.AlertTypes, filters.IncludeCurrentChats)
+	args := []any{companyID, from.Format(time.DateOnly),
+		to.Format(time.DateOnly), filters.AccountIDs, filters.EmployeeIDs, 2*maxEmployeeMetricRows + 2, filters.IncludeCurrentOverdue || filters.IncludeCurrentChats,
+		filters.Statuses, filters.TagIDs, filters.AlertTypes}
+	query := employeeMetricsSQL
+	if filters.MessageCountsOnly && len(filters.AccountIDs) != 1 {
+		query = employeeMessageCountsSQL
+	} else {
+		args = append(args, filters.IncludeCurrentChats)
+	}
+	err := s.db.SelectContext(ctx, &rows, query, args...)
 	if err != nil {
 		return nil, mapPgError(fmt.Errorf("get employee metrics: %w", err))
 	}

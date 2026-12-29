@@ -9,6 +9,34 @@ import (
 	"github.com/kraconst/GO_server/internal/storage/postgres"
 )
 
+func TestEmployeeMessageCountsRepeatedMidnightPostgres(t *testing.T) {
+	ctx, db := newTagTestDB(t)
+	// Havana observed midnight at both 04:00 UTC and 05:00 UTC.
+	if _, err := db.ExecContext(ctx, `
+		UPDATE companies SET timezone = 'America/Havana' WHERE id = 1;
+		INSERT INTO account_assignments (account_id, employee_id, from_time)
+			VALUES (10, 1, '2020-10-30T00:00Z');
+		INSERT INTO messages (chat_id, telegram_message_id, direction, sent_at) VALUES
+			(301, 1, 'in',  '2020-11-01T03:59Z'),
+			(301, 2, 'in',  '2020-11-01T04:00Z'),
+			(301, 3, 'out', '2020-11-01T05:00Z'),
+			(301, 4, 'out', '2020-11-02T05:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	stats := postgres.NewAccountDailyStatsStorage(db)
+	day := time.Date(2020, 11, 1, 0, 0, 0, 0, time.UTC)
+	for _, countsOnly := range []bool{false, true} {
+		rows, err := stats.GetEmployeeMetrics(ctx, 1, day, day, domain.MetricFilters{MessageCountsOnly: countsOnly})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rows.Total.MessagesIn != 1 || rows.Total.MessagesOut != 1 || len(rows.Employees) != 1 ||
+			rows.Employees[0].EmployeeID != 1 || rows.Employees[0].MessagesIn != 1 || rows.Employees[0].MessagesOut != 1 {
+			t.Fatalf("expected both midnights only (countsOnly=%t): %+v", countsOnly, rows)
+		}
+	}
+}
+
 func TestEmployeeMetricsAssignmentPeriodsPostgres(t *testing.T) {
 	ctx, db := newTagTestDB(t)
 	const fixture = `
@@ -46,6 +74,32 @@ func TestEmployeeMetricsAssignmentPeriodsPostgres(t *testing.T) {
 	}
 
 	all := get(domain.MetricFilters{})
+	// Compare the count-only path with the full calculation, including empty groups.
+	check := func(got, want domain.AssignmentMetrics) {
+		t.Helper()
+		if got.EmployeeID != want.EmployeeID || got.EmployeeName != want.EmployeeName ||
+			got.MessagesIn != want.MessagesIn || got.MessagesOut != want.MessagesOut {
+			t.Fatalf("counts %+v differ from full metrics %+v", got, want)
+		}
+	}
+	for _, f := range []domain.MetricFilters{
+		{},
+		{AccountIDs: []int64{10, 15}, EmployeeIDs: []int64{3}},
+		{AccountIDs: []int64{15, 20}},
+		{TagIDs: []int64{401}},
+		{EmployeeIDs: []int64{2}},
+	} {
+		full := get(f)
+		f.MessageCountsOnly = true
+		counts := get(f)
+		if len(counts.Employees) != len(full.Employees) || len(counts.Assignments) != 0 || counts.Total.ResponseCount != 0 {
+			t.Fatalf("unexpected count-only rows for %+v: %+v", f, counts)
+		}
+		check(counts.Total, full.Total)
+		for i, employee := range counts.Employees {
+			check(employee, full.Employees[i])
+		}
+	}
 	if len(all.Employees) != 2 || len(all.Assignments) != 0 || all.Total.MessagesIn != 2 ||
 		all.Total.MessagesOut != 2 || all.Total.ActiveChats != 1 || all.Total.NewContacts != 0 ||
 		all.Total.ResponseCount != 2 || all.Total.AvgResponseSeconds != 120 || all.Total.MaxResponseSeconds != 240 || all.Total.UnansweredChats != 1 {
@@ -55,7 +109,7 @@ func TestEmployeeMetricsAssignmentPeriodsPostgres(t *testing.T) {
 		a.ActiveChats != 1 || a.ResponseCount != 1 || a.AvgResponseSeconds != 0 || a.MaxResponseSeconds != 0 || a.UnansweredChats != 1 {
 		t.Fatalf("returning assignee, including instantaneous reply: %+v", a)
 	}
-	one := get(domain.MetricFilters{AccountIDs: []int64{10}})
+	one := get(domain.MetricFilters{AccountIDs: []int64{10}, MessageCountsOnly: true})
 	if len(one.Assignments) != 3 || one.Assignments[0].ToTime != nil || one.Assignments[0].MessagesOut != 1 ||
 		one.Assignments[1].ToTime == nil || !one.Assignments[1].ToTime.Equal(one.Assignments[0].FromTime) ||
 		one.Assignments[1].EmployeeID != 3 || one.Assignments[1].MessagesOut != 1 ||
@@ -109,7 +163,9 @@ func TestEmployeeMetricsAssignmentPeriodsPostgres(t *testing.T) {
 		VALUES (10, 3, '2020-12-01T21:01Z', '2020-12-01T21:02Z')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := stats.GetEmployeeMetrics(ctx, 1, day, day, domain.MetricFilters{}); !errors.Is(err, domain.ErrValidation) {
-		t.Fatalf("overlapping history must not double-count: %v", err)
+	for _, f := range []domain.MetricFilters{{}, {MessageCountsOnly: true, EmployeeIDs: []int64{1}}} {
+		if _, err := stats.GetEmployeeMetrics(ctx, 1, day, day, f); !errors.Is(err, domain.ErrValidation) {
+			t.Fatalf("overlapping history must not double-count: %v", err)
+		}
 	}
 }

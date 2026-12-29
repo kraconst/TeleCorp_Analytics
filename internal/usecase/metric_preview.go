@@ -81,6 +81,7 @@ func (input MetricPreviewInput) eventFilters(keys map[domain.MetricKey]*float64)
 	if input.Filters != nil {
 		filters = *input.Filters
 	}
+	filters.MessageCountsOnly = false
 	_, share := keys[domain.MetricOverdueShare]
 	_, chats := keys[domain.MetricTotalChats]
 	_, overdue := keys[domain.MetricUnansweredChats]
@@ -106,6 +107,8 @@ func (u *AccountDailyStatsUsecase) previewPeriod(ctx context.Context, companyID 
 		return input.preview(dashboardMetrics(stats))
 	}
 	if input.GroupBy == "employee" || input.GroupBy == "none" && !alerts && input.Filters != nil {
+		// A single account can expose all assignment metrics, even for a message count.
+		filters.MessageCountsOnly = len(filters.AccountIDs) != 1 && onlyMessageCounts(keys)
 		return u.previewEmployeeMetrics(ctx, companyID, input, filters)
 	}
 	repo, ok := u.repo.(MetricGroupsRepository)
@@ -129,6 +132,17 @@ func (u *AccountDailyStatsUsecase) previewPeriod(ctx context.Context, companyID 
 		}
 	}
 	return result, nil
+}
+
+func onlyMessageCounts(keys map[domain.MetricKey]*float64) bool {
+	for key := range keys {
+		switch key {
+		case domain.MetricMessagesIn, domain.MetricMessagesOut, domain.MetricTotalMessages:
+		default:
+			return false
+		}
+	}
+	return len(keys) > 0
 }
 
 func (u *AccountDailyStatsUsecase) previewEmployeeMetrics(ctx context.Context, companyID int64, input MetricPreviewInput, filters domain.MetricFilters) (*domain.MetricPreview, error) {

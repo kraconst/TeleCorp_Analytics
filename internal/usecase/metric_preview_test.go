@@ -278,6 +278,47 @@ func (r *employeePreviewRepo) GetEmployeeMetrics(ctx context.Context, id int64, 
 	return r.read(ctx, id, from, to, filters)
 }
 
+func TestPreviewMetric_EmployeeMessageCountsOnly(t *testing.T) {
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	ctx := domain.WithAuthClaims(context.Background(), domain.AuthClaims{UserID: 2, CompanyID: 71, Role: domain.RoleOwner})
+	minSample := 2
+	ratio := func(denominator domain.MetricKey) *domain.MetricFormula {
+		return &domain.MetricFormula{Op: domain.MetricDivide,
+			Left: &domain.MetricFormula{Metric: domain.MetricMessagesOut}, Right: &domain.MetricFormula{Metric: denominator}}
+	}
+	constant := 5.0
+	for _, tc := range []struct {
+		name  string
+		input usecase.MetricPreviewInput
+		want  bool
+	}{
+		{"total", usecase.MetricPreviewInput{GroupBy: "employee", Metric: domain.MetricTotalMessages}, true},
+		{"filtered total", usecase.MetricPreviewInput{Metric: domain.MetricMessagesIn, Filters: &domain.MetricFilters{AccountIDs: []int64{17, 18}}}, true},
+		{"single account", usecase.MetricPreviewInput{Metric: domain.MetricMessagesOut, Filters: &domain.MetricFilters{AccountIDs: []int64{17}}}, false},
+		{"message ratio", usecase.MetricPreviewInput{GroupBy: "employee", Formula: ratio(domain.MetricMessagesIn),
+			Threshold: &domain.MetricThreshold{Op: domain.MetricGreaterThan, MinSample: &minSample}}, true},
+		{"mixed ratio", usecase.MetricPreviewInput{GroupBy: "employee", Formula: ratio(domain.MetricActiveChats),
+			Filters:   &domain.MetricFilters{EmployeeIDs: []int64{101}, MessageCountsOnly: true},
+			Threshold: &domain.MetricThreshold{Op: domain.MetricGreaterThan, MinSample: &minSample, SampleMetric: domain.MetricActiveChats}}, false},
+		{"constant", usecase.MetricPreviewInput{GroupBy: "employee", Formula: &domain.MetricFormula{Value: &constant}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			repo := &employeePreviewRepo{read: func(_ context.Context, _ int64, _, _ time.Time, filters domain.MetricFilters) (*domain.EmployeeMetricRows, error) {
+				called = true
+				if filters.MessageCountsOnly != tc.want {
+					t.Fatalf("MessageCountsOnly = %v, want %v", filters.MessageCountsOnly, tc.want)
+				}
+				return &domain.EmployeeMetricRows{}, nil
+			}}
+			tc.input.From, tc.input.To = day, day
+			if _, err := usecase.NewAccountDailyStatsUsecase(repo, nil).PreviewMetric(ctx, 71, tc.input); err != nil || !called {
+				t.Fatalf("employee query called = %v, err = %v", called, err)
+			}
+		})
+	}
+}
+
 func TestPreviewMetric_EmployeeSeriesAndAssignmentDetails(t *testing.T) {
 	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	ctx := domain.WithAuthClaims(context.Background(), domain.AuthClaims{UserID: 2, CompanyID: 71, Role: domain.RoleOwner})
@@ -291,7 +332,7 @@ func TestPreviewMetric_EmployeeSeriesAndAssignmentDetails(t *testing.T) {
 		Assignments: []domain.AssignmentMetrics{{AccountID: 17, EmployeeID: 101}},
 	}
 	repo := &employeePreviewRepo{read: func(ctx context.Context, id int64, from, to time.Time, filters domain.MetricFilters) (*domain.EmployeeMetricRows, error) {
-		if _, ok := ctx.Deadline(); !ok || id != 71 || from != day || to != day || len(filters.AccountIDs) != 1 || filters.AccountIDs[0] != 17 {
+		if _, ok := ctx.Deadline(); !ok || id != 71 || from != day || to != day || len(filters.AccountIDs) != 1 || filters.AccountIDs[0] != 17 || filters.MessageCountsOnly {
 			t.Fatalf("unexpected employee query: %d %v %v %+v", id, from, to, filters)
 		}
 		return rows, nil

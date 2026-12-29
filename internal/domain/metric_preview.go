@@ -198,6 +198,8 @@ type MetricFilters struct {
 	IncludeCurrentOverdue bool     `json:"-"`
 	IncludeCurrentChats   bool     `json:"-"`
 	IncludeMaxResponse    bool     `json:"-"`
+	// MessageCountsOnly requests only MessagesIn and MessagesOut without assignment details.
+	MessageCountsOnly bool `json:"-"`
 }
 
 // AssignmentMetrics counts events within the selected dates and [FromTime, ToTime).
