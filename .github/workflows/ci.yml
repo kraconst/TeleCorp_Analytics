@@ -13,6 +13,7 @@ jobs:
   build-and-test:
     runs-on: ubuntu-latest
 
+    timeout-minutes: 45
     services:
       postgres:
         image: postgres:16-alpine
@@ -28,9 +29,26 @@ jobs:
           --health-timeout 3s
           --health-retries 12
 
+      opensearch:
+        image: opensearchproject/opensearch:3.6.0
+        env:
+          discovery.type: single-node
+          DISABLE_INSTALL_DEMO_CONFIG: "true"
+          DISABLE_SECURITY_PLUGIN: "true"
+          OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+        ports:
+          - "127.0.0.1:9200:9200"
+        options: >-
+          --health-cmd "curl -fsS 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s'"
+          --health-interval 5s
+          --health-timeout 10s
+          --health-retries 24
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -49,42 +67,14 @@ jobs:
       - name: Run go vet
         run: go vet ./...
 
-      - name: Run Go tests with race detector and PostgreSQL
+      - name: Run Go tests with race detector, PostgreSQL and OpenSearch
         shell: bash
         env:
+          TEST_OPENSEARCH_URL: http://127.0.0.1:9200
           TEST_POSTGRES_DSN: postgres://telecorp_ci:telecorp_ci@127.0.0.1:5432/telecorp_ci?sslmode=disable
         run: |
           go test -race -count=1 -json ./... | tee go-test.json
-          python3 - <<'PY'
-          import json
-          import sys
-
-          package = "github.com/kraconst/GO_server/internal/storage/postgres"
-          required = {
-              "TestSeedMigrationRollbackPreservesCompanyData",
-              "TestAccountConstraintMigrationsScopeAndRepair",
-          }
-          passed, skipped = set(), set()
-          with open("go-test.json", encoding="utf-8") as results:
-              for line in results:
-                  event = json.loads(line)
-                  if event.get("Package") != package:
-                      continue
-                  action, test = event["Action"], event.get("Test")
-                  if action == "skip":
-                      skipped.add(test or package)
-                  elif action == "pass" and test:
-                      passed.add(test)
-
-          missing = required - passed
-          if skipped or missing:
-              for test in sorted(skipped):
-                  print(f"PostgreSQL test skipped: {test}", file=sys.stderr)
-              for test in sorted(missing):
-                  print(f"Required PostgreSQL test did not pass: {test}", file=sys.stderr)
-              sys.exit(1)
-          print("PostgreSQL regression tests passed with no skips in the storage package.")
-          PY
+          python3 .github/ci/check-go.py
 
       - name: Build Go packages
         run: go build ./...
@@ -93,10 +83,14 @@ jobs:
         run: docker compose config -q
 
       - name: Build Docker image
-        run: docker build .
+        run: docker build -t telecorp-ci:local .
+
+      - name: Check migrations
+        run: python3 .github/ci/migrations.py
 
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     defaults:
       run:
@@ -105,6 +99,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -130,3 +126,69 @@ jobs:
 
       - name: Run Playwright
         run: npm run e2e
+
+      - name: Test Slovnet and run browser smoke against Compose
+        working-directory: .
+        run: python3 .github/ci/stack.py
+
+  gitleaks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan incoming commits
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          # A new branch has no previous commit. Scan its entire history.
+          range="$HEAD_SHA"
+          if [[ "$BASE" != 0000000000000000000000000000000000000000 ]]; then
+            range="$BASE..$HEAD_SHA"
+          fi
+          docker run --rm --network none -v "$GITHUB_WORKSPACE:/src:ro" \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/src \
+            zricethezav/gitleaks:v8.24.3 git --redact --ignore-gitleaks-allow --log-opts="$range" /src
+
+  npm-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '^24.15.0'
+      - run: npm audit --audit-level=high
+        working-directory: frontend
+
+  pip-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pip-audit==2.10.0
+      - run: pip-audit --strict -r services/slovnet/requirements.txt
+
+  govulncheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go version
+      - run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+      - run: govulncheck ./...

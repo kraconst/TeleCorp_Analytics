@@ -36,7 +36,7 @@ Caddy раздаёт `frontend/dist` и передаёт `/api/*` в Go. При 
 
 ### Go на хосте
 
-Нужны Go 1.26.5 или совместимая более новая версия и PostgreSQL 16. Передайте параметры из `.env` через окружение процесса. Сервер сам файл не загружает. Запускайте из корня, чтобы были доступны SQL-файлы. Для AI и эмбеддингов отдельно запустите [Slovnet](#псевдонимизация-перед-обращением-к-моделям).
+Нужны Go версии не ниже указанной в [go.mod](go.mod) и PostgreSQL 16. Передайте параметры из `.env` через окружение процесса. Сервер сам файл не загружает. Запускайте из корня, чтобы были доступны SQL-файлы. Для AI и эмбеддингов отдельно запустите [Slovnet](#псевдонимизация-перед-обращением-к-моделям).
 
 ```bash
 docker compose up -d --wait postgres
@@ -203,6 +203,27 @@ go run ./cmd/telegram-dev -qr
 `TELEGRAM_SESSION_PATH` необязательна: по умолчанию используется
 `./var/telegram/<номер без плюса>.session` (или `account-a.session` для `-qr`). Для каждого аккаунта нужен свой файл.
 `-limit` принимает значения от 1 до 100 (по умолчанию 20).
+
+## Проверки CI
+
+[GitHub Actions](.github/workflows/ci.yml) запускает проверки для pull request и при push в `main`. CI проверяет Go с детектором гонок, PostgreSQL и OpenSearch, собирает и тестирует фронтенд, ищет секреты и известные уязвимости зависимостей Go, npm и Python. Автоматического деплоя нет. Тесты не обращаются к боевым сервисам Telegram и AI.
+
+Для локального запуска используйте чистую копию репозитория без `.env` и рабочих ключей. Выполняйте команды из корня в Bash с Python 3, Docker Compose и Node.js. Для Go-тестов сначала задайте `TEST_POSTGRES_DSN` и `TEST_OPENSEARCH_URL` для одноразовых сервисов из workflow. Скрипт проверит, что обязательные тесты прошли и в обоих пакетах нет пропусков.
+
+```bash
+set -eo pipefail
+go test -race -count=1 -json ./... | tee go-test.json
+python3 .github/ci/check-go.py
+```
+
+Проверки миграций, восстановления из резервной копии и отката используют временный PostgreSQL. Отдельный проект Compose запускает приложение, Slovnet и Caddy для проверки распознавания сущностей и входа через браузер.
+
+```bash
+docker build -t telecorp-ci:local .
+python3 .github/ci/migrations.py
+( cd frontend && npm ci && npm run build && npx playwright install --with-deps chromium )
+python3 .github/ci/stack.py
+```
 
 ## Как вносить изменения
 
