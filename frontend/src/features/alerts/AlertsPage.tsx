@@ -35,7 +35,7 @@ function AlertCard({
   return (
     <article className="rounded-xl border border-stone-200 bg-white p-4 transition-colors hover:border-stone-300">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
-        <span className={`mt-0.5 rounded-lg border p-2 ${type.className}`}>
+        <span className={`mt-0.5 shrink-0 self-start rounded-lg border p-2 ${type.className}`}>
           <AlertTriangle className="size-4" />
         </span>
         <div className="min-w-0 flex-1">
@@ -48,7 +48,7 @@ function AlertCard({
               </Badge>
             )}
           </div>
-          <h2 className="mt-2 text-sm font-medium text-stone-900">
+          <h2 className="mt-2 text-sm font-medium text-stone-900 [overflow-wrap:anywhere]">
             {chat ? contactDisplayName(chat) : `Чат #${alert.chat_id}`}
           </h2>
           <p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-stone-500 [overflow-wrap:anywhere]">{alert.rule_condition || type.description}</p>
@@ -57,7 +57,7 @@ function AlertCard({
               <Clock3 className="size-4" /> {formatRelativeTime(resolvedAt ?? alert.created_at, now)}
             </span>
             {chat && (
-              <span>
+              <span className="[overflow-wrap:anywhere]">
                 {chat.employee?.name || chat.account?.employee_name || 'Сотрудник не найден'} ·{' '}
                 {displayUsername(chat.account?.username)}
               </span>

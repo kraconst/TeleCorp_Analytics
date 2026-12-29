@@ -136,7 +136,10 @@ export function AppShell() {
         <div className="border-t border-stone-200 p-3">
           <button
             className="flex h-9 w-full cursor-pointer items-center gap-3 rounded-lg px-3 text-left text-sm text-stone-500 transition-colors hover:bg-stone-100 hover:text-stone-900"
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => {
+              setMobileOpen(false);
+              setSettingsOpen(true);
+            }}
             title="Настройки компании"
           >
             <Settings className="size-[18px]" />
@@ -153,11 +156,11 @@ export function AppShell() {
 
   return (
     <div className="flex h-dvh overflow-hidden bg-[#f7f7f5] text-stone-800">
-      <aside className="relative hidden w-60 shrink-0 flex-col border-r border-stone-200 bg-white md:flex">
+      <aside className="relative hidden w-60 shrink-0 flex-col border-r border-stone-200 bg-white lg:flex">
         {navigationContent}
       </aside>
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 bg-stone-950/30 md:hidden" onClick={() => setMobileOpen(false)}>
+        <div className="fixed inset-0 z-50 bg-stone-950/30 lg:hidden" onClick={() => setMobileOpen(false)}>
           <aside className="flex h-full w-72 flex-col bg-white shadow-xl" onClick={(event) => event.stopPropagation()}>
             <button className="absolute right-3 top-4 z-10 rounded-lg p-2 text-stone-500" onClick={() => setMobileOpen(false)} aria-label="Закрыть меню"><X className="size-[18px]" /></button>
             {navigationContent}
@@ -167,7 +170,7 @@ export function AppShell() {
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-stone-200 bg-white px-4 lg:px-6">
           <div className="flex min-w-0 items-center gap-3">
-            <Button variant="ghost" size="icon" className="md:hidden" onClick={() => setMobileOpen(true)} aria-label="Открыть меню"><Menu className="size-[18px]" /></Button>
+            <Button variant="ghost" size="icon" className="lg:hidden" onClick={() => setMobileOpen(true)} aria-label="Открыть меню"><Menu className="size-[18px]" /></Button>
             <div className="min-w-0">
               <h1 className="truncate font-display text-sm font-medium text-stone-900 sm:text-base">{pageTitles[location.pathname] ?? 'TeleCorp Analytics'}</h1>
               <p className="hidden truncate text-xs text-stone-500 sm:block">{company.data?.name ?? `Компания #${session.companyId}`}</p>
@@ -183,7 +186,7 @@ export function AppShell() {
                 {authUser.role === 'owner' && (
                   <OnboardingLauncher key={`${authUser.company_id}:${authUser.id}`} owner={authUser} />
                 )}
-                <div className="hidden items-center gap-2 rounded-lg border border-stone-200 bg-stone-50 px-3 py-1.5 sm:flex">
+                <div className="hidden items-center gap-2 rounded-lg border border-stone-200 bg-stone-50 px-3 py-1.5 md:flex">
                   <span className="max-w-44 truncate text-xs font-medium text-stone-700">
                     {authUser.email}
                   </span>

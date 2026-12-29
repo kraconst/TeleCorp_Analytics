@@ -361,6 +361,43 @@ test('dashboard overdue KPI opens the matching chat filter', async ({ page }) =>
   await expect(page.getByRole('heading', { name: 'Алексей Смирнов', exact: true })).toBeVisible();
 });
 
+for (const width of [390, 768, 1440]) {
+  test(`owner navigation and alert cards fit at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.addInitScript(() => localStorage.setItem('telecorp.auth-token.v1', 'owner-token'));
+    await mockBackend(page);
+    await page.route('**/api/me', (route) => fulfill(route, {
+      user: { id: 3, company_id: 1, role: 'owner', employee_id: 3, email: 'department.owner@example.invalid' },
+      company: { id: 1, name: 'ООО «Север»', timezone: 'Europe/Moscow', no_reply_threshold: 7_200_000_000_000 },
+    }));
+    const name = 'Контакт'.repeat(10);
+    await page.route('**/api/contacts?*', (route) => fulfill(route, [
+      { id: 1, company_id: 1, telegram_user_id: 101, name, username: 'client' },
+    ]));
+    await page.goto('/chats');
+    const title = page.getByRole('heading', { name: 'Рабочая зона чатов' });
+    await expect(title).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    expect(await title.evaluate(e => e.scrollWidth <= e.clientWidth)).toBe(true);
+    if (width < 1024) await page.getByRole('button', { name: 'Открыть меню' }).click();
+    await page.getByRole('link', { name: /Алерты/ }).click();
+    const card = page.getByRole('article').filter({ hasText: name });
+    await expect(card).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Закрыть меню' })).toBeHidden();
+    expect(await card.evaluate(e => e.scrollWidth <= e.clientWidth)).toBe(true);
+    const icon = card.locator('span').filter({ has: page.locator('svg.lucide-triangle-alert') });
+    expect(await icon.evaluate(e => e.clientWidth === e.clientHeight)).toBe(true);
+
+    if (width < 1024) await page.getByRole('button', { name: 'Открыть меню' }).click();
+    await page.getByRole('link', { name: 'Сотрудники' }).click();
+    for (const text of ['Анна Ковалёва', 'Старший менеджер', 'Олег Соколов', 'Менеджер поддержки']) {
+      const field = page.getByText(text, { exact: true });
+      await expect(field).toBeVisible();
+      expect(await field.evaluate(e => e.scrollWidth <= e.clientWidth)).toBe(true);
+    }
+  });
+}
+
 test('mobile keeps list, message stream and details drawer usable', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await mockBackend(page);
