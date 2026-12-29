@@ -77,6 +77,29 @@ func NewSlovnet(baseURL string, timeout time.Duration) (*Slovnet, error) {
 	}, nil
 }
 
+// CheckSummaryReady checks the local service without sending any chat data.
+func (s *Slovnet) CheckSummaryReady(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+	endpoint := strings.TrimSuffix(s.endpoint, "/recognize") + "/health"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return errNER
+	}
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return withInterruptCause(classifyTransportError(ctx, err))
+	}
+	defer resp.Body.Close()
+	if code := resp.StatusCode; code == http.StatusTooManyRequests || (code >= 500 && code <= 599) {
+		return statusError(resp, time.Now())
+	}
+	if resp.StatusCode != http.StatusOK {
+		return errNER
+	}
+	return nil
+}
+
 func (s *Slovnet) Recognize(ctx context.Context, texts []string) ([][]Entity, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()

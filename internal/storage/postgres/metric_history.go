@@ -37,8 +37,8 @@ const eventHistorySQL = metricEligibleEventsSQL + `
     SELECT 1 FROM alerts a
     WHERE a.company_id = b.id AND a.chat_id = e.chat_id
       AND a.type <> 'personal_chat' AND a.type = ANY($10)
-      AND a.created_at >= e.day::timestamp AT TIME ZONE b.timezone
-      AND a.created_at < (e.day + 1)::timestamp AT TIME ZONE b.timezone
+      AND a.created_at >= b.start_at AND a.created_at < b.end_at
+      AND (a.created_at AT TIME ZONE b.timezone)::date = e.day
  )
  GROUP BY e.day ORDER BY e.day`
 

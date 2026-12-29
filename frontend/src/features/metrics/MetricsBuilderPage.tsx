@@ -26,6 +26,7 @@ function Card({ widget, company, options, edit, remove }: {
   const data = useQuery({
     queryKey: ['analytics', 'widget', company, widget.query],
     queryFn: ({ signal }) => calculate(company, widget.query, signal),
+    staleTime: 0,
     retry: false,
   });
   return (
@@ -38,7 +39,7 @@ function Card({ widget, company, options, edit, remove }: {
       )}
       <div className="mt-1 mb-4 min-w-0 flex-1">
         {data.isError ? <ErrorState description={data.error.message} onRetry={() => void data.refetch()} />
-          : data.data ? <MetricResult draft={widget} result={data.data} options={options} /> : <LoadingState />}
+          : data.data && data.fetchStatus === 'idle' ? <MetricResult draft={widget} result={data.data} options={options} /> : <LoadingState />}
       </div>
       <div className="flex flex-wrap justify-end gap-1 border-t border-stone-100 pt-3">
         <Button size="sm" variant="ghost" onClick={edit}><Pencil className="size-3.5" />Изменить</Button>

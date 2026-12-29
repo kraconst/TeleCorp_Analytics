@@ -54,7 +54,8 @@ const effectiveAccountDailyStatsCTE = `
 		FROM working_chats wc
 		JOIN messages m ON m.chat_id = wc.id
 		WHERE ($4::bigint IS NULL OR wc.account_id = $4)
-		  AND m.sent_at >= (($2::date - 30)::timestamp AT TIME ZONE wc.timezone)
+		  AND m.sent_at >= (($2::date - 31)::timestamp AT TIME ZONE wc.timezone)
+		  AND (m.sent_at AT TIME ZONE wc.timezone)::date >= $2::date - 30
 		  AND m.sent_at < (($3::date + 1)::timestamp AT TIME ZONE wc.timezone)
 	), ` + responseDurationsCTE + `, message_days AS (
 		SELECT mc.account_id, mc.day,

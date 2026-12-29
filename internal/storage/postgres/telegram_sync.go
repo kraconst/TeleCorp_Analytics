@@ -127,7 +127,10 @@ func (s *TelegramSyncStorage) ImportDialog(ctx context.Context, companyID, accou
 	}
 	if inserted > 0 {
 		if s.summaryQueue {
-			if err := enqueueSummaryLocked(ctx, tx, companyID, chatID); err != nil {
+			queueCtx, cancel := context.WithTimeout(ctx, summaryEnqueueTimeout)
+			err := enqueueSummaryLocked(queueCtx, tx, companyID, chatID)
+			cancel()
+			if err != nil {
 				return result, err
 			}
 		}
@@ -290,7 +293,7 @@ func importTelegramMessages(ctx context.Context, tx *sqlx.Tx, companyID, account
 		}
 	}
 	if len(days) > 0 {
-		if err := refreshAccountDailyMetrics(ctx, tx, accountID, days, location); err != nil {
+		if err := refreshAccountDailyMetrics(ctx, tx, accountID, chatID, days, location); err != nil {
 			return 0, time.Time{}, err
 		}
 	}
@@ -311,46 +314,58 @@ func enqueueSearchMessage(ctx context.Context, tx *sqlx.Tx, companyID, messageID
 	return nil
 }
 
-func refreshAccountDailyMetrics(ctx context.Context, tx *sqlx.Tx, accountID int64, days []string, location *time.Location) error {
-	minDay, err := time.ParseInLocation(time.DateOnly, days[0], location)
-	if err != nil {
-		return fmt.Errorf("parse min stats day: %w", err)
-	}
-	maxDay, err := time.ParseInLocation(time.DateOnly, days[len(days)-1], location)
-	if err != nil {
-		return fmt.Errorf("parse max stats day: %w", err)
-	}
-	// Bound lower scan window to 30 days before the earliest affected day so cross-day bursts are captured
-	// without scanning years of historical messages on every sync.
-	windowStart := minDay.AddDate(0, 0, -30).UTC()
-	windowEnd := maxDay.AddDate(0, 0, 1).UTC()
+func refreshAccountDailyMetrics(ctx context.Context, tx *sqlx.Tx, accountID, chatID int64, days []string, location *time.Location) error {
+	// Backfills can change the first subsequent reply in this chat. Later
+	// replies start independent bursts. Probe once per changed day and only
+	// extend the account-wide scan when a reply actually exists.
 	const query = `
-		WITH message_context AS (
+		WITH changed AS (
+			SELECT unnest(string_to_array($3, ',')::date[]) AS day
+		), affected AS (
+			SELECT day FROM changed
+			UNION
+			SELECT reply.day FROM changed d
+			CROSS JOIN LATERAL (
+				SELECT (m.sent_at AT TIME ZONE $4)::date AS day
+				FROM messages m
+				WHERE m.chat_id = $2 AND m.direction = 'out'
+				  AND m.sent_at >= (d.day::timestamp AT TIME ZONE $4)
+				  AND m.sent_at < ((d.day + 31)::timestamp AT TIME ZONE $4)
+				  AND (m.sent_at AT TIME ZONE $4)::date BETWEEN d.day + 1 AND d.day + 30
+				ORDER BY m.sent_at LIMIT 1
+			) reply
+		), message_context AS (
 			SELECT c.account_id, m.chat_id, m.telegram_message_id, m.direction, m.sent_at,
 			       (m.sent_at AT TIME ZONE $4)::date AS day
 			FROM messages m
 			JOIN chats c ON c.id = m.chat_id
 			WHERE c.account_id = $1
-			  AND m.sent_at >= $2
-			  AND m.sent_at < $3
+			  AND m.sent_at >= (((SELECT MIN(day) FROM affected) - 31)::timestamp AT TIME ZONE $4)
+			  AND m.sent_at < (((SELECT MAX(day) FROM affected) + 1)::timestamp AT TIME ZONE $4)
+			  AND (m.sent_at AT TIME ZONE $4)::date >= (SELECT MIN(day) FROM affected) - 30
 		), ` + responseDurationsCTE + `, day_metrics AS (
 			SELECT
 				cm.day,
+				cm.day IN (SELECT day FROM changed) AS imported,
+				COUNT(*) FILTER (WHERE cm.direction = 'in') AS messages_in,
+				COUNT(*) FILTER (WHERE cm.direction = 'out') AS messages_out,
 				COUNT(DISTINCT cm.chat_id) AS active_chats,
 				COALESCE(AVG(EXTRACT(EPOCH FROM cm.duration) * 1000000000), 0)::BIGINT AS avg_response_time,
 				COUNT(cm.duration) AS response_count
 			FROM responses cm
-			WHERE cm.day = ANY(string_to_array($5, ',')::date[])
+			WHERE cm.day IN (SELECT day FROM affected)
 			GROUP BY cm.day
 		)
 		UPDATE account_daily_stats ads
-		SET active_chats = dm.active_chats,
+		SET active_chats = CASE WHEN dm.imported THEN dm.active_chats ELSE ads.active_chats END,
 		    avg_response_time = dm.avg_response_time,
 		    response_count = dm.response_count
 		FROM day_metrics dm
 		WHERE ads.account_id = $1 AND ads.day = dm.day
+		  -- Preserve legacy aggregates when a later reply has only partial history.
+		  AND (dm.imported OR (ads.messages_in = dm.messages_in AND ads.messages_out = dm.messages_out))
 	`
-	if _, err := tx.ExecContext(ctx, query, accountID, windowStart, windowEnd, location.String(), strings.Join(days, ",")); err != nil {
+	if _, err := tx.ExecContext(ctx, query, accountID, chatID, strings.Join(days, ","), location.String()); err != nil {
 		return mapPgError(fmt.Errorf("refresh account daily metrics: %w", err))
 	}
 	return nil

@@ -25,6 +25,47 @@ func migrateSummaryQueue(t *testing.T, ctx context.Context, db *sqlx.DB, directi
 	}
 }
 
+func TestSummaryQueueBlockedImportRollback(t *testing.T) {
+	ctx, db := newTelegramSyncTestDB(t)
+	migrateSummaryQueue(t, ctx, db, "up")
+	repo := postgres.NewTelegramSyncStorage(db)
+	repo.EnableSummaryQueue()
+	dialog := usecase.TelegramDialog{TelegramUserID: 100, Name: "Contact"}
+	msg := domain.Message{TelegramMessageID: 1, Direction: domain.MessageDirectionIn, SentAt: time.Unix(1800000000, 0).UTC()}
+	first, err := repo.ImportDialog(ctx, 1, 10, dialog, []domain.Message{msg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.BeginTxx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var revision int64
+	if err := tx.GetContext(ctx, &revision, `SELECT revision FROM summary_jobs WHERE company_id=1 AND chat_id=$1 FOR UPDATE`, first.ChatID); err != nil {
+		t.Fatal(err)
+	}
+	msg.TelegramMessageID++
+	msg.SentAt = msg.SentAt.Add(time.Second)
+	guard, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err = repo.ImportDialog(guard, 1, 10, dialog, []domain.Message{msg})
+	if !errors.Is(err, context.DeadlineExceeded) || guard.Err() != nil || time.Since(start) > 6*time.Second {
+		t.Fatalf("blocked queue after %s: %v", time.Since(start), err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	var intact bool
+	if err := db.GetContext(ctx, &intact, `
+		SELECT revision = $2 AND (SELECT COUNT(*) FROM messages WHERE chat_id=$1)=1
+			AND (SELECT SUM(messages_in) FROM account_daily_stats WHERE account_id=10)=1
+		FROM summary_jobs WHERE company_id=1 AND chat_id=$1`, first.ChatID, revision); err != nil || !intact {
+		t.Fatalf("import leaked through rollback: %v, %v", intact, err)
+	}
+}
+
 func TestSummaryQueueImportAndMigration(t *testing.T) {
 	ctx, db := newTelegramSyncTestDB(t)
 	syncRepo := postgres.NewTelegramSyncStorage(db)

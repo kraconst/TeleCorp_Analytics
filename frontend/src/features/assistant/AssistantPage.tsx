@@ -138,6 +138,7 @@ function AssistantDialog({ owner, companyId }: { owner: string; companyId: numbe
     loadAssistantHistory(owner).length ? 'checking' : 'ready',
   );
   const [draft, setDraft] = useState('');
+  const [historyReset, setHistoryReset] = useState(false);
   // The question without an answer yet: it is being processed, or it failed and can be repeated.
   const [current, setCurrent] = useState<{ question: string; error: string | null } | null>(null);
   const request = useRef<AbortController | null>(null);
@@ -195,6 +196,7 @@ function AssistantDialog({ owner, companyId }: { owner: string; companyId: numbe
     const controller = new AbortController();
     const generation = assistantHistoryGeneration();
     request.current = controller;
+    setHistoryReset(false);
     setCurrent({ question, error: null });
     field.current?.focus();
     try {
@@ -220,7 +222,12 @@ function AssistantDialog({ owner, companyId }: { owner: string; companyId: numbe
       if (generation !== assistantHistoryGeneration()) return;
       const next = limitExchanges([...history, { id: nextId, question, answer, chats, degraded, history_truncated }]);
       setExchanges(next);
-      saveAssistantHistory(owner, next);
+      if (next.length) saveAssistantHistory(owner, next);
+      else {
+        clearAssistantHistory();
+        setHistoryReset(true);
+        setDraft((draft) => draft || question);
+      }
     } catch (error) {
       if (controller.signal.aborted) return;
       setCurrent({ question, error: assistantErrorText(error) });
@@ -280,6 +287,9 @@ function AssistantDialog({ owner, companyId }: { owner: string; companyId: numbe
 
   return (
     <section className="flex h-full min-h-0 flex-col" aria-label="Диалог с AI-помощником">
+      {historyReset && <p role="status" className="p-4 text-sm text-amber-800">
+        В диалоге слишком много чатов для проверки доступа. История очищена. Повторите вопрос в новом диалоге.
+      </p>}
       <div
         ref={feed}
         role="log"

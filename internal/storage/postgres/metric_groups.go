@@ -12,13 +12,7 @@ import (
 // response times before filtering by the assignment at each event's timestamp.
 // $11 selects the alerts stream. $12 is an optional group key for source chats.
 // $13 adds the current working-chat population, including silent chats.
-const metricEligibleEventsSQL = `
- WITH bounds AS (
-    SELECT id, timezone, no_reply_threshold,
-           $2::date::timestamp AT TIME ZONE timezone AS start_at,
-           ($3::date + 1)::timestamp AT TIME ZONE timezone AS end_at
-    FROM companies WHERE id = $1
- ), working AS MATERIALIZED (
+const metricEligibleEventsSQL = metricBoundsSQL + `, working AS MATERIALIZED (
     SELECT c.id, c.contact_id, c.status, a.id AS account_id,
            COALESCE(NULLIF(a.username, ''), a.phone) AS account_label,
            c.last_message_at, c.awaiting_reply_since, b.no_reply_threshold,
@@ -44,7 +38,8 @@ const metricEligibleEventsSQL = `
            (m.sent_at AT TIME ZONE w.timezone)::date AS day
     FROM working w JOIN messages m ON m.chat_id = w.id
     WHERE NOT $11 AND w.matches_filter
-      AND m.sent_at >= (($2::date - 30)::timestamp AT TIME ZONE w.timezone)
+      AND m.sent_at >= (($2::date - 31)::timestamp AT TIME ZONE w.timezone)
+      AND (m.sent_at AT TIME ZONE w.timezone)::date >= $2::date - 30
       AND m.sent_at < w.end_at
       AND (COALESCE(cardinality($4::bigint[]), 0) = 0 OR w.account_id = ANY($4))
  ), ` + responseDurationsCTE + `, events AS (

@@ -390,6 +390,35 @@ func TestEmbed_ProtectsBeforeTruncationAndFailsClosed(t *testing.T) {
 	}
 }
 
+func TestEmbedQuerySinglePass(t *testing.T) {
+	want := testVector(1, 2)
+	s := newStubServer(t, respondWith(http.StatusOK, embeddingsBody(t, datum(0, want)), nil))
+	c := newTestEmbeddingClient(t, s.srv.URL, "bge-m3", 2, testTimeout)
+	calls := 0
+	c.SetRecognizer(assistantRecognizer(func(_ context.Context, texts []string) ([][]Entity, error) {
+		calls++
+		if len(texts) != 1 || !strings.HasPrefix(texts[0], "Тула") {
+			t.Fatal("expected one original query")
+		}
+		return [][]Entity{{{End: len("Тула"), Kind: "LOCATION"}}}, nil
+	}))
+	vector, hidden, err := c.EmbedQuery(t.Context(), "Тула!")
+	if err != nil || !hidden || vector != nil || calls != 1 || s.calls.Load() != 0 {
+		t.Fatalf("entity only: hidden=%v, NER=%d, provider=%d, err=%v", hidden, calls, s.calls.Load(), err)
+	}
+	vector, hidden, err = c.EmbedQuery(t.Context(), "Тула доставка")
+	if err != nil || hidden || !reflect.DeepEqual(vector, want) || calls != 2 || s.calls.Load() != 1 {
+		t.Fatalf("mixed query: hidden=%v, NER=%d, provider=%d, err=%v", hidden, calls, s.calls.Load(), err)
+	}
+	var sent embeddingRequest
+	if err := json.Unmarshal(s.lastRequest(t).Body, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(sent.Input, []string{"[LOCATION] доставка"}) {
+		t.Error("expected protected query")
+	}
+}
+
 func TestEmbeddingQueryRedacted(t *testing.T) {
 	s := newStubServer(t, respondWith(http.StatusOK, embeddingsBody(t), nil))
 	c := newTestEmbeddingClient(t, s.srv.URL, "bge-m3", 2, testTimeout)

@@ -155,10 +155,31 @@ func (c *EmbeddingClient) EmbeddingQueryRedacted(ctx context.Context, query stri
 	if err != nil {
 		return false, err
 	}
-	rest := embeddingMarker.ReplaceAllString(inputs[0], "")
-	return rest != inputs[0] && !strings.ContainsFunc(rest, func(r rune) bool {
+	return onlyEmbeddingMarkers(inputs[0]), nil
+}
+
+func onlyEmbeddingMarkers(input string) bool {
+	rest := embeddingMarker.ReplaceAllString(input, "")
+	return rest != input && !strings.ContainsFunc(rest, func(r rune) bool {
 		return unicode.IsLetter(r) || unicode.IsNumber(r)
-	}), nil
+	})
+}
+
+// EmbedQuery проверяет и отправляет одну и ту же защищённую строку.
+// Если остались лишь заменители и разделители, модель не вызывается.
+func (c *EmbeddingClient) EmbedQuery(ctx context.Context, query string) (vector []float32, redacted bool, err error) {
+	inputs, err := c.protectInputs(ctx, []string{query})
+	if err != nil {
+		return nil, false, err
+	}
+	if onlyEmbeddingMarkers(inputs[0]) {
+		return nil, true, nil
+	}
+	vectors, err := c.embedProtected(ctx, inputs)
+	if err != nil {
+		return nil, false, err
+	}
+	return vectors[0], false, nil
 }
 
 // Embed возвращает по одному вектору на каждый текст в порядке входа.
@@ -179,6 +200,10 @@ func (c *EmbeddingClient) Embed(ctx context.Context, texts []string) ([][]float3
 	if err != nil {
 		return nil, err
 	}
+	return c.embedProtected(ctx, inputs)
+}
+
+func (c *EmbeddingClient) embedProtected(ctx context.Context, inputs []string) ([][]float32, error) {
 	for i, input := range inputs {
 		if input == "" {
 			return nil, fmt.Errorf("%w: ai embeddings: input %d is empty", domain.ErrValidation, i)
@@ -218,7 +243,7 @@ func (c *EmbeddingClient) Embed(ctx context.Context, texts []string) ([][]float3
 	if len(body) > maxEmbeddingResponseBytes {
 		return nil, fmt.Errorf("%w: ai embeddings: response exceeds %d bytes", domain.ErrBadGateway, maxEmbeddingResponseBytes)
 	}
-	return parseEmbeddings(body, len(texts), c.dimensions)
+	return parseEmbeddings(body, len(inputs), c.dimensions)
 }
 
 // parseEmbeddings разбирает ответ и упорядочивает векторы по data[].index.

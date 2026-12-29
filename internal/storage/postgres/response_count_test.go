@@ -107,6 +107,47 @@ func TestResponseCountLegacyAveragePostgres(t *testing.T) {
 	}
 }
 
+func TestResponseCountReverseImportPostgres(t *testing.T) {
+	ctx, db := newTagTestDB(t)
+	sync := postgres.NewTelegramSyncStorage(db)
+	dialog := usecase.TelegramDialog{TelegramUserID: 10001, Name: "Own client"}
+	reply := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	for _, msg := range []domain.Message{
+		{TelegramMessageID: 2, Direction: domain.MessageDirectionOut, SentAt: reply},
+		{TelegramMessageID: 1, Direction: domain.MessageDirectionIn, SentAt: reply.AddDate(0, 0, -30)},
+	} {
+		if _, err := sync.ImportDialog(ctx, 1, 10, dialog, []domain.Message{msg}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := postgres.NewAccountDailyStatsStorage(db).GetByAccountAndDateRange(ctx, 1, 10, reply, reply)
+	if err != nil || len(rows) != 1 || rows[0].ResponseCount != 1 || rows[0].AvgResponseTime != 30*24*time.Hour ||
+		rows[0].MessagesIn != 0 || rows[0].MessagesOut != 1 {
+		t.Fatalf("reply after backfill: %+v, %v", rows, err)
+	}
+}
+
+func TestResponseBackfillPreservesPartialHistoryPostgres(t *testing.T) {
+	ctx, db := newTagTestDB(t)
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO messages(chat_id, telegram_message_id, direction, sent_at)
+		VALUES (301, 2, 'out', '2026-12-02T12:00Z');
+		INSERT INTO account_daily_stats(account_id, day, messages_in, messages_out, active_chats, response_count, avg_response_time)
+		VALUES (10, '2026-12-02', 4, 2, 3, 2, 60000000000)`); err != nil {
+		t.Fatal(err)
+	}
+	dialog := usecase.TelegramDialog{TelegramUserID: 10001, Name: "Own client"}
+	reply := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	messages := []domain.Message{{TelegramMessageID: 1, Direction: domain.MessageDirectionIn, SentAt: reply.AddDate(0, 0, -1)}}
+	if _, err := postgres.NewTelegramSyncStorage(db).ImportDialog(ctx, 1, 10, dialog, messages); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := postgres.NewAccountDailyStatsStorage(db).GetByAccountAndDateRange(ctx, 1, 10, reply, reply)
+	if err != nil || len(rows) != 1 || rows[0].ResponseCount != 2 || rows[0].AvgResponseTime != time.Minute || rows[0].ActiveChats != 3 {
+		t.Fatalf("legacy aggregates after backfill: %+v, %v", rows, err)
+	}
+}
+
 func TestResponseCountPerReplyWindowPostgres(t *testing.T) {
 	ctx, db := newTagTestDB(t)
 	stats := postgres.NewAccountDailyStatsStorage(db)

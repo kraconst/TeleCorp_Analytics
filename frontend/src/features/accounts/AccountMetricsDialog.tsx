@@ -60,6 +60,7 @@ export function AccountMetricsDialog({
     queryKey: ['analytics', 'assignments', companyId, account?.id, from, to],
     queryFn: ({ signal }) => getAssignmentMetrics(companyId, account?.id ?? 0, { from, to }, signal),
     enabled,
+    staleTime: 0,
     retry: false,
   });
   const periods = history.data ?? [];
@@ -129,7 +130,7 @@ export function AccountMetricsDialog({
 
         {!validRange ? (
           <ErrorState description="Укажите корректный период: дата начала не должна быть позже даты окончания." />
-        ) : query.isLoading || (showAssignments && (history.isFetching || company.isLoading)) ? (
+        ) : query.fetchStatus !== 'idle' || (showAssignments && company.isLoading) ? (
           <LoadingState label="Загружаем метрики аккаунта…" />
         ) : showAssignments && company.isError ? (
           <ErrorState description={company.error.message} onRetry={() => void company.refetch()} />

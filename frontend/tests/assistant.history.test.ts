@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ASSISTANT_HISTORY_STORAGE_KEY,
   MAX_STORED_CHARS,
+  MAX_HISTORY_SOURCES,
   MAX_STORED_EXCHANGES,
   assistantOwnerKey,
   clearAssistantHistory,
@@ -69,6 +70,18 @@ describe('assistant history', () => {
 
   const valid = { version: 2, owner: OWNER, exchanges: [exchange(0)] };
   const card = exchange(0).chats[0];
+  it('resets all dependent replies when unique sources exceed the access-check limit', () => {
+    const ids = Array.from({ length: MAX_HISTORY_SOURCES }, (_, i) => i + 1);
+    const first = exchange(0, { inheritedChatIds: ids });
+    const followUp = exchange(1, { chats: [] });
+    expect(limitExchanges([first, followUp])).toEqual([first, followUp]);
+    const overflow = [first, exchange(2, { chats: [{ ...card, id: ids.length + 1 }] }), followUp];
+    expect(limitExchanges(overflow)).toEqual([]);
+    sessionStorage.setItem(ASSISTANT_HISTORY_STORAGE_KEY, JSON.stringify({ ...valid, exchanges: overflow }));
+    expect(loadAssistantHistory(OWNER)).toEqual([]);
+    expect(stored()).toBeNull();
+  });
+
   it.each([
     ['invalid JSON', '{'],
     ['null', 'null'],

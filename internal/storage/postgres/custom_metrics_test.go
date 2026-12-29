@@ -37,6 +37,43 @@ func TestEmployeeMessageCountsRepeatedMidnightPostgres(t *testing.T) {
 	}
 }
 
+func TestMetricsFirstMidnightAssignmentPostgres(t *testing.T) {
+	ctx, db := newTagTestDB(t)
+	if _, err := db.ExecContext(ctx, `
+		UPDATE companies SET timezone = 'America/Havana' WHERE id = 1;
+		INSERT INTO account_assignments (account_id, employee_id, from_time, to_time)
+			VALUES (10, 1, '2020-10-30T00:00Z', '2020-11-01T04:45Z');
+		INSERT INTO messages (chat_id, telegram_message_id, direction, sent_at)
+			VALUES (301, 1, 'in', '2020-11-01T04:15Z');
+		INSERT INTO alerts (company_id, chat_id, type, created_at)
+			VALUES (1, 301, 'urgent', '2020-11-01T04:15Z')`); err != nil {
+		t.Fatal(err)
+	}
+	stats := postgres.NewAccountDailyStatsStorage(db)
+	day := time.Date(2020, 11, 1, 0, 0, 0, 0, time.UTC)
+	f := domain.MetricFilters{AlertTypes: []string{"urgent"}}
+	for _, countsOnly := range []bool{true, false} {
+		f.MessageCountsOnly = countsOnly
+		rows, err := stats.GetEmployeeMetrics(ctx, 1, day, day, f)
+		if err != nil || len(rows.Employees) != 1 || rows.Total.MessagesIn != 1 || (!countsOnly && rows.Total.NewContacts != 1) {
+			t.Fatalf("first midnight (countsOnly=%t): %+v, %v", countsOnly, rows, err)
+		}
+	}
+	history, err := stats.GetMetricHistory(ctx, 1, day, day, "employee", f, false)
+	if err != nil || history["2020-11-01"].MessagesIn != 1 || history["2020-11-01"].NewContacts != 1 {
+		t.Fatalf("filtered history: %+v, %v", history, err)
+	}
+	history, err = stats.GetMetricHistory(ctx, 1, day.AddDate(0, 0, -1), day, "alert_type", f, true)
+	if err != nil || len(history) != 1 || history["2020-11-01"].AlertsCount != 1 {
+		t.Fatalf("alert history: %+v, %v", history, err)
+	}
+	prev := day.AddDate(0, 0, -1)
+	history, err = stats.GetMetricHistory(ctx, 1, prev, prev, "alert_type", f, true)
+	if err != nil || len(history) != 0 {
+		t.Fatalf("previous day: %+v, %v", history, err)
+	}
+}
+
 func TestEmployeeMetricsAssignmentPeriodsPostgres(t *testing.T) {
 	ctx, db := newTagTestDB(t)
 	const fixture = `

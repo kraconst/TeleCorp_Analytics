@@ -2,6 +2,8 @@ import type { AssistantAnswer, AssistantChatCard, AssistantTurn, AuthUser } from
 
 export const ASSISTANT_HISTORY_STORAGE_KEY = 'telecorp.assistant-history';
 export const MAX_STORED_EXCHANGES = 30;
+/** Each distinct source requires a separate access check on restore and send. */
+export const MAX_HISTORY_SOURCES = 100;
 /** Keeps the request body well below the 1 MiB limit of the API. */
 export const MAX_STORED_CHARS = 200_000;
 
@@ -57,7 +59,9 @@ export function loadAssistantHistory(owner: string): AssistantExchange[] {
     removeStored();
     return [];
   }
-  return limitExchanges(exchanges);
+  const limited = limitExchanges(exchanges);
+  if (!limited.length) removeStored();
+  return limited;
 }
 
 export function saveAssistantHistory(owner: string, exchanges: AssistantExchange[]): void {
@@ -71,8 +75,15 @@ export function saveAssistantHistory(owner: string, exchanges: AssistantExchange
   }
 }
 
-/** Keeps the newest exchanges within both limits. The latest one always stays. */
+/** A source cannot be dropped independently of the answers that might repeat it. */
 export function limitExchanges(exchanges: AssistantExchange[]): AssistantExchange[] {
+  const sources = new Set<number>();
+  for (const exchange of exchanges) {
+    for (const id of sourceChatIds(exchange)) {
+      sources.add(id);
+      if (sources.size > MAX_HISTORY_SOURCES) return [];
+    }
+  }
   let start = exchanges.length;
   let chars = 0;
   while (start > 0 && exchanges.length - start < MAX_STORED_EXCHANGES) {

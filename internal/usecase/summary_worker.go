@@ -29,6 +29,26 @@ func (u *ChatSummaryUsecase) SetSummaryQueue(repo SummaryQueueRepository, jobTim
 }
 
 func (u *ChatSummaryUsecase) runSummaryQueue(ctx context.Context) {
+	// Do not spend durable job attempts while the AI backend is starting.
+	if checker, ok := u.summarizer.(summaryReadinessChecker); ok {
+		for ctx.Err() == nil {
+			probeCtx, cancel := context.WithTimeout(ctx, summaryQueueTimeout)
+			err := checker.CheckSummaryReady(probeCtx)
+			cancel()
+			if err == nil {
+				break
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			log.Printf("chat summary: waiting for AI readiness: %v", err)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Second):
+			}
+		}
+	}
 	for ctx.Err() == nil {
 		claimCtx, cancel := context.WithTimeout(ctx, summaryQueueTimeout)
 		job, err := u.durable.ClaimSummary(claimCtx, summaryLease)

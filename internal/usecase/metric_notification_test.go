@@ -85,6 +85,39 @@ func TestMetricNotificationsScan(t *testing.T) {
 	}
 }
 
+func TestMetricNotificationsResumeAndWrap(t *testing.T) {
+	r := &notificationRepo{}
+	for id := int64(1); id <= 103; id++ {
+		r.watches = append(r.watches, domain.MetricWatch{Timezone: "UTC", Widget: domain.MetricWidget{
+			ID: id, CompanyID: id, Query: domain.MetricWidgetQuery{
+				GroupBy: "account", Metric: domain.MetricMessagesIn,
+				Filters:   &domain.MetricFilters{AccountIDs: []int64{8}},
+				Threshold: &domain.MetricThreshold{Notify: true, Op: domain.MetricGreaterThan, Value: 3},
+			},
+		}})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var seen []int64
+	r.read = func(_ context.Context, companyID int64, _, _ time.Time, _ string, _ domain.MetricFilters) (*domain.MetricGroups, error) {
+		seen = append(seen, companyID)
+		if len(seen) == 101 && ctx.Err() == nil {
+			cancel()
+			return nil, context.Canceled
+		}
+		return &domain.MetricGroups{}, nil
+	}
+	uc := usecase.NewAccountDailyStatsUsecase(r, nil)
+	if _, err := uc.CheckMetricNotifications(ctx); !errors.Is(err, context.Canceled) || len(seen) != 101 {
+		t.Fatalf("first scan %v: %v", seen, err)
+	}
+	want := append([]int64{102, 103}, seen...)
+	seen = nil
+	if _, err := uc.CheckMetricNotifications(context.Background()); err != nil || !slices.Equal(seen, want) {
+		t.Fatalf("resumed scan %v: %v", seen, err)
+	}
+}
+
 func TestMetricNotificationPermissions(t *testing.T) {
 	r := &notificationRepo{}
 	uc := usecase.NewAccountDailyStatsUsecase(r, nil)

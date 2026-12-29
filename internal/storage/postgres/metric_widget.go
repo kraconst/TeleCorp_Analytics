@@ -111,9 +111,19 @@ func (s *AccountDailyStatsStorage) UpdateMetricWidget(ctx context.Context, compa
 		var changed bool
 		// The worker always checks today's total without comparison. Grouping
 		// still matters because employee attribution can change that total.
-		const lock = `SELECT (query_config - '{from,to,compare_previous}'::text[]) <>
-			($3::jsonb - '{from,to,compare_previous}'::text[]) FROM metric_widgets
-			WHERE company_id = $1 AND id = $2 FOR UPDATE`
+		// Only filters contain arrays. Mutual JSONB containment compares those
+		// as sets while preserving formula operands and threshold values.
+		const lock = `SELECT NOT (prev @> next AND next @> prev)
+			FROM metric_widgets w
+			CROSS JOIN LATERAL (
+				SELECT '{"group_by":"none","filters":{}}'::jsonb AS defaults,
+				       '{from,to,compare_previous}'::text[] AS ignored
+			) opts
+			CROSS JOIN LATERAL (
+				SELECT (defaults || w.query_config) - ignored AS prev,
+				       (defaults || $3::jsonb) - ignored AS next
+			) normalized
+			WHERE w.company_id = $1 AND w.id = $2 FOR UPDATE OF w`
 		if err := tx.GetContext(ctx, &changed, lock, companyID, id, config); err != nil {
 			return nil, mapPgError(fmt.Errorf("lock metric widget: %w", err))
 		}

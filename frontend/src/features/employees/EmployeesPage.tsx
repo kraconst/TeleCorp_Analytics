@@ -78,6 +78,9 @@ function InviteManagerDialog({
             <Input className="mt-2" type="email" placeholder="manager@company.ru" {...register('email')} />
             {errors.email && <span className="mt-1 block text-red-600">{errors.email.message}</span>}
           </label>
+          <p className="text-xs text-stone-600">
+            Укажите свободный адрес электронной почты. Новое приглашение отменит прежнюю ссылку этого сотрудника.
+          </p>
           {mutation.isError && <ErrorState description={mutation.error.message} />}
           <div className="flex justify-end gap-2 border-t border-stone-200 pt-4">
             <Button variant="ghost" onClick={onClose} disabled={mutation.isPending}>Отмена</Button>

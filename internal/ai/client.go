@@ -51,6 +51,14 @@ type Client struct {
 // SetRecognizer подключает локальный NER до первого использования клиента.
 func (c *Client) SetRecognizer(r Recognizer) { c.recognizer = r }
 
+// CheckSummaryReady проверяет доступность локального NER до получения задания из очереди.
+func (c *Client) CheckSummaryReady(ctx context.Context) error {
+	if checker, ok := c.recognizer.(interface{ CheckSummaryReady(context.Context) error }); ok {
+		return checker.CheckSummaryReady(ctx)
+	}
+	return nil
+}
+
 // NewClient создаёт клиент. Пустой baseURL заменяется на DefaultBaseURL, хвостовой "/" обрезается.
 // timeout задаёт http.Client.Timeout на весь запрос, maxChars — лимит символов (рун) текста сообщений в контексте.
 func NewClient(baseURL, apiKey, model string, timeout time.Duration, maxChars int) (*Client, error) {

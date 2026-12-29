@@ -80,7 +80,7 @@ export function WidgetEditor({ initial, company, options, onClose, onSaved }: {
     mutationFn: () => saveWidget(company, draft, id),
     onSuccess: onSaved,
   });
-  const ready = !error && calculated === query && preview.isSuccess && !preview.isFetching;
+  const ready = !error && calculated === query && preview.isSuccess && preview.fetchStatus === 'idle';
   function patch(values: Partial<MetricQuery>) {
     const next = { ...query, ...values };
     if (hasSnapshot(next)) {
@@ -167,6 +167,7 @@ export function WidgetEditor({ initial, company, options, onClose, onSaved }: {
           {snapshot && <p className="text-xs text-stone-600">
             Текущий срез нельзя сравнивать по периодам. Даты применяются к фильтру алертов и показателям за период.
             {queryMetrics(query).has('total_chats') && ' Учитываются все рабочие чаты, даже без сообщений.'}
+            {queryMetrics(query).has('unanswered_chats') && ' Учитываются только чаты, в которых время ожидания ответа превысило порог компании.'}
             {queryMetrics(query).has('overdue_share') && ' Доля просроченных чатов считается в процентах от всех рабочих чатов.'}
           </p>}
           <FilterList options={options} filters={query.filters} onChange={(filters) => patch({ filters })} />
@@ -221,7 +222,7 @@ export function WidgetEditor({ initial, company, options, onClose, onSaved }: {
             <h3 className="font-medium">Предпросмотр</h3>
             <div className="rounded-2xl border border-stone-200 bg-white p-4 shadow-sm">
               {ready ? <MetricResult draft={draft} result={preview.data} options={options} />
-                : preview.isFetching ? <LoadingState label="Выполняем расчёт…" />
+                : preview.fetchStatus !== 'idle' ? <LoadingState label="Выполняем расчёт…" />
                 : calculated === query && preview.isError ? <ErrorState description={preview.error.message} />
                 : <p className="py-6 text-center text-sm text-stone-500">Нажмите «Рассчитать», чтобы проверить результат перед сохранением.</p>}
             </div>

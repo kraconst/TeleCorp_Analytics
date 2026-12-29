@@ -166,13 +166,13 @@ test('scheduled refresh picks up new messages once without navigation', async ({
   chats[0].unread_count = 37;
   await page.clock.fastForward(31_000);
   const incoming = page.getByText('Фоновое сообщение', { exact: true });
-  await expect(incoming).toBeVisible();
+  await expect(incoming).toBeInViewport();
   await expect(page.getByRole('button', { name: /Алексей Смирнов/ }).filter({ hasText: '37' })).toBeVisible();
   const next = page.waitForResponse(response => response.url().includes('/chats/1/analytics'));
   await page.clock.fastForward(31_000);
   await next;
   await expect(incoming).toHaveCount(1);
-  expect(requestedMessageOffsets).toEqual([70, 71]);
+  expect(requestedMessageOffsets).toEqual([70, 120]);
 });
 
 test('deep link loads latest history and persists manual status after reload', async ({ page }, testInfo) => {
@@ -288,6 +288,7 @@ test('a stale summary edit keeps the draft and reloads the latest version', asyn
 });
 
 test('older history decreases offset and keeps existing messages', async ({ page }) => {
+  await page.clock.install();
   const backend = await mockBackend(page);
   await page.goto('/chats?view=split&chat_id=1');
   await expect(page.getByText('Когда пришлёте счёт с НДС?', { exact: true })).toBeVisible();
@@ -295,6 +296,15 @@ test('older history decreases offset and keeps existing messages', async ({ page
   await expect(page.getByText('Сообщение 21', { exact: true })).toBeVisible();
   await expect(page.getByText('Когда пришлёте счёт с НДС?', { exact: true })).toBeVisible();
   expect(backend.requestedMessageOffsets.slice(0, 2)).toEqual([70, 20]);
+  const reading = page.getByText('Сообщение 21', { exact: true });
+  await reading.scrollIntoViewIfNeeded();
+  const top = await reading.evaluate((el) => el.getBoundingClientRect().top);
+  backend.messages.push({ ...backend.messages[119], id: 121, telegram_message_id: 121, text: 'Новый ответ' });
+  await page.clock.fastForward(31_000);
+  await expect(page.getByText('Новый ответ', { exact: true })).toHaveCount(1);
+  await expect(reading).toBeInViewport();
+  expect(await reading.evaluate((el) => el.getBoundingClientRect().top)).toBeCloseTo(top, 0);
+  expect(backend.requestedMessageOffsets).toEqual([70, 20, 120]);
 });
 
 test('alert resolution updates the active queue and persists in the server archive', async ({ page }) => {

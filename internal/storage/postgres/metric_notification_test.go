@@ -38,6 +38,7 @@ func TestMetricNotificationsPostgres(t *testing.T) {
 		t.Helper()
 		w, err := repo.CreateMetricWidget(ctx, domain.MetricWidget{CompanyID: company, Title: "Messages", ChartType: "kpi", Query: domain.MetricWidgetQuery{
 			From: "2026-12-01", To: "2026-12-02", Metric: domain.MetricTotalMessages,
+			Filters:   &domain.MetricFilters{AccountIDs: []int64{10, 15}, AlertTypes: []string{"urgent", "negative"}},
 			Threshold: &domain.MetricThreshold{Op: domain.MetricGreaterThan, Value: 5, Notify: notify},
 		}})
 		if err != nil {
@@ -107,6 +108,8 @@ func TestMetricNotificationsPostgres(t *testing.T) {
 	check(30, n, false)
 	w.Query.From, w.Query.To = "2026-11-01", "2026-11-30"
 	w.Query.ComparePrevious = true
+	w.Query.GroupBy = "none"
+	w.Query.Filters = &domain.MetricFilters{AccountIDs: []int64{15, 10}, AlertTypes: []string{"negative", "urgent"}}
 	period, err := repo.UpdateMetricWidget(first, 1, w.ID, domain.MetricWidgetPatch{Query: &w.Query})
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +117,7 @@ func TestMetricNotificationsPostgres(t *testing.T) {
 	watch.Widget = *period
 	check(35, n, false)
 	if item := page(first, 1, 1, 0, 1, 1).Items[0]; item.ID != initial.ID || item.ResolvedAt != nil {
-		t.Fatalf("changing the display period interrupted the breach: %+v", item)
+		t.Fatalf("equivalent query interrupted the breach: %+v", item)
 	}
 	check(45, nil, false)
 	check(60, n, true)

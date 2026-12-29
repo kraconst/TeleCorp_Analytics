@@ -661,6 +661,48 @@ func TestSearchHybridShortExactMatchWithoutBonus(t *testing.T) {
 	}
 }
 
+type singlePassQueryStub struct {
+	*searchEmbedderStub
+	queries []string
+}
+
+func (s *singlePassQueryStub) EmbedQuery(_ context.Context, query string) ([]float32, bool, error) {
+	s.queries = append(s.queries, query)
+	if strings.HasPrefix(query, "@") {
+		return nil, true, nil
+	}
+	return []float32{1, 0}, false, nil
+}
+
+func TestSearchSinglePassQueryAndTelegramUsername(t *testing.T) {
+	f := newSearchFixture(true, true)
+	f.embedder.redactionErr = domain.ErrUnavailable // legacy guard must not run
+	client := &singlePassQueryStub{searchEmbedderStub: f.embedder}
+	uc := usecase.NewSearchUsecase(f.repo, f.accounts, f.index, client)
+	uc.SetAccessLogRepository(f.logs)
+	f.index.fulltextFn = func(context.Context, string, domain.MessageSearchFilter, int) ([]domain.SearchHit, error) {
+		return searchHits(1, 2, 3, 4, 5, 6), nil
+	}
+	f.repo.loadItemsFn = searchDB(
+		searchRow(1, 101, 501, "other@auditlead.test"),
+		searchRow(2, 101, 502, "@AuditLead/@sales_team"),
+		searchRow(3, 101, 503, "@auditlead_backup"),
+		searchRow(4, 101, 504, "@sales_team2"),
+		searchRow(5, 101, 505, "@auditlead|@sales_team"),
+		searchRow(6, 101, 506, "user+tag@sales_team.test"),
+	)
+	for _, query := range []string{"@auditlead", "@sales_team"} {
+		res, err := uc.Search(searchOwnerCtx(t), searchCompanyID, domain.MessageSearchQuery{Mode: domain.SearchModeHybrid, Query: query})
+		if err != nil || !slices.Equal(searchItemIDs(res.Items), []int64{2, 5}) || f.index.vectorCalls != 0 {
+			t.Fatalf("%s: %+v vector calls=%d err=%v", query, res, f.index.vectorCalls, err)
+		}
+	}
+	_, err := uc.Search(searchOwnerCtx(t), searchCompanyID, domain.MessageSearchQuery{Mode: domain.SearchModeVector, Query: "текст"})
+	if err != nil || f.index.vectorCalls != 1 || f.embedCalls() != 0 || !slices.Equal(client.queries, []string{"@auditlead", "@sales_team", "текст"}) {
+		t.Fatalf("queries=%v vector=%d embed=%d err=%v", client.queries, f.index.vectorCalls, f.embedCalls(), err)
+	}
+}
+
 func TestSearchRedactedContact(t *testing.T) {
 	for _, mode := range []domain.SearchMode{domain.SearchModeVector, domain.SearchModeHybrid, domain.SearchModeAuto} {
 		t.Run(string(mode), func(t *testing.T) {

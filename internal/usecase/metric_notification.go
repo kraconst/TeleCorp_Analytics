@@ -27,8 +27,15 @@ func (u *AccountDailyStatsUsecase) CheckMetricNotifications(ctx context.Context)
 	if err != nil {
 		return 0, err
 	}
+	select {
+	case u.notificationScan <- struct{}{}:
+		defer func() { <-u.notificationScan }()
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
 	const batchSize = 100
-	var afterID int64
+	start := u.notificationAfterID
+	afterID, wrapped := start, false
 	var created, failed int
 	var firstErr error
 	finish := func(err error) (int, error) {
@@ -54,7 +61,13 @@ func (u *AccountDailyStatsUsecase) CheckMetricNotifications(ctx context.Context)
 			if watch.Widget.ID <= afterID {
 				return finish(errors.New("metric watch cursor did not advance"))
 			}
+			if wrapped && watch.Widget.ID > start {
+				u.notificationAfterID = 0
+				return finish(nil)
+			}
+			// Advance even on timeout so a slow widget cannot starve the tail.
 			afterID = watch.Widget.ID
+			u.notificationAfterID = afterID
 			inserted, err := u.checkMetricWatch(ctx, repo, watch)
 			if err != nil {
 				failed++
@@ -65,8 +78,19 @@ func (u *AccountDailyStatsUsecase) CheckMetricNotifications(ctx context.Context)
 				created++
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			return finish(err)
+		}
+		if wrapped && afterID == start {
+			u.notificationAfterID = 0
+			return finish(nil)
+		}
 		if len(watches) < batchSize {
-			return finish(ctx.Err())
+			if start == 0 || wrapped {
+				u.notificationAfterID = 0
+				return finish(nil)
+			}
+			afterID, wrapped = 0, true
 		}
 	}
 }

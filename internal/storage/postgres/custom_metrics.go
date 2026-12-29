@@ -10,13 +10,7 @@ import (
 
 const maxEmployeeMetricRows = 200
 
-const employeeMetricScopeSQL = `
-	WITH bounds AS (
-		SELECT id, timezone, no_reply_threshold,
-		       $2::date::timestamp AT TIME ZONE timezone AS start_at,
-		       ($3::date + 1)::timestamp AT TIME ZONE timezone AS end_at
-		FROM companies WHERE id = $1
-	), history AS (
+const employeeMetricScopeSQL = metricBoundsSQL + `, history AS (
 		SELECT h.account_id, h.employee_id, e.name, h.from_time, h.to_time,
 		       h.from_time < b.end_at AND (h.to_time IS NULL OR h.to_time > b.start_at) AS in_range,
 		       LEAD(h.from_time) OVER (PARTITION BY h.account_id ORDER BY h.from_time, h.employee_id) AS next_start
@@ -57,9 +51,7 @@ const employeeMessageCountsSQL = employeeMetricScopeSQL + `
 		SELECT COUNT(*) FILTER (WHERE direction = 'in') AS incoming,
 		       COUNT(*) FILTER (WHERE direction = 'out') AS outgoing
 		FROM messages
-		-- A repeated midnight can resolve to its later occurrence. Keep the
-		-- index range broad enough for both and match the full query's local day.
-		WHERE chat_id = w.id AND sent_at >= GREATEST(w.start_at - INTERVAL '24 hours', p.from_time)
+		WHERE chat_id = w.id AND sent_at >= GREATEST(w.start_at, p.from_time)
 		  AND sent_at < LEAST(w.end_at, p.to_time)
 		  AND (sent_at AT TIME ZONE w.timezone)::date BETWEEN $2::date AND $3::date
 	) m
@@ -83,7 +75,8 @@ const employeeMetricsSQL = employeeMetricScopeSQL + `, first_contacts AS (
 		       (m.sent_at AT TIME ZONE w.timezone)::date AS day
 		FROM working w JOIN messages m ON m.chat_id = w.id
 		WHERE w.matches_filter AND w.account_id IN (SELECT account_id FROM periods WHERE in_range)
-		  AND m.sent_at >= (($2::date - 30)::timestamp AT TIME ZONE w.timezone)
+		  AND m.sent_at >= (($2::date - 31)::timestamp AT TIME ZONE w.timezone)
+		  AND (m.sent_at AT TIME ZONE w.timezone)::date >= $2::date - 30
 		  AND m.sent_at < w.end_at
 	), ` + responseDurationsCTE + `, events AS (
 		SELECT account_id, sent_at, day, chat_id, direction, duration, false AS new_contact, false AS overdue, false AS current_chat

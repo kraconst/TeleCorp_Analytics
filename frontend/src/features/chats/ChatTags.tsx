@@ -30,6 +30,11 @@ function personalTagMetricKeys(companyId: number) {
     queryKeys.alertsAll(companyId),
     queryKeys.dashboardRanges(companyId),
     queryKeys.accountRatingRanges(companyId),
+    ['analytics', 'assignments', companyId],
+    ['analytics', 'widget', companyId],
+    ['analytics', 'metric-employees', companyId],
+    ['analytics', 'metric-chats', companyId],
+    ['analytics', 'threshold-history', companyId],
     queryKeys.accounts(companyId),
   ];
 }

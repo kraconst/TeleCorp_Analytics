@@ -14,7 +14,11 @@ import (
 
 var _ usecase.SummaryQueueRepository = (*ChatSummaryStorage)(nil)
 
+const summaryEnqueueTimeout = 3 * time.Second
+
 func (s *ChatSummaryStorage) EnqueueSummary(ctx context.Context, companyID, chatID int64) error {
+	ctx, cancel := context.WithTimeout(ctx, summaryEnqueueTimeout)
+	defer cancel()
 	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin summary enqueue: %w", err)

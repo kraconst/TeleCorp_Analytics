@@ -12,7 +12,7 @@ export const metrics: Record<string, string> = {
   max_response_time: 'Максимальное время ответа',
   total_chats: 'Всего чатов сейчас',
   overdue_share: 'Доля просроченных чатов',
-  unanswered_chats: 'Чаты без ответа сейчас',
+  unanswered_chats: 'Чаты без ответа сейчас (превышен порог ожидания)',
   alerts_count: 'Количество алертов',
 };
 
@@ -118,7 +118,7 @@ export function templates(): Draft[] {
     { title: 'Входящие и исходящие по сотрудникам', chart_type: 'table', query: {
       ...days, group_by: 'employee', formula: { op: 'add', left: { metric: 'messages_in' }, right: { metric: 'messages_out' } },
     } },
-    { title: 'Чаты без ответа сейчас', chart_type: 'kpi', query: { ...days, metric: 'unanswered_chats' } },
+    { title: metrics.unanswered_chats, chart_type: 'kpi', query: { ...days, metric: 'unanswered_chats' } },
     { title: 'Соотношение исходящих и входящих', chart_type: 'kpi', query: { ...days, formula: ratio } },
   ];
 }

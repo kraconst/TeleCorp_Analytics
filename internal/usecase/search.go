@@ -347,35 +347,44 @@ func (u *SearchUsecase) fulltextHits(ctx context.Context, query string, filter d
 	return hits, nil
 }
 
-// vectorHits строит эмбеддинг запроса и выполняет kNN-запрос, каждый шаг — со своим таймаутом.
-func (u *SearchUsecase) vectorHits(ctx context.Context, query string, filter domain.MessageSearchFilter, k int) ([]domain.SearchHit, error) {
-	embedCtx, cancelEmbed := context.WithTimeout(ctx, searchQueryEmbedTimeout)
-	// Вектор одного заменителя одинаков для разных контактов. При таком
-	// запросе hybrid и auto используют только текстовую часть выдачи.
+func (u *SearchUsecase) embedQuery(ctx context.Context, query string) ([]float32, bool, error) {
+	if client, ok := u.embedder.(queryEmbedder); ok {
+		return client.EmbedQuery(ctx, query)
+	}
 	if guard, ok := u.embedder.(interface {
 		EmbeddingQueryRedacted(context.Context, string) (bool, error)
 	}); ok {
-		redacted, err := guard.EmbeddingQueryRedacted(embedCtx, query)
+		redacted, err := guard.EmbeddingQueryRedacted(ctx, query)
 		if err != nil || redacted {
-			cancelEmbed()
-			if err != nil {
-				return nil, searchBackendError(ctx, "protect search query", err)
-			}
-			return []domain.SearchHit{}, nil
+			return nil, redacted, err
 		}
 	}
-	vectors, err := u.embedder.Embed(embedCtx, []string{query})
+	vectors, err := u.embedder.Embed(ctx, []string{query})
+	if err != nil || len(vectors) != 1 {
+		return nil, false, err
+	}
+	return vectors[0], false, nil
+}
+
+// vectorHits строит эмбеддинг запроса и выполняет kNN-запрос, каждый шаг — со своим таймаутом.
+func (u *SearchUsecase) vectorHits(ctx context.Context, query string, filter domain.MessageSearchFilter, k int) ([]domain.SearchHit, error) {
+	embedCtx, cancelEmbed := context.WithTimeout(ctx, searchQueryEmbedTimeout)
+	vector, redacted, err := u.embedQuery(embedCtx, query)
 	cancelEmbed()
 	if err != nil {
 		return nil, searchBackendError(ctx, "embed search query", err)
 	}
-	if len(vectors) != 1 || len(vectors[0]) == 0 {
+	// Вектор одного заменителя одинаков для разных контактов.
+	if redacted {
+		return []domain.SearchHit{}, nil
+	}
+	if len(vector) == 0 {
 		return nil, fmt.Errorf("%w: embedding provider returned no vector for the search query", domain.ErrBadGateway)
 	}
 
 	searchCtx, cancelSearch := context.WithTimeout(ctx, searchIndexQueryTimeout)
 	defer cancelSearch()
-	hits, err := u.index.SearchVector(searchCtx, vectors[0], filter, k)
+	hits, err := u.index.SearchVector(searchCtx, vector, filter, k)
 	if err != nil {
 		return nil, searchBackendError(ctx, "vector search", err)
 	}
@@ -438,6 +447,17 @@ func searchSeparator(r rune) bool {
 
 // Анализатор может вернуть совпадение только по домену или части адреса.
 func containsSearchAddress(text, address string) bool {
+	if strings.HasPrefix(address, "@") {
+		// Сохраняем @ внутри слова, чтобы не принять домен почты за имя.
+		for token := range strings.FieldsFuncSeq(text, func(r rune) bool {
+			return r != '@' && r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r)
+		}) {
+			if strings.EqualFold(token, address) {
+				return true
+			}
+		}
+		return false
+	}
 	for field := range strings.FieldsFuncSeq(text, func(r rune) bool {
 		return searchSeparator(r) && !unicode.IsMark(r) && !strings.ContainsRune("@.!#$%&'*+/=?^{}\x60|~", r)
 	}) {

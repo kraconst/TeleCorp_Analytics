@@ -1,5 +1,24 @@
 package postgres
 
+// PostgreSQL resolves an ambiguous midnight to the later instant. Also try
+// the previous noon's offset and accept it only if it yields local midnight.
+// Resolve both boundaries once, including the exclusive end of the period.
+const metricBoundsSQL = `
+ WITH bounds AS (
+    SELECT id, timezone, no_reply_threshold,
+           MIN(boundary) FILTER (WHERE day = $2::date) AS start_at,
+           MIN(boundary) FILTER (WHERE day = $3::date + 1) AS end_at
+    FROM companies
+    CROSS JOIN LATERAL (VALUES ($2::date), ($3::date + 1)) AS dates(day)
+    CROSS JOIN LATERAL (VALUES
+        (day::timestamp AT TIME ZONE timezone),
+        (((day - INTERVAL '12 hours') AT TIME ZONE timezone) + INTERVAL '12 hours')
+    ) AS candidates(boundary)
+    WHERE id = $1 AND (boundary = (day::timestamp AT TIME ZONE timezone)
+                      OR (boundary AT TIME ZONE timezone) = day::timestamp)
+    GROUP BY id, timezone, no_reply_threshold
+ )`
+
 // Evaluate once per working chat. Keep non-matches until first contact is
 // determined across the company, or an older contact could become "new".
 // EXISTS avoids multiplying messages for overlapping tags or repeated alerts.

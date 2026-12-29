@@ -214,6 +214,11 @@ type ChatRepository interface {
 	UpdateAutoStatus(ctx context.Context, companyID, chatID int64, status domain.ChatStatus) error
 }
 
+// messageAutoStatusRepository applies suggestions only to the analyzed snapshot.
+type messageAutoStatusRepository interface {
+	UpdateAutoStatusForMessage(ctx context.Context, companyID, chatID, messageID int64, status domain.ChatStatus) error
+}
+
 // ConfirmedPersonalChatRepository reads chat privacy and the count needed to page its history.
 type ConfirmedPersonalChatRepository interface {
 	IsConfirmedPersonalChat(ctx context.Context, companyID, chatID int64) (bool, error)
@@ -363,6 +368,10 @@ type ChatSummarizer interface {
 	AnalyzeChat(ctx context.Context, in AnalyzeChatInput) (*AIAnalysisResult, error)
 }
 
+type summaryReadinessChecker interface {
+	CheckSummaryReady(ctx context.Context) error
+}
+
 // ChatAnalysisHandler применяет результат анализа (автостатусы и алерты, трек 2B).
 type ChatAnalysisHandler interface {
 	HandleAnalysis(ctx context.Context, companyID, chatID int64, res AIAnalysisResult) error
@@ -442,4 +451,9 @@ type MessageSearchIndex interface {
 // текста) → ErrBadGateway; отказ или таймаут провайдера → ErrUnavailable.
 type EmbeddingClient interface {
 	Embed(ctx context.Context, texts []string) ([][]float32, error)
+}
+
+// queryEmbedder protects and embeds a search query in a single pass.
+type queryEmbedder interface {
+	EmbedQuery(ctx context.Context, query string) (vector []float32, redacted bool, err error)
 }

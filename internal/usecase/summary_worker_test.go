@@ -68,6 +68,55 @@ func (q *workerQueue) FinishSummary(ctx context.Context, job domain.SummaryJob, 
 	return nil
 }
 
+type delayedSummaryAI struct {
+	usecase.ChatSummarizer
+	probes int
+}
+
+func (ai *delayedSummaryAI) CheckSummaryReady(ctx context.Context) error {
+	ai.probes++
+	if ai.probes == 1 {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return nil
+}
+
+func TestSummaryWorkerWaitsBeforeClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		wait     time.Duration
+		wantDone int
+	}{
+		{"cancel during probe", time.Second, 0},
+		{"cancel during pause", 3500 * time.Millisecond, 0},
+		{"ready after timeout", 6 * time.Second, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				env := newGenEnv()
+				ai := &delayedSummaryAI{ChatSummarizer: env.summarizer}
+				uc := usecase.NewChatSummaryUsecaseWithAI(env.summaries, env.chats, env.accounts, env.messages, ai, nil, 0)
+				q := &workerQueue{}
+				uc.SetSummaryQueue(q, 0)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				uc.Enqueue(ctx, genCompanyID, genChatID)
+				done := genStartRun(ctx, uc)
+				time.Sleep(tc.wait)
+				synctest.Wait()
+				stop := time.Now()
+				cancel()
+				<-done
+				if time.Since(stop) != 0 || ai.probes != 1+tc.wantDone || len(q.finished) != tc.wantDone ||
+					(tc.wantDone == 0 && q.claims != 0) || (tc.wantDone == 1 && q.finished[0] != domain.SummaryDone) {
+					t.Fatalf("shutdown=%v probes=%d queue=%+v", time.Since(stop), ai.probes, q)
+				}
+			})
+		})
+	}
+}
+
 func TestSummaryWorkerOutcomes(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

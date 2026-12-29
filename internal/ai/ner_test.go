@@ -28,6 +28,41 @@ func testSlovnet(t *testing.T, timeout time.Duration, handler http.HandlerFunc) 
 	return client
 }
 
+func TestCheckSummaryReady(t *testing.T) {
+	client := &Client{}
+	if err := client.CheckSummaryReady(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	client.SetRecognizer(testSlovnet(t, testTimeout, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.RequestURI != "/health" || r.ContentLength != 0 || r.Header.Get("Authorization") != "" {
+			t.Error("expected empty GET /health without credentials")
+		}
+		if calls.Add(1) == 1 {
+			http.Error(w, providerMarker, http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	err := client.CheckSummaryReady(t.Context())
+	assertErrClass(t, err, errClass{unavailable: true, retryable: true})
+	assertNoLeak(t, err)
+	if err := client.CheckSummaryReady(t.Context()); err != nil || calls.Load() != 2 {
+		t.Fatalf("after recovery: calls=%d, err=%v", calls.Load(), err)
+	}
+}
+
+func TestCheckSummaryReadyTimeout(t *testing.T) {
+	client := &Client{}
+	client.SetRecognizer(testSlovnet(t, 20*time.Millisecond, func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	err := client.CheckSummaryReady(t.Context())
+	if !errors.Is(err, domain.ErrUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected unavailable on deadline, got %v", err)
+	}
+}
+
 func TestSlovnetLocalOnly(t *testing.T) {
 	for _, endpoint := range []string{"http://slovnet:8091", "http://[::1]:8091", "http://localhost:8091"} {
 		if _, err := NewSlovnet(endpoint, time.Second); err != nil {
