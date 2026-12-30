@@ -110,6 +110,74 @@ func TestTelegramSyncStorageImportAndRetry(t *testing.T) {
 	}
 }
 
+func TestTelegramSyncStorageExpiresOnlyStalePersonalSuggestion(t *testing.T) {
+	ctx, db := newTelegramSyncTestDB(t)
+	repo := postgres.NewTelegramSyncStorage(db)
+	dialog := usecase.TelegramDialog{TelegramUserID: 100, Name: "Contact"}
+	at := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	msg := func(id int64, offset time.Duration) domain.Message {
+		return domain.Message{TelegramMessageID: id, Direction: domain.MessageDirectionIn, SentAt: at.Add(offset)}
+	}
+	importBatch := func(items ...domain.Message) int64 {
+		t.Helper()
+		result, err := repo.ImportDialog(ctx, 1, 10, dialog, items)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.ChatID
+	}
+	chatID := importBatch(msg(101, 0))
+	other, err := repo.ImportDialog(ctx, 2, 20, dialog, []domain.Message{msg(101, 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO tags (id, company_id, name, slug) VALUES
+		(1, 1, 'Личный чат', 'личный-чат'), (2, 1, 'Заказ', 'заказ'), (3, 2, 'Личный чат', 'личный-чат')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO chat_tags (chat_id, tag_id, source, state) VALUES
+		($1, 1, 'auto', 'suggested'), ($1, 2, 'auto', 'active'), ($2, 3, 'auto', 'suggested')`, chatID, other.ChatID); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		var got string
+		if err := db.GetContext(ctx, &got, `
+			SELECT string_agg(tag_id || ':' || source || ':' || state, ',' ORDER BY tag_id) FROM chat_tags`); err != nil {
+			t.Fatal(err)
+		}
+		if got != want+"2:auto:active,3:auto:suggested" {
+			t.Fatalf("unexpected assignments: %s", got)
+		}
+	}
+	importBatch(msg(101, 0))
+	check("1:auto:suggested,")
+	importBatch(msg(101, 0), msg(100, 0), msg(200, -time.Hour))
+	check("1:auto:suggested,")
+	importBatch(msg(102, 0), msg(99, -time.Hour))
+	check("")
+	candidates, err := postgres.NewChatStorage(db).ListAutoTagCandidates(ctx, 1, chatID)
+	if err != nil || len(candidates) != 1 || candidates[0].Slug != domain.PersonalChatTagSlug {
+		t.Fatalf("personal suggestion should be eligible again: %+v, %v", candidates, err)
+	}
+	for i, pair := range [][2]string{{"auto", "muted"}, {"manual", "active"}, {"auto", "suggested"}} {
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO chat_tags (chat_id, tag_id, source, state) VALUES ($1, 1, $2, $3)
+			ON CONFLICT (chat_id, tag_id) DO UPDATE SET source = EXCLUDED.source, state = EXCLUDED.state`,
+			chatID, pair[0], pair[1]); err != nil {
+			t.Fatal(err)
+		}
+		importBatch(msg(90+int64(i), time.Duration(i+1)*time.Minute))
+		if pair[1] == "suggested" {
+			check("")
+		} else {
+			check("1:" + pair[0] + ":" + pair[1] + ",")
+		}
+	}
+}
+
 func TestTelegramSyncStorageBurstAvgResponseTime(t *testing.T) {
 	ctx, db := newTelegramSyncTestDB(t)
 	repo := postgres.NewTelegramSyncStorage(db)
@@ -324,6 +392,7 @@ func newTelegramSyncTestDB(t *testing.T) (context.Context, *sqlx.DB) {
 		"000018_account_first_imports.up.sql",
 		"000019_message_search_outbox.up.sql",
 		"000021_custom_alert_rules.up.sql",
+		"000022_suggested_chat_tags.up.sql",
 		"000023_confirmed_personal_chats.up.sql",
 		"000024_response_count.up.sql",
 	} {

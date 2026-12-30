@@ -293,6 +293,42 @@ func TestChatWithTools_MasksNonJSONAndRejectsForgedTokens(t *testing.T) {
 	}
 }
 
+func TestChatWithTools_DamagedMarkerIsConcealedAcrossSteps(t *testing.T) {
+	const broken = "⟦PS_PKEPFHAHKOPJGAMNPODAAEM_000001⟧"
+	const email = "lead@example.invalid"
+	var token string
+	session := scriptedSession(t,
+		func(_ string, sent []assistantMessage) map[string]any {
+			token = *sent[0].Content
+			reply := toolCallReply("c", "search_messages", `{"query":"`+broken+` / `+token+`"}`)
+			reply["content"] = broken + " / " + token
+			return reply
+		},
+		func(body string, sent []assistantMessage) map[string]any {
+			if strings.Contains(body, email) || strings.Contains(body, broken) {
+				t.Error("replay exposed an original value or a damaged marker")
+			}
+			want := concealedValue + " / " + token
+			if *sent[1].Content != want || sent[1].ToolCalls[0].Function.Arguments != `{"query":"`+want+`"}` {
+				t.Error("replay must keep the valid marker and conceal the damaged one")
+			}
+			return textReply(broken + " / " + token)
+		},
+	)
+	question := userMessage(email)
+	first := mustChat(t, session, question)
+	want := concealedValue + " / " + email
+	if first.Content != want || first.ToolCalls[0].Arguments != `{"query":"`+want+`"}` {
+		t.Fatal("wrong restoration in assistant text or tool arguments")
+	}
+	second := mustChat(t, session, question, domain.AssistantMessage{
+		Role: domain.AssistantRoleAssistant, Content: first.Content, ToolCalls: first.ToolCalls,
+	}, toolMessage("c", "{}"))
+	if second.Content != want {
+		t.Errorf("final answer = %q", second.Content)
+	}
+}
+
 func TestChatWithTools_InvalidArgumentsAreReturnedAsText(t *testing.T) {
 	session := scriptedSession(t, func(_ string, sent []assistantMessage) map[string]any {
 		return toolCallReply("c", "n", `{"query":"`+*sent[0].Content+` `+examplePseudonym)
@@ -312,6 +348,90 @@ func TestRegisterSensitive(t *testing.T) {
 	}
 	if got := pseudonymToken.ReplaceAllString(*masked[0].Content, "#"); got != "#, #, Ян, Иванова, я, 2024, #, ivan_p2" {
 		t.Errorf("masked text = %q", got)
+	}
+}
+
+type assistantRecognizer func(context.Context, []string) ([][]Entity, error)
+
+func (r assistantRecognizer) Recognize(ctx context.Context, texts []string) ([][]Entity, error) {
+	return r(ctx, texts)
+}
+
+func TestChatWithTools_TypedNERHandlesToolJSONAndReplay(t *testing.T) {
+	const question = "🏁 Ася"
+	const org = `Кит "Мир"`
+	var person string
+	session := scriptedSession(t,
+		func(body string, sent []assistantMessage) map[string]any {
+			person = pseudonymToken.FindString(*sent[0].Content)
+			if strings.Contains(body, "Ася") || !strings.HasPrefix(person, "[PERSON_") {
+				t.Error("missing person marker")
+			}
+			return toolCallReply("c", "search_chats", `{"query":"`+person+` и Тула"}`)
+		},
+		func(body string, sent []assistantMessage) map[string]any {
+			for _, value := range []string{"Ася", "Тула", "Кит"} {
+				if strings.Contains(body, value) {
+					t.Errorf("provider received %q", value)
+				}
+			}
+			if len(sent) != 4 || !strings.Contains(*sent[0].Content, organizationInstructions) {
+				t.Error("expected organization instructions")
+				return textReply("error")
+			}
+			args := sent[2].ToolCalls[0].Function.Arguments
+			if !json.Valid([]byte(args)) || !strings.Contains(args, person+" и [LOCATION_") {
+				t.Errorf("unexpected tool arguments %q", args)
+			}
+			var data struct{ Org, Status string }
+			if err := json.Unmarshal([]byte(*sent[3].Content), &data); err != nil || data.Status != "lost" || !strings.HasPrefix(data.Org, "[ORG_") {
+				t.Error("expected masked organization and unchanged status")
+			}
+			return textReply(person + " / " + data.Org)
+		},
+	)
+	calls := 0
+	session.client.SetRecognizer(assistantRecognizer(func(_ context.Context, texts []string) ([][]Entity, error) {
+		calls++
+		want := []string{question}
+		if calls == 2 {
+			want = append(want, " и Тула", org)
+		}
+		if !reflect.DeepEqual(texts, want) {
+			t.Fatalf("recognizer call %d: got %q, want %q", calls, texts, want)
+		}
+		out := make([][]Entity, len(texts))
+		out[0] = []Entity{{Start: len("🏁 "), End: len(question), Kind: "PERSON"}}
+		if calls == 2 {
+			out[1] = []Entity{{Start: len(" и "), End: len(texts[1]), Kind: "LOCATION"}}
+			out[2] = []Entity{{Start: 0, End: len(org), Kind: "ORG"}}
+		}
+		return out, nil
+	}))
+	first := mustChat(t, session, userMessage(question))
+	if got := first.ToolCalls[0].Arguments; got != `{"query":"Ася и Тула"}` {
+		t.Fatalf("restored arguments %q", got)
+	}
+	second := mustChat(t, session, userMessage(question), domain.AssistantMessage{
+		Role: domain.AssistantRoleAssistant, ToolCalls: first.ToolCalls,
+	}, toolMessage("c", `{"org":"Кит \"Мир\"","status":"lost"}`))
+	if calls != 2 || second.Content != "Ася / "+org {
+		t.Errorf("NER calls %d, restored reply %q", calls, second.Content)
+	}
+}
+
+func TestChatWithTools_RecognizerFailureBlocksProvider(t *testing.T) {
+	server := newStubServer(t, respondWith(http.StatusOK, replyBody(t, textReply("ok")), nil))
+	client := newTestClient(t, server.srv.URL, testTimeout, testMaxChars)
+	client.SetRecognizer(assistantRecognizer(func(context.Context, []string) ([][]Entity, error) {
+		return nil, errors.New("untrusted NER error with personal data")
+	}))
+	session := newTestSession(t, client)
+	_, err := session.ChatWithTools(context.Background(), []domain.AssistantMessage{
+		userMessage("Кто клиент?"), toolMessage("c", `{"text":"Ася"}`),
+	}, nil)
+	if !errors.Is(err, domain.ErrUnavailable) || strings.Contains(err.Error(), "personal data") || server.calls.Load() != 0 {
+		t.Fatalf("provider requests %d, err %v", server.calls.Load(), err)
 	}
 }
 
@@ -407,7 +527,7 @@ func TestChatWithTools_ProviderStatuses(t *testing.T) {
 			_, err := session.ChatWithTools(context.Background(), []domain.AssistantMessage{userMessage(secret)}, nil)
 			assertErrClass(t, err, want)
 			assertNoLeak(t, err)
-			if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "⟦") {
+			if strings.Contains(err.Error(), secret) || pseudonymCandidate.MatchString(err.Error()) {
 				t.Errorf("error leaks the message: %v", err)
 			}
 			var retry interface{ RetryAfter() time.Duration }

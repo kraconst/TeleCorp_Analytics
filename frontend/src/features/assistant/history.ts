@@ -2,15 +2,23 @@ import type { AssistantAnswer, AssistantChatCard, AssistantTurn, AuthUser } from
 
 export const ASSISTANT_HISTORY_STORAGE_KEY = 'telecorp.assistant-history';
 export const MAX_STORED_EXCHANGES = 30;
+/** Each distinct source requires a separate access check on restore and send. */
+export const MAX_HISTORY_SOURCES = 100;
 /** Keeps the request body well below the 1 MiB limit of the API. */
 export const MAX_STORED_CHARS = 200_000;
 
-const HISTORY_VERSION = 1;
+const HISTORY_VERSION = 2;
 
 /** A completed question with its answer. `id` only identifies the item in the current feed. */
 export interface AssistantExchange extends Omit<AssistantAnswer, 'tools_used'> {
   id: number;
   question: string;
+  /** Sources from earlier turns no longer displayed in the feed. */
+  inheritedChatIds?: number[];
+}
+
+export function sourceChatIds(item: AssistantExchange): number[] {
+  return [...(item.inheritedChatIds ?? []), ...item.chats.map((chat) => chat.id)];
 }
 
 let generation = 0;
@@ -32,7 +40,7 @@ export function clearAssistantHistory(): void {
 /** Later replies can repeat details from an earlier turn without citing its chat again. */
 export function excludePersonalChatFromHistory(owner: string, chatId: number): void {
   const exchanges = loadAssistantHistory(owner);
-  const first = exchanges.findIndex((item) => item.chats.some((chat) => chat.id === chatId));
+  const first = exchanges.findIndex((item) => sourceChatIds(item).includes(chatId));
   if (first < 0) return;
   clearAssistantHistory();
   if (first > 0) saveAssistantHistory(owner, exchanges.slice(0, first));
@@ -51,7 +59,9 @@ export function loadAssistantHistory(owner: string): AssistantExchange[] {
     removeStored();
     return [];
   }
-  return limitExchanges(exchanges);
+  const limited = limitExchanges(exchanges);
+  if (!limited.length) removeStored();
+  return limited;
 }
 
 export function saveAssistantHistory(owner: string, exchanges: AssistantExchange[]): void {
@@ -65,8 +75,15 @@ export function saveAssistantHistory(owner: string, exchanges: AssistantExchange
   }
 }
 
-/** Keeps the newest exchanges within both limits. The latest one always stays. */
+/** A source cannot be dropped independently of the answers that might repeat it. */
 export function limitExchanges(exchanges: AssistantExchange[]): AssistantExchange[] {
+  const sources = new Set<number>();
+  for (const exchange of exchanges) {
+    for (const id of sourceChatIds(exchange)) {
+      sources.add(id);
+      if (sources.size > MAX_HISTORY_SOURCES) return [];
+    }
+  }
   let start = exchanges.length;
   let chars = 0;
   while (start > 0 && exchanges.length - start < MAX_STORED_EXCHANGES) {
@@ -75,7 +92,14 @@ export function limitExchanges(exchanges: AssistantExchange[]): AssistantExchang
     if (chars > MAX_STORED_CHARS && start < exchanges.length) break;
     start -= 1;
   }
-  return exchanges.slice(start);
+  const kept = exchanges.slice(start);
+  if (start > 0) {
+    // A later answer may repeat information without a new tool call.
+    const ids = new Set(exchanges.slice(0, start).flatMap(sourceChatIds));
+    for (const id of kept[0].inheritedChatIds ?? []) ids.add(id);
+    if (ids.size) kept[0] = { ...kept[0], inheritedChatIds: [...ids] };
+  }
+  return kept;
 }
 
 /** Pairs with a blank side are skipped: the API rejects the whole request because of them. */
@@ -115,6 +139,8 @@ function isExchange(value: unknown): value is AssistantExchange {
     typeof value.answer === 'string' &&
     typeof value.degraded === 'boolean' &&
     typeof value.history_truncated === 'boolean' &&
+    (value.inheritedChatIds === undefined ||
+      (Array.isArray(value.inheritedChatIds) && value.inheritedChatIds.every(Number.isSafeInteger))) &&
     Array.isArray(value.chats) &&
     value.chats.every(isChatCard)
   );

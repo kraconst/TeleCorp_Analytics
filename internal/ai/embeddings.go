@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/kraconst/GO_server/internal/domain"
 	"github.com/kraconst/GO_server/internal/usecase"
@@ -36,6 +39,7 @@ var _ usecase.EmbeddingClient = (*EmbeddingClient)(nil)
 // EmbeddingClient — OpenAI-совместимый клиент POST /embeddings (RFC 09).
 // Ни API-ключ, ни тело ответа провайдера, ни входные тексты не попадают в ошибки.
 type EmbeddingClient struct {
+	recognizer     Recognizer
 	endpoint       string
 	apiKey         string
 	model          string
@@ -44,6 +48,11 @@ type EmbeddingClient struct {
 	httpClient     *http.Client
 	now            func() time.Time
 }
+
+// SetRecognizer подключает локальный NER до первого использования клиента.
+func (c *EmbeddingClient) SetRecognizer(r Recognizer) { c.recognizer = r }
+
+var embeddingMarker = regexp.MustCompile(`\[(?:PERSON|ORG|LOCATION|PHONE|EMAIL|TELEGRAM|CONTRACT|VALUE|скрыто)\]`)
 
 type embeddingRequest struct {
 	Model          string   `json:"model"`
@@ -58,8 +67,8 @@ type embeddingResponse struct {
 }
 
 type embeddingDatum struct {
-	Index     *int      `json:"index"`
-	Embedding []float32 `json:"embedding"`
+	Index     *int            `json:"index"`
+	Embedding json.RawMessage `json:"embedding"`
 }
 
 // NewEmbeddingClient создаёт клиент эмбеддингов. Пустой baseURL заменяется на DefaultBaseURL,
@@ -100,6 +109,79 @@ func NewEmbeddingClient(baseURL, apiKey, model string, dimensions int, timeout t
 	}, nil
 }
 
+// EmbeddingModel возвращает имя модели для выбора порогов релевантности поиска.
+func (c *EmbeddingClient) EmbeddingModel() string { return c.model }
+
+// В одном пакете индексации бывают сообщения разных компаний. Повторы
+// распознанного значения скрываем только в пределах одного текста. Для
+// эмбеддингов не нужны ни обратный словарь, ни случайная часть метки.
+func (c *EmbeddingClient) protectInputs(ctx context.Context, texts []string) ([]string, error) {
+	fields := make([]string, len(texts))
+	for i, text := range texts {
+		text = strings.TrimSpace(text)
+		if len(text) > maxPseudonymisationInputBytes {
+			return nil, fmt.Errorf("%w: ai embeddings: %w", domain.ErrUnavailable, errPseudonymisationLimit)
+		}
+		fields[i] = pseudonymToken.ReplaceAllString(text, concealedValue)
+	}
+	entities, err := recognizeEntities(ctx, c.recognizer, fields)
+	if err != nil {
+		if errors.Is(err, domain.ErrUnavailable) {
+			return nil, err
+		}
+		return nil, classifyTransportError(ctx, err)
+	}
+	for i := range fields {
+		p := pseudonymiser{embedding: true}
+		_, err := p.maskFieldPrefix(ctx, fields[i:i+1], entities[i:i+1], func(text string, spans []textSpan) string {
+			return replaceSensitiveSpans(text, spans, func(value string) string { return "[" + p.kind(value) + "]" })
+		})
+		if errors.Is(err, errPseudonymisationLimit) {
+			return nil, fmt.Errorf("%w: ai embeddings: %w", domain.ErrUnavailable, err)
+		}
+		if err != nil {
+			return nil, classifyTransportError(ctx, err)
+		}
+		// Сначала распознаём весь адрес или номер, даже если он пересекает границу.
+		fields[i] = truncateRunes(fields[i], MaxEmbeddingInputRunes)
+	}
+	return fields, nil
+}
+
+// EmbeddingQueryRedacted сообщает, что вместо запроса остались лишь
+// заменители и разделители. Близость таких векторов не указывает на совпадение.
+func (c *EmbeddingClient) EmbeddingQueryRedacted(ctx context.Context, query string) (bool, error) {
+	inputs, err := c.protectInputs(ctx, []string{query})
+	if err != nil {
+		return false, err
+	}
+	return onlyEmbeddingMarkers(inputs[0]), nil
+}
+
+func onlyEmbeddingMarkers(input string) bool {
+	rest := embeddingMarker.ReplaceAllString(input, "")
+	return rest != input && !strings.ContainsFunc(rest, func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsNumber(r)
+	})
+}
+
+// EmbedQuery проверяет и отправляет одну и ту же защищённую строку.
+// Если остались лишь заменители и разделители, модель не вызывается.
+func (c *EmbeddingClient) EmbedQuery(ctx context.Context, query string) (vector []float32, redacted bool, err error) {
+	inputs, err := c.protectInputs(ctx, []string{query})
+	if err != nil {
+		return nil, false, err
+	}
+	if onlyEmbeddingMarkers(inputs[0]) {
+		return nil, true, nil
+	}
+	vectors, err := c.embedProtected(ctx, inputs)
+	if err != nil {
+		return nil, false, err
+	}
+	return vectors[0], false, nil
+}
+
 // Embed возвращает по одному вектору на каждый текст в порядке входа.
 //
 // Пустой вход → пустой не-nil срез без запроса. Каждый текст обрезается по краям от
@@ -109,18 +191,23 @@ func NewEmbeddingClient(baseURL, apiKey, model string, dimensions int, timeout t
 // Классификация ошибок совпадает с Client.AnalyzeChat: таймаут, отмена ctx и сетевой
 // отказ → domain.ErrUnavailable; 429 и 5xx → domain.ErrUnavailable (+usecase.ErrAIRetryable);
 // иные не-2xx, невалидный JSON, число векторов != len(texts), дубли или дыры в index,
-// длина вектора != dimensions → domain.ErrBadGateway.
+// неверная размерность, null в координатах или нулевой вектор → domain.ErrBadGateway.
 func (c *EmbeddingClient) Embed(ctx context.Context, texts []string) ([][]float32, error) {
 	if len(texts) == 0 {
 		return [][]float32{}, nil
 	}
-	inputs := make([]string, len(texts))
-	for i, text := range texts {
-		input := truncateRunes(strings.TrimSpace(text), MaxEmbeddingInputRunes)
+	inputs, err := c.protectInputs(ctx, texts)
+	if err != nil {
+		return nil, err
+	}
+	return c.embedProtected(ctx, inputs)
+}
+
+func (c *EmbeddingClient) embedProtected(ctx context.Context, inputs []string) ([][]float32, error) {
+	for i, input := range inputs {
 		if input == "" {
 			return nil, fmt.Errorf("%w: ai embeddings: input %d is empty", domain.ErrValidation, i)
 		}
-		inputs[i] = input
 	}
 
 	request := embeddingRequest{Model: c.model, Input: inputs, EncodingFormat: "float"}
@@ -156,7 +243,7 @@ func (c *EmbeddingClient) Embed(ctx context.Context, texts []string) ([][]float3
 	if len(body) > maxEmbeddingResponseBytes {
 		return nil, fmt.Errorf("%w: ai embeddings: response exceeds %d bytes", domain.ErrBadGateway, maxEmbeddingResponseBytes)
 	}
-	return parseEmbeddings(body, len(texts), c.dimensions)
+	return parseEmbeddings(body, len(inputs), c.dimensions)
 }
 
 // parseEmbeddings разбирает ответ и упорядочивает векторы по data[].index.
@@ -178,10 +265,20 @@ func parseEmbeddings(body []byte, count, dimensions int) ([][]float32, error) {
 		if vectors[idx] != nil {
 			return nil, fmt.Errorf("%w: ai embeddings: provider returned duplicate vector index %d", domain.ErrBadGateway, idx)
 		}
-		if len(datum.Embedding) != dimensions {
-			return nil, fmt.Errorf("%w: ai embeddings: vector %d has %d dimensions, want %d", domain.ErrBadGateway, idx, len(datum.Embedding), dimensions)
+		// encoding/json silently accepts null as zero in []float32. A numeric
+		// array cannot otherwise contain the literal null.
+		var vector []float32
+		if bytes.Contains(datum.Embedding, []byte("null")) || json.Unmarshal(datum.Embedding, &vector) != nil {
+			return nil, fmt.Errorf("%w: ai embeddings: invalid vector %d", domain.ErrBadGateway, idx)
 		}
-		vectors[idx] = datum.Embedding
+		if len(vector) != dimensions {
+			return nil, fmt.Errorf("%w: ai embeddings: vector %d has %d dimensions, want %d", domain.ErrBadGateway, idx, len(vector), dimensions)
+		}
+		// Cosine similarity is undefined for a vector with zero norm.
+		if !slices.ContainsFunc(vector, func(value float32) bool { return value != 0 }) {
+			return nil, fmt.Errorf("%w: ai embeddings: zero vector %d", domain.ErrBadGateway, idx)
+		}
+		vectors[idx] = vector
 	}
 	return vectors, nil
 }

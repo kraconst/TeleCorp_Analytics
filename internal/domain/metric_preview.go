@@ -3,6 +3,7 @@ package domain
 import (
 	"fmt"
 	"math"
+	"time"
 )
 
 type MetricKey string
@@ -14,13 +15,18 @@ const (
 	MetricActiveChats     MetricKey = "active_chats"
 	MetricNewContacts     MetricKey = "new_contacts"
 	MetricAvgResponseTime MetricKey = "avg_response_time"
+	MetricMaxResponseTime MetricKey = "max_response_time"
+	MetricTotalChats      MetricKey = "total_chats"
+	MetricOverdueShare    MetricKey = "overdue_share"
 	MetricUnansweredChats MetricKey = "unanswered_chats"
+	MetricAlertsCount     MetricKey = "alerts_count"
 )
 
 func (key MetricKey) IsValid() bool {
 	switch key {
 	case MetricMessagesIn, MetricMessagesOut, MetricTotalMessages, MetricActiveChats,
-		MetricNewContacts, MetricAvgResponseTime, MetricUnansweredChats:
+		MetricNewContacts, MetricAvgResponseTime, MetricMaxResponseTime, MetricTotalChats,
+		MetricOverdueShare, MetricUnansweredChats, MetricAlertsCount:
 		return true
 	default:
 		return false
@@ -140,13 +146,22 @@ const (
 )
 
 type MetricThreshold struct {
-	Op    MetricComparison `json:"op"`
-	Value float64          `json:"value"`
+	Notify       bool             `json:"notify,omitempty"`
+	Op           MetricComparison `json:"op"`
+	Value        float64          `json:"value"`
+	MinSample    *int             `json:"min_sample,omitempty"`
+	SampleMetric MetricKey        `json:"sample_metric,omitempty"`
 }
 
 func (t MetricThreshold) Validate() error {
 	if !isFiniteMetricValue(t.Value) {
 		return fmt.Errorf("%w: metric threshold must be finite", ErrValidation)
+	}
+	if t.MinSample != nil && (*t.MinSample < 1 || *t.MinSample > 1_000_000_000) {
+		return fmt.Errorf("%w: min_sample must be between 1 and 1000000000", ErrValidation)
+	}
+	if t.SampleMetric != "" && (t.MinSample == nil || !t.SampleMetric.IsValid()) {
+		return fmt.Errorf("%w: sample_metric requires min_sample and a supported metric", ErrValidation)
 	}
 	switch t.Op {
 	case MetricLessThan, MetricLessOrEqual, MetricGreaterThan, MetricGreaterOrEqual:
@@ -174,16 +189,96 @@ func (t MetricThreshold) Matches(value *float64) bool {
 	}
 }
 
+type MetricFilters struct {
+	EmployeeIDs           []int64  `json:"employee_ids,omitempty"`
+	AccountIDs            []int64  `json:"account_ids,omitempty"`
+	Statuses              []string `json:"statuses,omitempty"`
+	TagIDs                []int64  `json:"tag_ids,omitempty"`
+	AlertTypes            []string `json:"alert_types,omitempty"`
+	IncludeCurrentOverdue bool     `json:"-"`
+	IncludeCurrentChats   bool     `json:"-"`
+	IncludeMaxResponse    bool     `json:"-"`
+	// MessageCountsOnly requests only MessagesIn and MessagesOut without assignment details.
+	MessageCountsOnly bool `json:"-"`
+}
+
+// AssignmentMetrics counts events within the selected dates and [FromTime, ToTime).
+type AssignmentMetrics struct {
+	AccountID          int64      `json:"account_id" db:"account_id"`
+	EmployeeID         int64      `json:"employee_id" db:"employee_id"`
+	EmployeeName       string     `json:"employee_name" db:"employee_name"`
+	FromTime           time.Time  `json:"from_time" db:"from_time"`
+	ToTime             *time.Time `json:"to_time" db:"to_time"`
+	MessagesIn         int        `json:"messages_in" db:"messages_in"`
+	MessagesOut        int        `json:"messages_out" db:"messages_out"`
+	ActiveChats        int        `json:"active_chats" db:"active_chats"`
+	NewContacts        int        `json:"new_contacts" db:"new_contacts"`
+	ResponseCount      int        `json:"response_count" db:"response_count"`
+	AvgResponseSeconds float64    `json:"avg_response_seconds" db:"avg_response_seconds"`
+	MaxResponseSeconds float64    `json:"max_response_seconds" db:"max_response_seconds"`
+	TotalChats         int        `json:"total_chats" db:"total_chats"`
+	UnansweredChats    int        `json:"unanswered_chats" db:"unanswered_chats"`
+	AlertsCount        int        `json:"-" db:"alerts_count"`
+}
+
+type MetricGroups struct {
+	Total  AssignmentMetrics
+	Groups []MetricGroup
+}
+
+type MetricGroup struct {
+	Key   string
+	Label string
+	Stats AssignmentMetrics
+}
+
+type EmployeeMetricRows struct {
+	Total       AssignmentMetrics
+	Employees   []AssignmentMetrics
+	Assignments []AssignmentMetrics
+}
+
 type MetricSeriesPoint struct {
-	Key   string  `json:"key"`
-	Label string  `json:"label"`
-	Value float64 `json:"value"`
+	Key      string                 `json:"key"`
+	Label    string                 `json:"label"`
+	Value    *float64               `json:"value"`
+	Operands map[MetricKey]*float64 `json:"operands,omitempty"`
 }
 
 type MetricPreview struct {
-	Metric             MetricKey           `json:"metric,omitempty"`
-	Unit               string              `json:"unit"`
-	Total              *float64            `json:"total"`
-	Series             []MetricSeriesPoint `json:"series"`
-	ThresholdTriggered *bool               `json:"threshold_triggered,omitempty"`
+	Metric             MetricKey               `json:"metric,omitempty"`
+	Unit               string                  `json:"unit"`
+	Total              *float64                `json:"total"`
+	Operands           map[MetricKey]*float64  `json:"operands,omitempty"`
+	Series             []MetricSeriesPoint     `json:"series"`
+	Assignments        []AssignmentMetrics     `json:"assignments,omitempty"`
+	ThresholdTriggered *bool                   `json:"threshold_triggered,omitempty"`
+	SampleSize         *int                    `json:"sample_size,omitempty"`
+	InsufficientSample bool                    `json:"insufficient_sample,omitempty"`
+	Comparison         *MetricPeriodComparison `json:"comparison,omitempty"`
+}
+
+type MetricThresholdHistory struct {
+	TriggeredDays    int                  `json:"triggered_days"`
+	EvaluatedDays    int                  `json:"evaluated_days"`
+	InsufficientDays int                  `json:"insufficient_days"`
+	MissingDays      int                  `json:"missing_days"`
+	Days             []MetricThresholdDay `json:"days"`
+}
+
+type MetricThresholdDay struct {
+	Day        string   `json:"day"`
+	Value      *float64 `json:"value"`
+	SampleSize *int     `json:"sample_size,omitempty"`
+	Status     string   `json:"status"`
+}
+
+type MetricPeriodComparison struct {
+	From     string                 `json:"from"`
+	To       string                 `json:"to"`
+	Total    *float64               `json:"total"`
+	Operands map[MetricKey]*float64 `json:"operands,omitempty"`
+	Delta    *float64               `json:"delta"`
+	Percent  *float64               `json:"percent"`
+	Series   []MetricSeriesPoint    `json:"series"`
 }

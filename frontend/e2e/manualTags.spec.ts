@@ -87,6 +87,7 @@ test('owner manages tags, applies them to chats and filters both views', async (
   await filters.getByLabel('Приоритет').selectOption('include');
   await filters.getByRole('button', { name: 'Готово' }).click();
   await expect(page).toHaveURL(/tag=vip/);
+  await expect(page.getByText('1 чат', { exact: true })).toBeVisible();
   await expect(list.getByRole('button', { name: /Марина/ })).toHaveCount(0);
   await page.getByRole('button', { name: 'Канбан' }).click();
   const kanban = page.getByRole('region', { name: 'Канбан чатов' });
@@ -105,8 +106,15 @@ test('owner manages tags, applies them to chats and filters both views', async (
   await list.getByRole('button', { name: /Алексей/ }).click();
   await editor.getByRole('button', { name: 'Снять тег «Приоритет»' }).click();
   await expect(list.getByRole('button', { name: /Алексей/ }).getByText('Приоритет')).toHaveCount(0);
+  await page.getByRole('button', { name: /^По тегам/ }).click();
+  await filters.getByLabel('Приоритет').selectOption('include');
+  await filters.getByRole('button', { name: 'Готово' }).click();
+  await expect(page).toHaveURL(/tag=vip/);
   await page.getByRole('button', { name: 'Справочник тегов' }).click();
   await catalog.getByRole('button', { name: 'Удалить тег «Приоритет»' }).click();
   await catalog.getByRole('button', { name: 'Удалить тег', exact: true }).click();
   await expect(catalog.getByText('Приоритет', { exact: true })).toHaveCount(0);
+  await catalog.getByRole('button', { name: 'Закрыть' }).click();
+  await expect(page).not.toHaveURL(/tag=vip/);
+  await expect(page.getByText('2 чата', { exact: true })).toBeVisible();
 });

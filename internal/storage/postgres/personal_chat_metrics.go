@@ -13,7 +13,7 @@ const responseDurationsCTE = `
 		FROM message_context
 		WINDOW chronology AS (PARTITION BY chat_id ORDER BY sent_at, telegram_message_id)
 	), responses AS (
-		SELECT account_id, chat_id, day, direction,
+		SELECT account_id, chat_id, day, direction, sent_at,
 		       CASE WHEN direction = 'out' AND previous_in_day >= day - 30 THEN
 		           sent_at - MIN(sent_at) FILTER (WHERE direction = 'in') OVER (
 		               PARTITION BY chat_id, out_before ORDER BY day
@@ -54,7 +54,8 @@ const effectiveAccountDailyStatsCTE = `
 		FROM working_chats wc
 		JOIN messages m ON m.chat_id = wc.id
 		WHERE ($4::bigint IS NULL OR wc.account_id = $4)
-		  AND m.sent_at >= (($2::date - 30)::timestamp AT TIME ZONE wc.timezone)
+		  AND m.sent_at >= (($2::date - 31)::timestamp AT TIME ZONE wc.timezone)
+		  AND (m.sent_at AT TIME ZONE wc.timezone)::date >= $2::date - 30
 		  AND m.sent_at < (($3::date + 1)::timestamp AT TIME ZONE wc.timezone)
 	), ` + responseDurationsCTE + `, message_days AS (
 		SELECT mc.account_id, mc.day,

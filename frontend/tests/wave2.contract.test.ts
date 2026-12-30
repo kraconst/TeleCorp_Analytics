@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   cancelAccountConnect,
   confirmAccountConnect,
+  createAccount,
   disconnectAccount,
   getAccount,
   getAccountConnectStatus,
@@ -19,6 +20,18 @@ import { server } from './server';
 afterEach(() => clearAuthToken());
 
 describe('Wave 2 frontend-to-backend contracts', () => {
+  it('explains how to resume an existing Telegram account without masking other conflicts', async () => {
+    const input = { employee_id: 3, phone: '+10000000000' };
+    for (const error of ['resource conflict', 'another conflict']) {
+      server.use(http.post('*/api/accounts', () => HttpResponse.json({ error }, { status: 409 })));
+      await expect(createAccount(1, input)).rejects.toMatchObject({
+        status: 409,
+        payload: { error },
+        message: error === 'resource conflict' ? expect.stringContaining('уже добавлен') : error,
+      });
+    }
+  });
+
   it('handles signup verification, login, /me, and emailed manager invitations', async () => {
     const pending = {
       verification_token: 'verification-token',

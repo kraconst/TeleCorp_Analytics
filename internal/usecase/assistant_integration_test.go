@@ -53,7 +53,7 @@ func (n integrationNames) FindNamesInText(_ context.Context, _ int64, text strin
 // Настоящие каталог и AI-клиент: провайдер ни в одном запросе не видит имён из истории и вопроса и
 // обрезанного телефона из результата инструмента, а пользователь получает восстановленный ответ.
 func TestAssistantHidesNamesFromProvider(t *testing.T) {
-	token := regexp.MustCompile(`⟦PS_[A-P]{24}_[0-9]{6,}⟧`)
+	token := regexp.MustCompile(`\[(?:PERSON|VALUE)_[A-Z]{12}_[1-9][0-9]*\]`)
 	toolCall := func(id, name string, args map[string]any) map[string]any {
 		encoded, err := json.Marshal(args)
 		if err != nil {

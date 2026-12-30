@@ -43,8 +43,39 @@ const (
 	// деградирует, а воркер индексации повторяет попытку.
 	searchStartupTimeout = 10 * time.Second
 	// searchIndexerInterval — период опроса outbox воркером индексации (RFC 09).
-	searchIndexerInterval = 5 * time.Second
+	searchIndexerInterval      = 5 * time.Second
+	metricNotificationInterval = 15 * time.Minute
 )
+
+type metricNotificationChecker interface {
+	CheckMetricNotifications(context.Context) (int, error)
+}
+
+func runMetricNotificationWorker(ctx context.Context, checker metricNotificationChecker, interval time.Duration) {
+	if checker == nil || interval <= 0 {
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	// Scan immediately and synchronously, so even a slow scan cannot overlap the next.
+	for ctx.Err() == nil {
+		checkCtx, cancel := context.WithTimeout(ctx, interval)
+		created, err := checker.CheckMetricNotifications(checkCtx)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			// Storage errors may include user data. Log only the outcome and count.
+			slog.Warn("Metric notification scan incomplete", "created", created, "timeout", errors.Is(err, context.DeadlineExceeded))
+		} else if created > 0 {
+			slog.Info("Metric notifications created", "created", created)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
 
 type noReplyAlertChecker interface {
 	CheckNoReplyAlerts(ctx context.Context) (int, error)
@@ -134,11 +165,15 @@ func run(ctx context.Context, args []string) error {
 		return runTelegramImport(ctx, cfg.Telegram, accountRepo, enrollment)
 	}
 
-	summarizer, err := newSummarizer(cfg.AI)
+	recognizer, err := newRecognizer(cfg.NER)
+	if err != nil {
+		return fmt.Errorf("NER configuration failed: %w", err)
+	}
+	summarizer, err := newSummarizer(cfg.AI, recognizer)
 	if err != nil {
 		return fmt.Errorf("AI client configuration failed: %w", err)
 	}
-	searchIndex, searchEmbedder, err := newSearchBackends(cfg.Search, cfg.Embedding)
+	searchIndex, searchEmbedder, err := newSearchBackends(cfg.Search, cfg.Embedding, recognizer)
 	if err != nil {
 		return fmt.Errorf("search configuration failed: %w", err)
 	}
@@ -207,14 +242,18 @@ func run(ctx context.Context, args []string) error {
 		Dashboard:       accountDailyStatsUsecase,
 		MaxContentChars: cfg.AI.MaxChars,
 	}
-	assistant, err := newAssistant(cfg.AI, cfg.Assistant, tools, contactRepo)
+	assistant, err := newAssistant(cfg.AI, cfg.Assistant, tools, contactRepo, recognizer)
 	if err != nil {
 		return fmt.Errorf("assistant configuration failed: %w", err)
 	}
 	h.SetAssistant(assistant)
 	// requestBudget — WriteTimeout и время graceful shutdown: синхронные generate и
 	// запрос к ассистенту успевают завершиться.
-	requestBudget := httpRequestBudget(cfg.AI.Timeout, cfg.Assistant.Timeout)
+	summaryBudget := cfg.AI.Timeout
+	if cfg.NER.Enabled {
+		summaryBudget += cfg.NER.Timeout
+	}
+	requestBudget := httpRequestBudget(summaryBudget, cfg.Assistant.Timeout)
 	// /tokens работает и при выключенном MCP: ранее выпущенные токены можно посмотреть и отозвать.
 	apiTokens := usecase.NewAPITokenUsecase(postgres.NewAPITokenStorage(db), usecase.APITokenOptions{MaxTTL: cfg.MCP.TokenMaxTTL})
 	h.SetAPITokens(apiTokens)
@@ -242,23 +281,24 @@ func run(ctx context.Context, args []string) error {
 	}
 	h.SetAccountConnect(usecase.NewAccountConnectUsecase(accountRepo, connector, locks))
 	client, err := telegram.NewSyncClient(cfg.Telegram, accountRepo)
-	// syncer и syncStorage создаются до проверки клиента: маршруты first import отвечают
-	// корректной ошибкой и без Telegram, а outbox индексации включается до запуска воркеров.
+	// Настраиваем очереди до запуска воркеров, даже если Telegram недоступен.
 	syncStorage := postgres.NewTelegramSyncStorage(db)
+	jobTimeout := summaryBudget + requestReserve
+	if cfg.NER.Enabled {
+		// После распознавания и генерации возможна вторая фаза NER — склонение.
+		jobTimeout += cfg.NER.Timeout
+	}
+	configureSummaryQueue(summaryUsecase, summaryRepo, syncStorage, summarizer, jobTimeout)
 	if searchIndex != nil {
 		// До запуска sync-воркеров: каждое новое сообщение попадает в outbox индексации
 		// в той же транзакции, что и вставка (RFC 09, «Транзакционность»).
 		syncStorage.EnableSearchOutbox()
 	}
-	syncer := usecase.NewSyncUsecase(syncStorage, client, usecase.SyncOptions{
-		OnChatUpdated: summaryUsecase.Enqueue,
-		Locks:         locks,
-	})
+	syncer := usecase.NewSyncUsecase(syncStorage, client, usecase.SyncOptions{Locks: locks})
 	h.SetAccountSync(syncer)
 	if err != nil {
 		slog.Warn("Telegram sync disabled", "error", err)
 	} else {
-		workers.Go(func() { syncer.RunNotifications(appCtx) })
 		workers.Go(func() {
 			syncer.RunFirstImports(appCtx, func(account usecase.SyncAccountRef, result usecase.SyncResult, err error) {
 				reportTelegramSync(h.Metrics(), account, result, err)
@@ -286,8 +326,11 @@ func run(ctx context.Context, args []string) error {
 		BaseContext:  func(net.Listener) context.Context { return appCtx },
 	}
 
-	// Воркер AI-саммаризации запускается всегда: без AI Enqueue — no-op, Run просто ждёт отмены.
+	// Без AI Run завершается, оставляя сохранённые задания до следующего запуска с AI.
 	workers.Go(func() { summaryUsecase.Run(appCtx) })
+	workers.Go(func() {
+		runMetricNotificationWorker(appCtx, accountDailyStatsUsecase, metricNotificationInterval)
+	})
 	workers.Go(func() {
 		log.Printf("No-reply alert worker started (interval=%s)", cfg.Alerts.CheckInterval)
 		runNoReplyAlertWorker(appCtx, alertUsecase, cfg.Alerts.CheckInterval)
@@ -323,6 +366,15 @@ func run(ctx context.Context, args []string) error {
 		shutdownErr = errors.Join(shutdownErr, srv.Close())
 	}
 	return finishShutdown(cancelApp, &workers, workerStopTimeout, serveErr, shutdownErr)
+}
+
+// Глубина очереди доступна и без AI. Импорт создаёт задания только при наличии модели.
+func configureSummaryQueue(summaryUsecase *usecase.ChatSummaryUsecase, summaryRepo usecase.SummaryQueueRepository,
+	syncStorage interface{ EnableSummaryQueue() }, summarizer usecase.ChatSummarizer, jobTimeout time.Duration) {
+	summaryUsecase.SetSummaryQueue(summaryRepo, jobTimeout)
+	if summarizer != nil {
+		syncStorage.EnableSummaryQueue()
+	}
 }
 
 // finishShutdown останавливает фоновые воркеры и собирает итог остановки сервера.
@@ -395,9 +447,18 @@ func healthChecker(p pinger, timeout time.Duration) handler.HealthChecker {
 	}
 }
 
+// Проверяем адрес без сети. Недоступность Slovnet блокирует отправку при обработке запроса.
+func newRecognizer(cfg config.NERConfig) (ai.Recognizer, error) {
+	if !cfg.Enabled {
+		slog.Warn("Slovnet disabled, only rule-based pseudonymisation is active")
+		return nil, nil
+	}
+	return ai.NewSlovnet(cfg.URL, cfg.Timeout)
+}
+
 // newSummarizer собирает AI-клиент. Без ключа или модели возвращает литеральный nil
 // (AI отключён, generate → 503). Ни ключ, ни его фрагменты не логируются.
-func newSummarizer(cfg config.AIConfig) (usecase.ChatSummarizer, error) {
+func newSummarizer(cfg config.AIConfig, recognizer ai.Recognizer) (usecase.ChatSummarizer, error) {
 	if !cfg.Enabled() {
 		log.Println("AI отключён: AI_API_KEY не задан")
 		return nil, nil
@@ -410,12 +471,13 @@ func newSummarizer(cfg config.AIConfig) (usecase.ChatSummarizer, error) {
 	if err != nil {
 		return nil, err
 	}
+	client.SetRecognizer(recognizer)
 	log.Printf("AI включён: model=%s, base=%s", cfg.Model, baseHost(cfg.BaseURL))
 	return client, nil
 }
 
 // httpRequestBudget — время на самый долгий синхронный HTTP-запрос: генерацию саммари или
-// ответ ассистента. Оба таймаута ограничены 5m в config, переполнения нет.
+// ответ ассистента. Каждый из таймаутов NER, AI и ассистента ограничен 5m в config.
 func httpRequestBudget(aiTimeout, assistantTimeout time.Duration) time.Duration {
 	return max(aiTimeout, assistantTimeout) + requestReserve
 }
@@ -423,7 +485,7 @@ func httpRequestBudget(aiTimeout, assistantTimeout time.Duration) time.Duration 
 // newAssistant собирает AI-ассистента (RFC 10). Без AI_API_KEY или модели возвращает nil:
 // маршрут отвечает 503, сервер работает. AI_TIMEOUT ограничивает одно обращение к LLM,
 // AI_MAX_CHARS — размер результата одного инструмента. Ключ не логируется.
-func newAssistant(aiCfg config.AIConfig, cfg config.AssistantConfig, deps readtools.Dependencies, names usecase.AssistantContactNames) (*usecase.AssistantUsecase, error) {
+func newAssistant(aiCfg config.AIConfig, cfg config.AssistantConfig, deps readtools.Dependencies, names usecase.AssistantContactNames, recognizer ai.Recognizer) (*usecase.AssistantUsecase, error) {
 	if !aiCfg.Enabled() {
 		log.Println("AI-ассистент отключён: AI_API_KEY не задан")
 		return nil, nil
@@ -436,6 +498,7 @@ func newAssistant(aiCfg config.AIConfig, cfg config.AssistantConfig, deps readto
 	if err != nil {
 		return nil, err
 	}
+	client.SetRecognizer(recognizer)
 	deps.MaxContentChars = aiCfg.MaxChars
 	sessions := func() (usecase.AssistantLLMSession, error) {
 		session, err := client.NewAssistantSession()
@@ -477,7 +540,7 @@ func mcpToolTimeout(requestBudget time.Duration) time.Duration {
 // Эмбеддер создаётся только при включённых эмбеддингах, и только тогда модель и размерность
 // передаются OpenSearch (иначе индекс "<prefix>-text" без векторов). Ошибка конфигурации
 // адаптера возвращается, как у ai.NewClient. В лог попадают только host и имя индекса.
-func newSearchBackends(search config.SearchConfig, emb config.EmbeddingConfig) (usecase.MessageSearchIndex, usecase.EmbeddingClient, error) {
+func newSearchBackends(search config.SearchConfig, emb config.EmbeddingConfig, recognizer ai.Recognizer) (usecase.MessageSearchIndex, usecase.EmbeddingClient, error) {
 	if !search.Enabled() {
 		log.Println("search: OpenSearch disabled, PostgreSQL fallback")
 		return nil, nil, nil
@@ -495,6 +558,7 @@ func newSearchBackends(search config.SearchConfig, emb config.EmbeddingConfig) (
 		if err != nil {
 			return nil, nil, fmt.Errorf("embedding client: %w", err)
 		}
+		client.SetRecognizer(recognizer)
 		embedder = client
 		indexCfg.EmbeddingModel = emb.Model
 		indexCfg.Dimensions = emb.Dimensions

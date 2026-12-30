@@ -335,6 +335,14 @@ func (h *Handler) InitRoutes() *gin.Engine {
 	r.GET("/analytics/dashboard", ownerOnly, h.GetDashboard)
 	r.GET("/analytics/accounts", ownerOnly, h.GetAccountRatings)
 	r.POST("/analytics/metrics/query", ownerOnly, h.PreviewMetric)
+	r.POST("/analytics/metrics/history", ownerOnly, h.MetricHistory)
+	r.POST("/analytics/metrics/chats", ownerOnly, h.MetricChats)
+	r.GET("/analytics/metrics/notifications", ownerOnly, h.ListMetricNotifications)
+	r.POST("/analytics/metrics/notifications/read", ownerOnly, h.MarkMetricNotificationsRead)
+	r.GET("/analytics/metrics/widgets", ownerOnly, h.ListMetricWidgets)
+	r.POST("/analytics/metrics/widgets", ownerOnly, h.CreateMetricWidget)
+	r.PATCH("/analytics/metrics/widgets/:id", ownerOnly, h.UpdateMetricWidget)
+	r.DELETE("/analytics/metrics/widgets/:id", ownerOnly, h.DeleteMetricWidget)
 
 	// Alerts
 	r.GET("/alerts", h.ListAlerts)
@@ -1461,10 +1469,15 @@ func parseDateRange(fromStr, toStr string) (time.Time, time.Time, error) {
 }
 
 func (h *Handler) GetDashboard(c *gin.Context) {
-	from, to, err := parseDateRange(c.Query("from"), c.Query("to"))
+	fromStr := c.Query("from")
+	from, to, err := parseDateRange(fromStr, c.Query("to"))
 	if err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
+	}
+	if fromStr == "" {
+		// Как в get_dashboard_stats, 30 дат включают последний день периода.
+		from = to.AddDate(0, 0, 1-30)
 	}
 
 	companyID, err := h.requestCompany(c)

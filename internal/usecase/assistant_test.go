@@ -502,8 +502,8 @@ func TestAssistantQueryToolErrors(t *testing.T) {
 }
 
 func TestAssistantQueryCards(t *testing.T) {
-	many := make([]domain.ToolChat, 0, 30)
-	for id := int64(1); id <= 30; id++ {
+	many := make([]domain.ToolChat, 0, maxAssistantCards)
+	for id := int64(1); id <= maxAssistantCards; id++ {
 		many = append(many, domain.ToolChat{ID: id})
 	}
 	results := []domain.ToolResult{
@@ -536,6 +536,55 @@ func TestAssistantQueryCards(t *testing.T) {
 	}
 	if !slices.Equal(got.ToolsUsed, []string{"search_chats"}) {
 		t.Fatalf("tools used = %v", got.ToolsUsed)
+	}
+}
+
+func TestAssistantQueryRejectsUntrackedToolContent(t *testing.T) {
+	full := make([]domain.ToolChat, maxAssistantCards)
+	for i := range full {
+		full[i].ID = int64(i + 1)
+	}
+	results := []domain.ToolResult{
+		assistantChatResult(full...),
+		{
+			Chats:           []domain.ToolChat{{ID: 1, ContactName: "Rejected"}, {ID: maxAssistantCards + 1}},
+			Content:         json.RawMessage(`{"text":"untracked"}`),
+			SensitiveValues: []string{"untracked"},
+			Degraded:        true,
+		},
+		assistantChatResult(domain.ToolChat{ID: 2, ContactName: "Updated"}),
+	}
+	tools := &assistantToolsFake{callFn: func(context.Context, string, string) (domain.ToolResult, error) {
+		result := results[0]
+		results = results[1:]
+		return result, nil
+	}}
+	session := &assistantSessionFake{steps: []assistantStep{
+		assistantSearches("a"), assistantSearches("b", "c"), assistantSays("Итог"),
+	}}
+	got, err := assistantAsk(t.Context(), tools, session, AssistantOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := session.toolMessages()
+	if len(messages) != 3 || !strings.Contains(messages[1].Content, "chat limit reached") ||
+		strings.Contains(messages[1].Content, "untracked") || slices.Contains(session.sensitive, "untracked") {
+		t.Fatalf("unexpected tool output: %+v, sensitive: %v", messages, session.sensitive)
+	}
+	if got.Degraded || len(got.Chats) != maxAssistantCards || got.Chats[0].ContactName != "" || got.Chats[1].ContactName != "Updated" {
+		t.Fatalf("unexpected result: %+v", got)
+	}
+}
+
+func TestAssistantQueryStripsModelChatLinks(t *testing.T) {
+	const links = "Ссылка на чат: [сайт](https://example.test/chat/60), [инструкция](/chat/help) и [раздел](#intro)"
+	session := &assistantSessionFake{steps: []assistantStep{assistantSays(
+		"Ссылка на чат: ![60](/chat/60). Ссылка на чат: [61](/chat/61). [Другой](/chats?view=split&chat_id=62). " +
+			"Ссылка на чат: !chat-63. Ссылка на чат: !64. Ссылка на чат: [60](#). " + links,
+	)}}
+	got, err := assistantAsk(t.Context(), &assistantToolsFake{}, session, AssistantOptions{})
+	if err != nil || got.Answer != "Чат 60. Чат 61. Другой. Чат 63. Чат 64. Чат 60. "+links || len(got.Chats) != 0 {
+		t.Fatalf("answer = %+v, err = %v", got, err)
 	}
 }
 

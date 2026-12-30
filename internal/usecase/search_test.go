@@ -1,6 +1,7 @@
 package usecase_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -162,9 +163,18 @@ func (s *searchIndexStub) SearchVector(ctx context.Context, vector []float32, f 
 }
 
 type searchEmbedderStub struct {
-	embedFn func(ctx context.Context, texts []string) ([][]float32, error)
-	calls   int
-	texts   [][]string
+	model        string
+	redacted     bool
+	redactionErr error
+	embedFn      func(ctx context.Context, texts []string) ([][]float32, error)
+	calls        int
+	texts        [][]string
+}
+
+func (s *searchEmbedderStub) EmbeddingModel() string { return s.model }
+
+func (s *searchEmbedderStub) EmbeddingQueryRedacted(context.Context, string) (bool, error) {
+	return s.redacted, s.redactionErr
 }
 
 func (s *searchEmbedderStub) Embed(ctx context.Context, texts []string) ([][]float32, error) {
@@ -460,13 +470,13 @@ func TestSearchModeSelectionAndDegradation(t *testing.T) {
 		{name: "vector without embeddings", indexOn: true, mode: domain.SearchModeVector, wantErr: domain.ErrUnavailable},
 		{name: "hybrid without embeddings", indexOn: true, mode: domain.SearchModeHybrid, wantErr: domain.ErrUnavailable},
 		{name: "auto with both backends is hybrid", indexOn: true, embedderOn: true, mode: domain.SearchModeAuto,
-			wantMode: domain.SearchModeHybrid, wantIDs: []int64{1, 3, 2}, wantFulltext: 1, wantVector: 1, wantEmbed: 1},
+			wantMode: domain.SearchModeHybrid, wantIDs: []int64{3, 1, 2}, wantFulltext: 1, wantVector: 1, wantEmbed: 1},
 		{name: "empty mode means auto", indexOn: true, embedderOn: true, mode: "",
-			wantMode: domain.SearchModeHybrid, wantIDs: []int64{1, 3, 2}, wantFulltext: 1, wantVector: 1, wantEmbed: 1},
+			wantMode: domain.SearchModeHybrid, wantIDs: []int64{3, 1, 2}, wantFulltext: 1, wantVector: 1, wantEmbed: 1},
 		{name: "explicit vector", indexOn: true, embedderOn: true, mode: domain.SearchModeVector,
 			wantMode: domain.SearchModeVector, wantIDs: []int64{3, 1}, wantVector: 1, wantEmbed: 1},
 		{name: "explicit hybrid", indexOn: true, embedderOn: true, mode: domain.SearchModeHybrid,
-			wantMode: domain.SearchModeHybrid, wantIDs: []int64{1, 3, 2}, wantFulltext: 1, wantVector: 1, wantEmbed: 1},
+			wantMode: domain.SearchModeHybrid, wantIDs: []int64{3, 1, 2}, wantFulltext: 1, wantVector: 1, wantEmbed: 1},
 		{name: "auto query embedding failure falls back to fulltext", indexOn: true, embedderOn: true, mode: domain.SearchModeAuto,
 			embedErr: backendDown, wantMode: domain.SearchModeFulltext, wantDegraded: true, wantIDs: []int64{1, 2}, wantFulltext: 1, wantEmbed: 1},
 		{name: "auto kNN failure falls back to fulltext", indexOn: true, embedderOn: true, mode: domain.SearchModeAuto,
@@ -607,6 +617,209 @@ func TestSearchBackendCallsHaveTimeouts(t *testing.T) {
 	}
 }
 
+func TestSearchHybridExactMatch(t *testing.T) {
+	for _, tc := range []struct {
+		name, query, other, exact string
+	}{
+		{"identifier in question", "где ТН-123?", "ТН-1234, АТН-123, ТН-123-А", "Накладная (тн-123) принята"},
+		{"phrase after partial match", "номер заказа", "номер заказан", "номер заказан, вот НОМЕР ЗАКАЗА."},
+		{"past snippet", "РАННИЙ ЗАЕЗД", "приезжайте раньше", strings.Repeat("я", domain.SearchSnippetRunes) + " ранний заезд"},
+		{"only one bonus", "API-456", "API-456_2", "API-456 API-456"},
+	} {
+		for _, mode := range []domain.SearchMode{domain.SearchModeHybrid, domain.SearchModeAuto} {
+			t.Run(tc.name+"/"+string(mode), func(t *testing.T) {
+				f := newSearchFixture(true, true)
+				f.repo.personalIDs = []int64{502}
+				f.repo.loadItemsFn = searchDB(
+					searchRow(1, 101, 502, tc.exact),
+					searchRow(2, 101, 501, tc.exact),
+					searchRow(3, 101, 501, tc.other),
+				)
+				// The answer is second in fulltext and absent from vector.
+				res, err := f.usecase().Search(searchOwnerCtx(t), searchCompanyID, domain.MessageSearchQuery{Query: tc.query, Mode: mode, Limit: 1})
+				if err != nil || len(res.Items) != 1 || res.Items[0].MessageID != 2 || !searchAlmostEqual(res.Items[0].Score, 1+0.25/3) {
+					t.Fatalf("expected exact allowed match before limit: %+v, %v", res, err)
+				}
+			})
+		}
+	}
+}
+
+func TestSearchHybridShortExactMatchWithoutBonus(t *testing.T) {
+	f := newSearchFixture(true, true)
+	f.embedder.model = "bge-m3"
+	f.repo.loadItemsFn = searchDB(
+		searchRow(1, 101, 501, "НДС20"),
+		searchRow(2, 101, 502, "Цена с НДС"),
+	)
+	f.index.vectorFn = func(context.Context, []float32, domain.MessageSearchFilter, int) ([]domain.SearchHit, error) {
+		return []domain.SearchHit{{MessageID: 1, Score: 0.5}}, nil
+	}
+	res, err := f.usecase().Search(searchOwnerCtx(t), searchCompanyID, domain.MessageSearchQuery{Query: "ндс", Mode: domain.SearchModeHybrid})
+	if err != nil || len(res.Items) != 1 || res.Items[0].MessageID != 2 || !searchAlmostEqual(res.Items[0].Score, 0.25/3) {
+		t.Fatalf("expected only whole word outside vector top-k without RRF bonus: %+v, %v", res, err)
+	}
+}
+
+type singlePassQueryStub struct {
+	*searchEmbedderStub
+	queries []string
+}
+
+func (s *singlePassQueryStub) EmbedQuery(_ context.Context, query string) ([]float32, bool, error) {
+	s.queries = append(s.queries, query)
+	if strings.HasPrefix(query, "@") {
+		return nil, true, nil
+	}
+	return []float32{1, 0}, false, nil
+}
+
+func TestSearchSinglePassQueryAndTelegramUsername(t *testing.T) {
+	f := newSearchFixture(true, true)
+	f.embedder.redactionErr = domain.ErrUnavailable // legacy guard must not run
+	client := &singlePassQueryStub{searchEmbedderStub: f.embedder}
+	uc := usecase.NewSearchUsecase(f.repo, f.accounts, f.index, client)
+	uc.SetAccessLogRepository(f.logs)
+	f.index.fulltextFn = func(context.Context, string, domain.MessageSearchFilter, int) ([]domain.SearchHit, error) {
+		return searchHits(1, 2, 3, 4, 5, 6), nil
+	}
+	f.repo.loadItemsFn = searchDB(
+		searchRow(1, 101, 501, "other@auditlead.test"),
+		searchRow(2, 101, 502, "@AuditLead/@sales_team"),
+		searchRow(3, 101, 503, "@auditlead_backup"),
+		searchRow(4, 101, 504, "@sales_team2"),
+		searchRow(5, 101, 505, "@auditlead|@sales_team"),
+		searchRow(6, 101, 506, "user+tag@sales_team.test"),
+	)
+	for _, query := range []string{"@auditlead", "@sales_team"} {
+		res, err := uc.Search(searchOwnerCtx(t), searchCompanyID, domain.MessageSearchQuery{Mode: domain.SearchModeHybrid, Query: query})
+		if err != nil || !slices.Equal(searchItemIDs(res.Items), []int64{2, 5}) || f.index.vectorCalls != 0 {
+			t.Fatalf("%s: %+v vector calls=%d err=%v", query, res, f.index.vectorCalls, err)
+		}
+	}
+	_, err := uc.Search(searchOwnerCtx(t), searchCompanyID, domain.MessageSearchQuery{Mode: domain.SearchModeVector, Query: "текст"})
+	if err != nil || f.index.vectorCalls != 1 || f.embedCalls() != 0 || !slices.Equal(client.queries, []string{"@auditlead", "@sales_team", "текст"}) {
+		t.Fatalf("queries=%v vector=%d embed=%d err=%v", client.queries, f.index.vectorCalls, f.embedCalls(), err)
+	}
+}
+
+func TestSearchRedactedContact(t *testing.T) {
+	for _, mode := range []domain.SearchMode{domain.SearchModeVector, domain.SearchModeHybrid, domain.SearchModeAuto} {
+		t.Run(string(mode), func(t *testing.T) {
+			f := newSearchFixture(true, true)
+			f.embedder.redacted = true
+			f.index.fulltextFn = func(context.Context, string, domain.MessageSearchFilter, int) ([]domain.SearchHit, error) {
+				return searchHits(1, 2, 3, 4, 5, 6), nil
+			}
+			f.repo.personalIDs = []int64{503}
+			f.repo.loadItemsFn = searchDB(
+				searchRow(1, 101, 501, "other@example.test"),
+				searchRow(2, 101, 502, "Почта: Lead@example.test"),
+				searchRow(3, 101, 503, "Личное: lead@example.test"),
+				searchRow(4, 201, 504, "Чужое: lead@example.test"),
+				searchRow(5, 101, 505, "backup.lead@example.test"),
+				searchRow(6, 101, 506, "lead@example.test.invalid"),
+			)
+			q := domain.MessageSearchQuery{Mode: mode, Query: "lead@example.test"}
+			res, err := f.usecase().Search(searchManagerCtx(t, 11), searchCompanyID, q)
+			wantMode, wantIDs := domain.SearchModeHybrid, []int64{2}
+			if mode == domain.SearchModeVector {
+				wantMode, wantIDs = domain.SearchModeVector, nil
+			}
+			if err != nil || res.ModeUsed != wantMode || res.Degraded || res.Items == nil || !slices.Equal(searchItemIDs(res.Items), wantIDs) {
+				t.Fatalf("result = %+v, err = %v", res, err)
+			}
+			if f.embedCalls() != 0 || f.index.vectorCalls != 0 {
+				t.Fatal("redacted query must not reach embeddings or kNN")
+			}
+		})
+	}
+}
+
+func TestSearchRedactionError(t *testing.T) {
+	for _, mode := range []domain.SearchMode{domain.SearchModeVector, domain.SearchModeHybrid, domain.SearchModeAuto} {
+		f := newSearchFixture(true, true)
+		f.embedder.redactionErr = domain.ErrUnavailable
+		res, err := f.usecase().Search(searchOwnerCtx(t), searchCompanyID, domain.MessageSearchQuery{Mode: mode, Query: "текст"})
+		if mode == domain.SearchModeAuto {
+			if err != nil || !res.Degraded || res.ModeUsed != domain.SearchModeFulltext {
+				t.Fatalf("auto result = %+v, err = %v", res, err)
+			}
+		} else if !errors.Is(err, domain.ErrUnavailable) {
+			t.Fatalf("%s error = %v", mode, err)
+		}
+		if f.embedCalls() != 0 || f.index.vectorCalls != 0 {
+			t.Fatal("query sent after redaction failure")
+		}
+	}
+}
+
+func TestSearchHybridRelevance(t *testing.T) {
+	const mini = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+	for _, tc := range []struct {
+		name, model, query string
+		mode               domain.SearchMode
+		fulltext           []int64
+		scores             []float64
+		want               []int64
+	}{
+		{"auto rejects weak tail", "bge-m3", "возврат денег", domain.SearchModeAuto, nil, []float64{.812, .746}, []int64{1}},
+		{"nothing relevant", "BAAI/bge-m3", "вечеринка", domain.SearchModeHybrid, nil, []float64{.691, .684}, nil},
+		{"weak short query after ACL", "bge-m3", "субботняя вечеринка", domain.SearchModeHybrid, []int64{4}, []float64{.802, .785, .65, .98}, nil},
+		{"weak one word", mini, "вечеринка", domain.SearchModeAuto, nil, []float64{.745, .701}, nil},
+		{"confident short query", "bge-m3", "рекламация", domain.SearchModeHybrid, nil, []float64{.80, .75}, []int64{1}},
+		{"long query", "bge-m3", "возврат за неисправность", domain.SearchModeHybrid, nil, []float64{.802, .785}, []int64{1, 2}},
+		{"single candidate", mini, "рекламация", domain.SearchModeHybrid, nil, []float64{.71}, []int64{1}},
+		{"exact short query", mini, "смена пароля", domain.SearchModeHybrid, nil, []float64{.745, .701}, []int64{2}},
+		{"strong short query", "bge-m3", "возврат", domain.SearchModeHybrid, nil, []float64{.82, .81}, []int64{1, 2}},
+		{"close neighbours after ACL", "bge-m3:latest", "рекламация", domain.SearchModeHybrid, nil, []float64{.88, .82, .819, .99}, []int64{1, 2}},
+		{"shared leader after ACL", "bge-m3", "брак из-за доставки", domain.SearchModeHybrid, []int64{4, 1, 2}, []float64{.75, .749, .68, .99}, []int64{1}},
+		{"short shared leader without tolerance", mini, "северное сияние", domain.SearchModeHybrid, []int64{3}, []float64{.50, .48, .694}, nil},
+		{"only shared leader has tolerance", mini, "возврат денег покупателю", domain.SearchModeAuto, []int64{1, 2}, []float64{.69, .68}, []int64{1}},
+		{"shared leader at floor minus tolerance", mini, "возврат денег покупателю", domain.SearchModeHybrid, []int64{1}, []float64{.67}, []int64{1}},
+		{"below shared leader tolerance", "bge-m3", "возврат денег покупателю", domain.SearchModeHybrid, []int64{1}, []float64{.749}, nil},
+		{"different leaders", "bge-m3", "возврат денег покупателю", domain.SearchModeHybrid, []int64{2, 1}, []float64{.77, .76}, nil},
+		{"shared leader with wrong code", "bge-m3", "где заказ ТН-123", domain.SearchModeHybrid, []int64{1}, []float64{.77}, nil},
+		{"MiniLM floor and gap", mini, "рекламация", domain.SearchModeHybrid, nil, []float64{.79, .73, .71}, []int64{1, 2}},
+		{"MiniLM no match", "paraphrase-multilingual-MiniLM-L12-v2", "вечеринка", domain.SearchModeHybrid, nil, []float64{.699, .68}, nil},
+		{"weak exact and missing vector", "bge-m3", "смена пароля", domain.SearchModeHybrid, []int64{3, 2}, []float64{.64}, []int64{2}},
+		{"exact before snippet", "bge-m3", "смена пароля", domain.SearchModeHybrid, nil, []float64{.64, .60}, []int64{2}},
+		{"code rejects near match", "bge-m3", "где ТН-123?", domain.SearchModeHybrid, []int64{1, 3}, []float64{.96, .95, .40}, []int64{3}},
+		{"no matching code", "bge-m3", "ТН-124", domain.SearchModeAuto, []int64{1}, []float64{.96, .95}, nil},
+		{"unknown model unchanged", "other", "вечеринка", domain.SearchModeHybrid, nil, []float64{.53, .50}, []int64{1, 2}},
+		{"no vectors", "bge-m3", "рекламация", domain.SearchModeHybrid, []int64{2, 1}, nil, []int64{2, 1}},
+		{"vector unchanged", "bge-m3", "вечеринка", domain.SearchModeVector, nil, []float64{.53, .50}, []int64{1, 2}},
+		{"fulltext unchanged", "bge-m3", "рекламация", domain.SearchModeFulltext, []int64{2, 1}, nil, []int64{2, 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSearchFixture(true, true)
+			f.embedder.model = tc.model
+			f.repo.personalIDs = []int64{504}
+			f.repo.loadItemsFn = searchDB(
+				searchRow(1, 101, 501, "Возврат за бракованный товар ТН-1234"),
+				searchRow(2, 101, 502, strings.Repeat("я", domain.SearchSnippetRunes)+" смена пароля"),
+				searchRow(3, 101, 503, "ТН-123 передана в доставку у северных ворот"),
+				searchRow(4, 101, 504, "Личный чат"),
+			)
+			f.index.fulltextFn = func(context.Context, string, domain.MessageSearchFilter, int) ([]domain.SearchHit, error) {
+				return searchHits(tc.fulltext...), nil
+			}
+			f.index.vectorFn = func(context.Context, []float32, domain.MessageSearchFilter, int) ([]domain.SearchHit, error) {
+				hits := make([]domain.SearchHit, len(tc.scores))
+				for i, score := range tc.scores {
+					hits[i] = domain.SearchHit{MessageID: int64(i + 1), Score: score}
+				}
+				slices.SortFunc(hits, func(a, b domain.SearchHit) int { return cmp.Compare(b.Score, a.Score) })
+				return hits, nil
+			}
+			res, err := f.usecase().Search(searchOwnerCtx(t), searchCompanyID, domain.MessageSearchQuery{Query: tc.query, Mode: tc.mode})
+			if err != nil || res.Items == nil || !slices.Equal(searchItemIDs(res.Items), tc.want) {
+				t.Fatalf("got %+v, %v, want IDs %v", res, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestSearchHybridRRF(t *testing.T) {
 	hybrid := func(t *testing.T, fulltext, vector []domain.SearchHit, limit int, rows ...domain.MessageSearchItem) (*searchFixture, domain.MessageSearchResult) {
 		t.Helper()
@@ -629,22 +842,23 @@ func TestSearchHybridRRF(t *testing.T) {
 
 	t.Run("order and scores", func(t *testing.T) {
 		f, res := hybrid(t, searchHits(1, 2, 3), searchHits(3, 1, 4), 0)
-		if got := searchItemIDs(res.Items); !slices.Equal(got, []int64{1, 3, 2, 4}) {
-			t.Fatalf("items = %v, want [1 3 2 4]", got)
+		if got := searchItemIDs(res.Items); !slices.Equal(got, []int64{3, 1, 4, 2}) {
+			t.Fatalf("items = %v, want [3 1 4 2]", got)
 		}
-		want := []float64{1.0/61 + 1.0/62, 1.0/63 + 1.0/61, 1.0 / 62, 1.0 / 63}
+		want := []float64{1.0/2 + 0.25/4, 1.0/3 + 0.25/2, 1.0 / 4, 0.25 / 3}
 		for i, item := range res.Items {
 			if !searchAlmostEqual(item.Score, want[i]) {
 				t.Fatalf("score[%d] = %v, want %v", i, item.Score, want[i])
 			}
 		}
-		if !slices.Equal(f.repo.loadItemsIDs[0], []int64{1, 3, 2, 4}) {
+		if !slices.Equal(f.repo.loadItemsIDs[0], []int64{3, 1, 4, 2}) {
 			t.Fatalf("hydrated ids = %v, want RRF order", f.repo.loadItemsIDs[0])
 		}
 	})
 
 	t.Run("tie broken by message id desc", func(t *testing.T) {
-		_, res := hybrid(t, searchHits(5, 6), searchHits(6, 5), 0)
+		// Text rank 1 and vector rank 7 both contribute 0.125.
+		_, res := hybrid(t, searchHits(5), searchHits(10, 11, 12, 13, 14, 15, 6), 0)
 		if got := searchItemIDs(res.Items); !slices.Equal(got, []int64{6, 5}) {
 			t.Fatalf("items = %v, want [6 5]", got)
 		}
@@ -656,16 +870,16 @@ func TestSearchHybridRRF(t *testing.T) {
 	t.Run("missing rows are dropped and order is kept", func(t *testing.T) {
 		_, res := hybrid(t, searchHits(1, 2, 3), searchHits(3, 1, 4), 0,
 			searchRow(1, 101, 501, "a"), searchRow(2, 101, 501, "b"), searchRow(4, 101, 501, "d"))
-		if got := searchItemIDs(res.Items); !slices.Equal(got, []int64{1, 2, 4}) {
-			t.Fatalf("items = %v, want [1 2 4]", got)
+		if got := searchItemIDs(res.Items); !slices.Equal(got, []int64{1, 4, 2}) {
+			t.Fatalf("items = %v, want [1 4 2]", got)
 		}
 	})
 
 	t.Run("limit applies after hydration", func(t *testing.T) {
 		f, res := hybrid(t, searchHits(1, 2, 3), searchHits(3, 1, 4), 2,
 			searchRow(2, 101, 501, "b"), searchRow(3, 101, 501, "c"), searchRow(4, 101, 501, "d"))
-		if got := searchItemIDs(res.Items); !slices.Equal(got, []int64{3, 2}) {
-			t.Fatalf("items = %v, want [3 2]", got)
+		if got := searchItemIDs(res.Items); !slices.Equal(got, []int64{3, 4}) {
+			t.Fatalf("items = %v, want [3 4]", got)
 		}
 		if !slices.Equal(f.index.ks, []int{6, 6}) {
 			t.Fatalf("k = %v, want limit*3 for each list", f.index.ks)
@@ -1099,6 +1313,60 @@ func searchOutboxFixture(embedderOn bool) *searchFixture {
 		}, nil
 	}
 	return f
+}
+
+func TestSearchPrivacyRecheckedBeforeFirstEmbedding(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		fresh  int
+		hidden []int64
+	}{
+		{"mixed fresh batch", 3, []int64{502}},
+		{"all hidden on retry", 0, []int64{501, 502}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, queue := searchQueueFixture(tc.fresh, 3-tc.fresh)
+			load := f.repo.loadDocsFn
+			f.repo.loadDocsFn = func(ctx context.Context, ids []int64) ([]domain.SearchDocument, error) {
+				docs, err := load(ctx, ids)
+				docs[0].ChatID = 502
+				docs[2].Text = ""
+				return docs, err
+			}
+			// The personal tag is confirmed after loading, while the worker
+			// acknowledges the empty document.
+			f.repo.completeFn = func(ctx context.Context, ids []int64) error {
+				if slices.Contains(ids, 3) {
+					f.repo.personalIDs = tc.hidden
+				}
+				return queue.complete(ctx, ids)
+			}
+			n, err := f.usecase().ProcessOutboxBatch(t.Context())
+			if err != nil || n != 3 || len(queue.events) != 0 || len(f.repo.failed) != 0 {
+				t.Fatalf("n=%d err=%v remaining=%v failed=%v", n, err, queue.events, f.repo.failed)
+			}
+			if len(tc.hidden) == 2 {
+				if f.embedCalls() != 0 || len(f.index.indexed) != 0 {
+					t.Fatal("all documents were personal before the first request")
+				}
+				return
+			}
+			if f.embedCalls() != 1 || !slices.Equal(f.embedder.texts[0], []string{searchQueueText(1002)}) ||
+				len(f.index.indexed) != 1 || len(f.index.indexed[0]) != 1 || f.index.indexed[0][0].MessageID != 1002 {
+				t.Fatalf("unexpected requests: texts=%v bulk=%v", f.embedder.texts, f.index.indexed)
+			}
+		})
+	}
+
+	t.Run("classification unavailable before first request", func(t *testing.T) {
+		f, queue := searchQueueFixture(2, 0)
+		f.repo.personalErr = errors.New("classification unavailable")
+		_, err := f.usecase().ProcessOutboxBatch(t.Context())
+		if !errors.Is(err, f.repo.personalErr) || f.embedCalls() != 0 || len(f.index.indexed) != 0 ||
+			len(queue.events) != 2 || len(f.repo.failed) != 1 {
+			t.Fatalf("err=%v calls=%d bulk=%v remaining=%v", err, f.embedCalls(), f.index.indexed, queue.events)
+		}
+	})
 }
 
 func TestSearchPrivacyRecheckedBeforeRetriesAndBulk(t *testing.T) {

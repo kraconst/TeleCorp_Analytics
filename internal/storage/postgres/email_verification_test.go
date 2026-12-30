@@ -87,6 +87,29 @@ func TestEmailRegistrationConfirmationPostgres(t *testing.T) {
 	}
 }
 
+func TestEmailRegistrationExpiryAndResendPostgres(t *testing.T) {
+	ctx, db := newEmailVerificationTestDB(t)
+	repo := postgres.NewUserStorage(db)
+	now := time.Now().UTC().Truncate(time.Second)
+	registration := testEmailRegistration("expiry", "expiry@example.test", now)
+	if err := repo.CreateEmailRegistration(ctx, registration, now); err != nil {
+		t.Fatal(err)
+	}
+	expiry := now.Add(10 * time.Minute)
+	if _, _, err := repo.ConfirmEmailRegistration(ctx, registration.KeyHash, registration.CodeMAC, expiry); !errors.Is(err, domain.ErrEmailChallengeInvalid) {
+		t.Fatalf("code at the ten-minute boundary: %v", err)
+	}
+	replacement := emailTestDigest("after-expiry")
+	next, err := repo.ReissueEmailRegistration(ctx, registration.KeyHash, "", replacement, expiry,
+		expiry.Add(10*time.Minute), expiry.Add(time.Minute))
+	if err != nil || !next.ExpiresAt.Equal(expiry.Add(10*time.Minute)) {
+		t.Fatalf("resend after expiry: %v, expires at %v", err, next.ExpiresAt)
+	}
+	if _, owner, err := repo.ConfirmEmailRegistration(ctx, registration.KeyHash, replacement, next.ExpiresAt.Add(-time.Second)); err != nil || owner.Email != registration.Email {
+		t.Fatalf("replacement code before expiry: %v", err)
+	}
+}
+
 func TestConcurrentEmailRegistrationPostgres(t *testing.T) {
 	ctx, db := newEmailVerificationTestDB(t)
 	repo := postgres.NewUserStorage(db)
@@ -170,8 +193,16 @@ func TestEmailInvitationIsScopedAndSingleUsePostgres(t *testing.T) {
 	if _, err := repo.AcceptEmailInvitation(ctx, invitation.KeyHash, "fixture-password-hash", reissued.SentAt); !errors.Is(err, domain.ErrEmailChallengeInvalid) {
 		t.Fatalf("replaced invite was accepted: %v", err)
 	}
+	occupied := reissued
+	occupied.KeyHash = emailTestDigest("occupied-email")
+	occupied.Email = "Inviting-Owner@EXAMPLE.test"
+	occupied.SentAt = reissued.SentAt.Add(time.Minute)
+	if err := repo.CreateEmailInvitation(ctx, occupied); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("existing login invited for another employee: %v", err)
+	}
+	// The previous invitation must still be usable after the failed replacement.
 	assertSingleEmailConsumption(t, domain.ErrEmailChallengeInvalid, func() error {
-		_, err := repo.AcceptEmailInvitation(ctx, reissued.KeyHash, "fixture-password-hash", reissued.SentAt)
+		_, err := repo.AcceptEmailInvitation(ctx, reissued.KeyHash, "fixture-password-hash", occupied.SentAt)
 		return err
 	})
 	manager, err := repo.GetByEmail(ctx, reissued.Email)
@@ -182,6 +213,30 @@ func TestEmailInvitationIsScopedAndSingleUsePostgres(t *testing.T) {
 	reissued.SentAt = reissued.SentAt.Add(time.Minute)
 	if err := repo.CreateEmailInvitation(ctx, reissued); !errors.Is(err, domain.ErrConflict) {
 		t.Fatalf("already linked employee invited: %v", err)
+	}
+}
+
+func TestEmailInvitationExpiryPostgres(t *testing.T) {
+	ctx, db := newEmailVerificationTestDB(t)
+	repo := postgres.NewUserStorage(db)
+	companyID := createInvitationTestCompany(t, ctx, repo, "owner@example.test")
+	employeeID, err := postgres.NewEmployeeStorage(db).Create(ctx, domain.Employee{CompanyID: companyID, Name: "Employee", IsActive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	invite := domain.EmailInvitation{
+		KeyHash: emailTestDigest("expiry-invite"), Email: "employee@example.test", CompanyID: companyID,
+		EmployeeID: employeeID, SentAt: now, ExpiresAt: now.Add(24 * time.Hour),
+	}
+	if err := repo.CreateEmailInvitation(ctx, invite); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AcceptEmailInvitation(ctx, invite.KeyHash, "fixture-password-hash", invite.ExpiresAt); !errors.Is(err, domain.ErrEmailChallengeInvalid) {
+		t.Fatalf("invitation at the 24-hour boundary: %v", err)
+	}
+	if _, err := repo.GetByEmail(ctx, invite.Email); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("expired invitation created a login: %v", err)
 	}
 }
 

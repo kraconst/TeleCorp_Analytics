@@ -10,6 +10,27 @@ func metricLiteral(value float64) *MetricFormula {
 	return &MetricFormula{Value: &value}
 }
 
+func TestResponseAndChatMetricKeys(t *testing.T) {
+	for name, key := range map[string]MetricKey{
+		"max_response_time": MetricMaxResponseTime,
+		"total_chats":       MetricTotalChats,
+		"overdue_share":     MetricOverdueShare,
+	} {
+		if string(key) != name || !key.IsValid() {
+			t.Fatalf("expected supported metric %q, got %q", name, key)
+		}
+		formula := MetricFormula{Metric: key}
+		result, err := formula.Evaluate(map[MetricKey]float64{key: 0})
+		if err != nil || result == nil || *result != 0 {
+			t.Fatalf("expected measured zero for %s, got %v, %v", name, result, err)
+		}
+		result, err = formula.Evaluate(nil)
+		if result != nil || err != nil {
+			t.Fatalf("expected missing value for %s, got %v, %v", name, result, err)
+		}
+	}
+}
+
 func TestMetricFormulaEvaluate(t *testing.T) {
 	// (12 - 4) * 3 / (2 + 4)
 	formula := &MetricFormula{

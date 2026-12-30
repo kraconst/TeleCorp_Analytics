@@ -139,7 +139,7 @@ function CreateAccountDialog({
           <Send className="mr-2 inline size-4" />
           После создания откроется мастер подключения Telegram (код по телефону или QR-ссылка).
         </div>
-        {mutation.isError && <ErrorState description={mutation.error.message} />}
+        {mutation.isError && <ErrorState title="Не удалось добавить аккаунт" description={mutation.error.message} />}
         <div className="flex justify-end gap-2 border-t border-stone-200 pt-4">
           <Button variant="ghost" onClick={() => changeOpen(false)}>
             Отмена
@@ -176,6 +176,7 @@ function ReassignDialog({
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.accounts(companyId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.chatLists(companyId) }),
+        queryClient.invalidateQueries({ queryKey: ['analytics'] }),
       ]);
       showToast('Ответственный изменён');
       setEmployeeId('');
@@ -555,6 +556,7 @@ export function AccountsPage() {
       <AccountMetricsDialog
         key={`metrics-${metricsAccount?.id ?? 'closed'}`}
         companyId={session.companyId}
+        canViewAssignments={session.role === 'owner'}
         account={metricsAccount}
         onClose={() => setMetricsAccount(undefined)}
       />

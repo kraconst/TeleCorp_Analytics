@@ -4,6 +4,8 @@
 
 Менеджер корпоративных Telegram-аккаунтов для малого и среднего бизнеса: контроль переписок и активности сотрудников без ручного просмотра чатов.
 
+**Wave 3** · [Установка, обновление, резервная копия и откат](docs/wave3-release.md) · [Параметры сервера](DEPLOY.md) · [Ручная приёмка](docs/wave3-manual-test.md)
+
 ## Структура
 
 ```
@@ -20,25 +22,25 @@ internal/storage/postgres/    реализация работы с базой д
 
 ## Как запустить
 
-Понадобятся [Go 1.26+](https://go.dev/dl/) и [Docker](https://www.docker.com/products/docker-desktop/) для запуска в контейнере.
+### Docker Compose
 
-### Локально
+Для нового локального проекта настройте [`.env`](docs/wave3-release.md#env) и выполните команды из корня. Нужны Docker Compose v2, Node.js 22 и npm. Для регистрации компании понадобится почтовый приёмник. Не используйте локальные настройки авторизации на публичном сервере.
 
 ```bash
+( cd frontend && npm ci && npm run build )
+docker compose up -d --build --wait --wait-timeout 240
+curl -fsS http://localhost/api/health
+```
+
+Caddy раздаёт `frontend/dist` и передаёт `/api/*` в Go. При изменённом `CADDY_HTTP_PORT` добавьте порт к адресу. Для действующего проекта используйте [инструкцию обновления](docs/wave3-release.md#prepare).
+
+### Go на хосте
+
+Нужны Go версии не ниже указанной в [go.mod](go.mod) и PostgreSQL 16. Передайте параметры из `.env` через окружение процесса. Сервер сам файл не загружает. Запускайте из корня, чтобы были доступны SQL-файлы. Для AI и эмбеддингов отдельно запустите [Slovnet](#псевдонимизация-перед-обращением-к-моделям).
+
+```bash
+docker compose up -d --wait postgres
 go run ./cmd/app
-```
-
-### В Docker
-
-```bash
-docker build -t go-server:1 .
-docker run --rm -p 8080:8080 go-server:1
-```
-
-Готовый образ без сборки:
-
-```bash
-docker run --rm -p 8080:8080 ghcr.io/kraconst/go-server:1
 ```
 
 ### Frontend
@@ -78,7 +80,10 @@ npm run e2e
 | `AI_API_BASE_URL` | `https://api.openai.com/v1` | base URL OpenAI-совместимого API |
 | `AI_API_KEY`  | пусто              | ключ AI; пусто — AI отключён, generate отвечает `503` |
 | `AI_MODEL`    | —                  | модель AI-саммари; без неё саммари отключено, а ассистенту нужна `ASSISTANT_MODEL` |
-| `AI_TIMEOUT`  | `30s`              | таймаут запроса к AI (Go duration, не больше `5m`); `WriteTimeout` и ожидание HTTP-запросов при остановке = `max(AI_TIMEOUT, ASSISTANT_TIMEOUT) + 5s` (плюс до 5s на фоновый воркер) |
+| `AI_TIMEOUT`  | `30s`              | таймаут запроса к AI (Go duration, не больше `5m`). При включённом Slovnet бюджет HTTP равен `max(AI_TIMEOUT + NER_TIMEOUT, ASSISTANT_TIMEOUT) + 5s`, иначе слагаемое `NER_TIMEOUT` равно нулю |
+| `NER_ENABLED` | `true` | локальное распознавание имён, организаций и мест. Явное `false` оставляет только правила и снижает защиту |
+| `NER_URL` | `http://127.0.0.1:8091` | в Compose автоматически используется `http://slovnet:8091` |
+| `NER_TIMEOUT` | `15s` | таймаут локального распознавания, от значения выше нуля до `5m` включительно |
 | `AI_MAX_MESSAGES` | `50`           | максимум сообщений в контексте AI |
 | `AI_MAX_CHARS` | `12000`           | максимум символов текста сообщений в контексте AI и в результате одного инструмента ассистента или MCP (для инструмента не меньше 2000) |
 | `ASSISTANT_MODEL` | `AI_MODEL`     | модель AI-ассистента с поддержкой function calling; адрес и ключ — из `AI_*`, без ключа или модели `POST /assistant/query` отвечает `503` |
@@ -91,6 +96,37 @@ npm run e2e
 | `API_TOKEN_MAX_TTL` | `2160h`      | наибольший срок API-токена (Go duration, не меньше `24h`; `2160h` = 90 дней) |
 
 Как выпустить API-токен и подключить Claude Code, Codex CLI, Cursor или Antigravity, описано в [docs/skills/telecorp-mcp/SKILL.md](docs/skills/telecorp-mcp/SKILL.md).
+
+### Псевдонимизация перед обращением к моделям
+
+При обновлении пересоберите API и Slovnet из одного коммита по [инструкции релиза](docs/wave3-release.md#prepare).
+Slovnet работает в закрытой сети без публикации порта. В его образ входят pymorphy3 и русский словарь.
+При первом запуске сборка загружает модели Slovnet и Navec. Для запуска Go на хосте
+запустите сервис отдельно, оставив `NER_URL` незаданным.
+
+```bash
+docker build -t telecorp-slovnet ./services/slovnet
+docker run --rm -d --name telecorp-slovnet -p 127.0.0.1:8091:8091 telecorp-slovnet
+curl http://127.0.0.1:8091/health
+```
+
+Локальный сервис получает исходные фрагменты текста. При его недоступности API продолжает
+работать, но блокирует отправку этих запросов к моделям. В саммари, автотегах, алертах
+и ассистенте распознанные значения заменяются типизированными маркерами. Соответствия
+для восстановления хранятся только в памяти запроса. Для эмбеддингов остаются только типы
+без обратного словаря. После обновления или смены режима владелец каждой компании
+с векторным поиском запускает [переиндексацию](docs/rfc/09-vector-and-elastic-search.md)
+через `POST /search/reindex`.
+
+В саммари и итоговых ответах ассистента модель указывает падежи отдельно от текста.
+При восстановлении маркеров pymorphy3 локально склоняет только имена людей (`PERSON`)
+и географические названия (`LOCATION`). Если код падежа отсутствует или некорректен,
+разбор неоднозначен или склонение недоступно, приложение сохраняет исходную форму.
+Если не работает само распознавание, отправка запроса к модели по-прежнему блокируется.
+
+Slovnet может пропустить сущность или ошибиться в её границах. Передаваемый контекст
+может раскрыть личность. Защита не распространяется на внешние клиенты MCP, исходные
+сообщения в БД и текстовом индексе или данные, уже отправленные провайдеру.
 
 ### База данных (PostgreSQL)
 
@@ -110,19 +146,7 @@ docker compose up -d postgres
 | GET   | `/accounts/:id`  | `200` — аккаунт, `404` — нет такого, `400` — id не число |
 | POST  | `/accounts`      | `201` — аккаунт создан, `400` — не хватает полей |
 
-Пример запроса на создание:
-
-```bash
-curl -X POST http://localhost:8080/accounts \
-  -H "Content-Type: application/json" \
-  -d '{"phone":"+79990000000","username":"@new","employee_name":"Ира"}'
-```
-
-В PowerShell вместо `curl` пишите `curl.exe`, а для POST удобнее `Invoke-RestMethod`:
-
-```powershell
-Invoke-RestMethod -Method Post -Uri http://localhost:8080/accounts -ContentType "application/json" -Body '{"phone":"+79990000000","username":"@new","employee_name":"Ира"}'
-```
+[Спецификация HTTP API](api/openapi.yaml). На сервере с `AUTH_REQUIRED=true` используйте JWT своей учётной записи. Для проверки готовности достаточно `GET /health` без авторизации.
 
 ## Наблюдаемость
 
@@ -148,41 +172,11 @@ Invoke-RestMethod -Method Post -Uri http://localhost:8080/accounts -ContentType 
 | GET | `/alerts` | `200` — активные уведомления компании, новые первыми; пустой список — `[]` |
 | POST | `/alerts/:id/resolve` | `200` — обработано, `404` — уведомление не найдено в компании, `400` — некорректный ID |
 
-Типы: `no_reply`, `complaint`, `refusal`, `negative`, `urgent`. Закрытие сохраняет
-`resolved_at`; повторный POST успешен и не изменяет время первого закрытия.
-После обработки уведомление исчезает из активной ленты, запись остаётся в БД.
-Как и остальные текущие ручки, API пока использует компанию с ID 1; JWT и роли
-будут добавлены отдельно. Чтение и закрытие в хранилище ограничены `company_id`.
+Алерты чатов включают `no_reply`, `complaint`, `refusal`, `negative`, `urgent`, `custom` и `personal_chat`. Доступ ограничен компанией и ролью пользователя. После обработки алерт остаётся в архиве. Интервал проверки ожидания задаёт `NO_REPLY_CHECK_INTERVAL`.
 
-Создание предусмотрено через `AlertUsecase.Create` для будущих обработчиков
-событий Telegram и AI. Автоматическое обнаружение проблем и отправка во внешние
-каналы в этой реализации не запускаются. Пока таблица `chats` разрабатывается
-в другой ветке, `chat_id` хранится как положительный ID без внешнего ключа —
-аналогично текущей таблице `messages`.
+Уведомления по порогам сохранённых виджетов доступны владельцам отдельно через `GET /analytics/metrics/notifications`. Включённые правила проверяются при старте и каждые 15 минут. [Конструктор метрик](docs/rfc/12-custom-metrics-builder.md)
 
-При первом запуске PostgreSQL с новым томом Compose применяет up-миграции
-`000001`, `000002` и `000005`. Номера `000003` и `000004` заняты отдельными
-ветками контактов/чатов и статистики. Для существующего тома выполните из корня
-проекта (PowerShell):
-
-```powershell
-Get-Content -Raw migrations/000005_create_alerts.up.sql | docker compose exec -T postgres psql -U telecorp -d telecorp_db -v ON_ERROR_STOP=1
-```
-
-Если PostgreSQL недоступен, демонстрационная лента работает в памяти процесса:
-уведомления можно закрыть, а при перезапуске сервера демонстрационные данные
-восстанавливаются.
-
-Проверки уведомлений:
-
-```powershell
-go test ./internal/usecase ./internal/handler
-$env:TEST_POSTGRES_DSN = "postgres://telecorp:telecorp_secret@localhost:5432/telecorp_db?sslmode=disable"
-go test ./internal/storage/postgres -run TestAlertPostgresLifecycle -v
-```
-
-Интеграционный тест создаёт отдельную временную схему и удаляет её после проверки;
-нужны права на создание схем. Без `TEST_POSTGRES_DSN` он пропускается.
+При включённом AI новые сообщения рабочего чата и задание на саммари сохраняются вместе в PostgreSQL. После перезапуска очередь продолжает работу. [Повторы и восстановление](docs/rfc/14-durable-summary-queue.md)
 
 ## Тестовое подключение Telegram
 
@@ -209,6 +203,27 @@ go run ./cmd/telegram-dev -qr
 `TELEGRAM_SESSION_PATH` необязательна: по умолчанию используется
 `./var/telegram/<номер без плюса>.session` (или `account-a.session` для `-qr`). Для каждого аккаунта нужен свой файл.
 `-limit` принимает значения от 1 до 100 (по умолчанию 20).
+
+## Проверки CI
+
+[GitHub Actions](.github/workflows/ci.yml) запускает проверки для pull request и при push в `main`. CI проверяет Go с детектором гонок, PostgreSQL и OpenSearch, собирает и тестирует фронтенд, ищет секреты и известные уязвимости зависимостей Go, npm и Python. Автоматического деплоя нет. Тесты не обращаются к боевым сервисам Telegram и AI.
+
+Для локального запуска используйте чистую копию репозитория без `.env` и рабочих ключей. Выполняйте команды из корня в Bash с Python 3, Docker Compose и Node.js. Для Go-тестов сначала задайте `TEST_POSTGRES_DSN` и `TEST_OPENSEARCH_URL` для одноразовых сервисов из workflow. Скрипт проверит, что обязательные тесты прошли и в обоих пакетах нет пропусков.
+
+```bash
+set -eo pipefail
+go test -race -count=1 -json ./... | tee go-test.json
+python3 .github/ci/check-go.py
+```
+
+Проверки миграций, восстановления из резервной копии и отката используют временный PostgreSQL. Отдельный проект Compose запускает приложение, Slovnet и Caddy для проверки распознавания сущностей и входа через браузер.
+
+```bash
+docker build -t telecorp-ci:local .
+python3 .github/ci/migrations.py
+( cd frontend && npm ci && npm run build && npx playwright install --with-deps chromium )
+python3 .github/ci/stack.py
+```
 
 ## Как вносить изменения
 

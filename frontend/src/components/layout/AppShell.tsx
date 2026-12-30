@@ -1,5 +1,6 @@
 import {
   BellRing,
+  ChartNoAxesCombined,
   KeyRound,
   LayoutDashboard,
   LogIn,
@@ -26,12 +27,14 @@ import { AuthDialog, AuthRequiredScreen } from '@/features/auth/AuthDialog';
 import { AcceptInviteScreen, useInviteFromLink } from '@/features/auth/AcceptInviteScreen';
 import { CompanySettingsDialog } from '@/features/company/CompanySettingsDialog';
 import { OnboardingLauncher } from '@/features/onboarding/OnboardingLauncher';
+import { MetricNotifications } from '@/features/metrics/MetricNotifications';
 import { DisconnectedAccountsBanner } from './DisconnectedAccountsBanner';
 
 const navigation = [
   { to: '/chats', label: 'Чаты', icon: MessagesSquare, roles: ['owner', 'manager'] },
   { to: '/assistant', label: 'AI-помощник', icon: MessageCircleQuestionMark, roles: ['owner', 'manager'] },
   { to: '/dashboard', label: 'Дашборд', icon: LayoutDashboard, roles: ['owner'] },
+  { to: '/metrics', label: 'Метрики', icon: ChartNoAxesCombined, roles: ['owner'] },
   { to: '/alerts', label: 'Алерты', icon: BellRing, roles: ['owner', 'manager'] },
   { to: '/accounts', label: 'Аккаунты', icon: WalletCards, roles: ['owner', 'manager'] },
   { to: '/employees', label: 'Сотрудники', icon: UsersRound, roles: ['owner'] },
@@ -42,6 +45,7 @@ const pageTitles: Record<string, string> = {
   '/chats': 'Рабочая зона чатов',
   '/assistant': 'AI-помощник',
   '/dashboard': 'Состояние отдела',
+  '/metrics': 'Метрики',
   '/alerts': 'Очередь алертов',
   '/accounts': 'Telegram-аккаунты',
   '/employees': 'Сотрудники',
@@ -132,7 +136,10 @@ export function AppShell() {
         <div className="border-t border-stone-200 p-3">
           <button
             className="flex h-9 w-full cursor-pointer items-center gap-3 rounded-lg px-3 text-left text-sm text-stone-500 transition-colors hover:bg-stone-100 hover:text-stone-900"
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => {
+              setMobileOpen(false);
+              setSettingsOpen(true);
+            }}
             title="Настройки компании"
           >
             <Settings className="size-[18px]" />
@@ -149,11 +156,11 @@ export function AppShell() {
 
   return (
     <div className="flex h-dvh overflow-hidden bg-[#f7f7f5] text-stone-800">
-      <aside className="relative hidden w-60 shrink-0 flex-col border-r border-stone-200 bg-white md:flex">
+      <aside className="relative hidden w-60 shrink-0 flex-col border-r border-stone-200 bg-white lg:flex">
         {navigationContent}
       </aside>
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 bg-stone-950/30 md:hidden" onClick={() => setMobileOpen(false)}>
+        <div className="fixed inset-0 z-50 bg-stone-950/30 lg:hidden" onClick={() => setMobileOpen(false)}>
           <aside className="flex h-full w-72 flex-col bg-white shadow-xl" onClick={(event) => event.stopPropagation()}>
             <button className="absolute right-3 top-4 z-10 rounded-lg p-2 text-stone-500" onClick={() => setMobileOpen(false)} aria-label="Закрыть меню"><X className="size-[18px]" /></button>
             {navigationContent}
@@ -163,36 +170,42 @@ export function AppShell() {
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-stone-200 bg-white px-4 lg:px-6">
           <div className="flex min-w-0 items-center gap-3">
-            <Button variant="ghost" size="icon" className="md:hidden" onClick={() => setMobileOpen(true)} aria-label="Открыть меню"><Menu className="size-[18px]" /></Button>
+            <Button variant="ghost" size="icon" className="lg:hidden" onClick={() => setMobileOpen(true)} aria-label="Открыть меню"><Menu className="size-[18px]" /></Button>
             <div className="min-w-0">
               <h1 className="truncate font-display text-sm font-medium text-stone-900 sm:text-base">{pageTitles[location.pathname] ?? 'TeleCorp Analytics'}</h1>
               <p className="hidden truncate text-xs text-stone-500 sm:block">{company.data?.name ?? `Компания #${session.companyId}`}</p>
             </div>
           </div>
-          {isAuthenticated && authUser ? (
-            <div className="flex items-center gap-2">
-              {authUser.role === 'owner' && (
-                <OnboardingLauncher key={`${authUser.company_id}:${authUser.id}`} owner={authUser} />
-              )}
-              <div className="hidden items-center gap-2 rounded-lg border border-stone-200 bg-stone-50 px-3 py-1.5 sm:flex">
-                <span className="max-w-44 truncate text-xs font-medium text-stone-700">
-                  {authUser.email}
-                </span>
-                <Badge className="border-blue-200 bg-blue-50 text-blue-700">
-                  {authUser.role === 'owner' ? 'Владелец' : 'Менеджер'}
-                </Badge>
-              </div>
-              <Button variant="ghost" size="sm" onClick={logout} title="Выйти из учётной записи">
-                <LogOut className="size-4" />
-                <span className="hidden sm:inline">Выйти</span>
+          <div className="flex shrink-0 items-center gap-2">
+            {session.role === 'owner' && (
+              <MetricNotifications key={`${session.companyId}:${authUser?.id ?? 'dev'}`}
+                company={session.companyId} owner={authUser?.id} timeZone={company.data?.timezone} />
+            )}
+            {isAuthenticated && authUser ? (
+              <>
+                {authUser.role === 'owner' && (
+                  <OnboardingLauncher key={`${authUser.company_id}:${authUser.id}`} owner={authUser} />
+                )}
+                <div className="hidden items-center gap-2 rounded-lg border border-stone-200 bg-stone-50 px-3 py-1.5 md:flex">
+                  <span className="max-w-44 truncate text-xs font-medium text-stone-700">
+                    {authUser.email}
+                  </span>
+                  <Badge className="border-blue-200 bg-blue-50 text-blue-700">
+                    {authUser.role === 'owner' ? 'Владелец' : 'Менеджер'}
+                  </Badge>
+                </div>
+                <Button variant="ghost" size="sm" onClick={logout} title="Выйти из учётной записи">
+                  <LogOut className="size-4" />
+                  <span className="hidden sm:inline">Выйти</span>
+                </Button>
+              </>
+            ) : (
+              <Button variant="secondary" size="sm" onClick={() => setAuthDialogOpen(true)} aria-label="Войти">
+                <LogIn className="size-4" />
+                <span className="hidden sm:inline">Войти</span>
               </Button>
-            </div>
-          ) : (
-            <Button variant="secondary" size="sm" onClick={() => setAuthDialogOpen(true)} aria-label="Войти">
-              <LogIn className="size-4" />
-              <span className="hidden sm:inline">Войти</span>
-            </Button>
-          )}
+            )}
+          </div>
         </header>
         <DisconnectedAccountsBanner
           accounts={accounts.data ?? []}

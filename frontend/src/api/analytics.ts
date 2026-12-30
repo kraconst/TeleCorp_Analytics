@@ -31,3 +31,39 @@ export async function getAccountRatings(
   );
   return (raw ?? []).map(adaptAccountRating);
 }
+
+export interface AssignmentMetrics {
+  account_id: number;
+  employee_id: number;
+  employee_name: string;
+  from_time: string;
+  to_time: string | null;
+  messages_in: number;
+  messages_out: number;
+  active_chats: number;
+  new_contacts: number;
+  response_count: number;
+  avg_response_seconds: number;
+}
+
+export async function getAssignmentMetrics(
+  companyId: number,
+  accountId: number,
+  range: DateRange,
+  signal?: AbortSignal,
+): Promise<AssignmentMetrics[]> {
+  const data = await apiRequest<{ assignments?: AssignmentMetrics[] }>(
+    withCompany('/analytics/metrics/query', companyId),
+    {
+      method: 'POST',
+      body: {
+        ...range,
+        metric: 'total_messages',
+        group_by: 'employee',
+        filters: { account_ids: [accountId] },
+      },
+      signal,
+    },
+  );
+  return data.assignments ?? [];
+}

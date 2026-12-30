@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -26,6 +27,10 @@ type searchHit struct {
 	Score float64 `json:"_score"`
 }
 
+// The analyzer splits codes like W3-BETA into tokens. Matching either token
+// alone also returns W3-ALFA. Keep normal multi-word queries unchanged.
+var hyphenatedCode = regexp.MustCompile(`^[A-Za-z0-9]+(-[A-Za-z0-9]+)+$`)
+
 // SearchFulltext — полнотекстовый поиск по полю text (анализатор russian) с фильтрами
 // компании, аккаунтов, чата и дат в bool.filter.
 //
@@ -43,13 +48,17 @@ func (c *Client) SearchFulltext(ctx context.Context, query string, f domain.Mess
 	if empty {
 		return []domain.SearchHit{}, nil
 	}
+	match := "match"
+	if hyphenatedCode.MatchString(strings.TrimSpace(query)) {
+		match = "match_phrase"
+	}
 	body := map[string]any{
 		"size":    k,
 		"_source": false,
 		"query": map[string]any{
 			"bool": map[string]any{
 				"must": []any{
-					map[string]any{"match": map[string]any{"text": map[string]any{"query": query}}},
+					map[string]any{match: map[string]any{"text": map[string]any{"query": query}}},
 				},
 				"filter": filters,
 			},

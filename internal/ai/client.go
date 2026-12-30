@@ -39,12 +39,24 @@ var _ usecase.ChatSummarizer = (*Client)(nil)
 
 // Client — OpenAI-совместимый клиент chat completions.
 type Client struct {
+	recognizer Recognizer
 	endpoint   string
 	apiKey     string
 	model      string
 	maxChars   int
 	httpClient *http.Client
 	now        func() time.Time
+}
+
+// SetRecognizer подключает локальный NER до первого использования клиента.
+func (c *Client) SetRecognizer(r Recognizer) { c.recognizer = r }
+
+// CheckSummaryReady проверяет доступность локального NER до получения задания из очереди.
+func (c *Client) CheckSummaryReady(ctx context.Context) error {
+	if checker, ok := c.recognizer.(interface{ CheckSummaryReady(context.Context) error }); ok {
+		return checker.CheckSummaryReady(ctx)
+	}
+	return nil
 }
 
 // NewClient создаёт клиент. Пустой baseURL заменяется на DefaultBaseURL, хвостовой "/" обрезается.
@@ -139,32 +151,21 @@ func (c *Client) AnalyzeChat(ctx context.Context, in usecase.AnalyzeChatInput) (
 	if err != nil {
 		return nil, fmt.Errorf("%w: ai: cannot prepare protected request", domain.ErrUnavailable)
 	}
-	hadTags, hadRules := len(in.AvailableTags) != 0, len(in.CustomRules) != 0
+	pseudonyms.recognizer = c.recognizer
 	userContent, prompt, err := buildUserContent(ctx, in, c.maxChars, pseudonyms)
-	for errors.Is(err, errPseudonymisationLimit) {
-		// Optional catalogues must not interrupt analysis of a usable transcript.
-		// Restart with an empty dictionary so discarded entries have no influence.
-		switch {
-		case len(in.AvailableTags) != 0:
-			in.AvailableTags = nil
-		case len(in.CustomRules) != 0:
-			in.CustomRules = nil
-		default:
-			return nil, fmt.Errorf("%w: %w", domain.ErrUnavailable, err)
-		}
-		pseudonyms, err = newPseudonymiser()
-		if err != nil {
-			return nil, fmt.Errorf("%w: ai: cannot prepare protected request", domain.ErrUnavailable)
-		}
-		userContent, prompt, err = buildUserContent(ctx, in, c.maxChars, pseudonyms)
+	if errors.Is(err, domain.ErrUnavailable) {
+		return nil, err
+	}
+	if errors.Is(err, errPseudonymisationLimit) {
+		return nil, fmt.Errorf("%w: %w", domain.ErrUnavailable, err)
 	}
 	if err != nil {
 		return nil, classifyTransportError(ctx, err)
 	}
-	if hadTags && len(in.AvailableTags) == 0 {
+	if len(in.AvailableTags) != 0 && prompt.tagIDs == nil {
 		log.Print("ai: tag suggestions skipped because the pseudonymisation limit was exceeded")
 	}
-	if hadRules && len(in.CustomRules) == 0 {
+	if len(in.CustomRules) != 0 && prompt.ruleRevisions == nil {
 		log.Print("ai: custom alert evaluation skipped because the pseudonymisation limit was exceeded")
 	}
 	system := systemPrompt
@@ -173,6 +174,9 @@ func (c *Client) AnalyzeChat(ctx context.Context, in usecase.AnalyzeChatInput) (
 	}
 	if len(prompt.tagIDs) != 0 {
 		system += suggestedTagInstructions
+	}
+	if _, ok := c.recognizer.(inflector); ok {
+		system += summaryCasesInstruction
 	}
 
 	payload, err := json.Marshal(chatCompletionRequest{
@@ -191,14 +195,13 @@ func (c *Client) AnalyzeChat(ctx context.Context, in usecase.AnalyzeChatInput) (
 	if err != nil {
 		return nil, err
 	}
-	result, err := parseCompletion(body, prompt)
+	result, cases, err := parseCompletion(body, prompt)
 	if err != nil {
 		return nil, err
 	}
-	result.Topic = pseudonyms.restore(result.Topic)
-	result.Agreements = pseudonyms.restore(result.Agreements)
-	result.NextStep = pseudonyms.restore(result.NextStep)
-	result.OpenQuestions = pseudonyms.restore(result.OpenQuestions)
+	fields := pseudonyms.restoreFields(ctx, c.recognizer,
+		[]string{result.Topic, result.Agreements, result.NextStep, result.OpenQuestions}, cases)
+	result.Topic, result.Agreements, result.NextStep, result.OpenQuestions = fields[0], fields[1], fields[2], fields[3]
 	return result, nil
 }
 

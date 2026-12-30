@@ -304,9 +304,30 @@ func (s *ChatStorage) UpdateStatus(ctx context.Context, companyID, id int64, sta
 
 // UpdateAutoStatus leaves a manually assigned status intact for an authorized chat.
 func (s *ChatStorage) UpdateAutoStatus(ctx context.Context, companyID, chatID int64, status domain.ChatStatus) error {
+	return s.updateAutoStatus(ctx, companyID, chatID, nil, status)
+}
+
+// UpdateAutoStatusForMessage ignores delayed classifications after newer messages arrive.
+func (s *ChatStorage) UpdateAutoStatusForMessage(ctx context.Context, companyID, chatID, messageID int64, status domain.ChatStatus) error {
+	return s.updateAutoStatus(ctx, companyID, chatID, &messageID, status)
+}
+
+func (s *ChatStorage) updateAutoStatus(ctx context.Context, companyID, chatID int64, messageID *int64, status domain.ChatStatus) error {
 	return withChatAccess(ctx, s.db, companyID, chatID, func(tx *sqlx.Tx) error {
 		if err := lockAlertChat(ctx, tx, chatID); err != nil {
 			return err
+		}
+		if messageID != nil {
+			const latest = `SELECT EXISTS (
+				SELECT 1 WHERE $2 = (SELECT id FROM messages WHERE chat_id = $1
+					ORDER BY sent_at DESC, telegram_message_id DESC LIMIT 1))`
+			var current bool
+			if err := tx.GetContext(ctx, &current, latest, chatID, *messageID); err != nil {
+				return mapPgError(fmt.Errorf("check auto status message: %w", err))
+			}
+			if !current {
+				return nil
+			}
 		}
 		const query = `
 			UPDATE chats c

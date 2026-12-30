@@ -108,7 +108,7 @@ async function mockBackend(page: Page, options: {
       avg_response_time: 240_000_000_000,
       unanswered_chats: chats.filter((chat) => chat.awaiting_reply_since !== null).length,
     });
-    if (path === '/analytics/accounts') return fulfill(route, [{ account_id: 1, username: '@sales_anna', employee_name: 'Анна Ковалёва', messages_in: 850, messages_out: 720, total_messages: 1570, active_chats: 52, new_contacts: 21, avg_response_time: 180_000_000_000 }]);
+    if (path === '/analytics/accounts') return fulfill(route, [{ account_id: 1, username: '@sales_anna', employee_name: accounts[0].employee_name, messages_in: 850, messages_out: 720, total_messages: 1570, active_chats: 52, new_contacts: 21, avg_response_time: 180_000_000_000 }]);
     if (path === '/alerts') {
       const alerts = [{ id: 1, company_id: 1, chat_id: 1, type: 'no_reply', created_at: '2026-11-25T14:10:00Z', resolved_at: alertResolvedAt }];
       if (options.secondAlert) alerts.push({ id: 2, company_id: 1, chat_id: 2, type: 'complaint', created_at: '2026-11-25T14:12:00Z', resolved_at: null });
@@ -140,7 +140,7 @@ async function mockBackend(page: Page, options: {
       requestedMessageOffsets.push(offset);
       return fulfill(route, messages.slice(offset, offset + limit));
     }
-    if (path === '/chats/1/analytics') return fulfill(route, { chat_id: 1, total_messages: 120, messages_in: 60, messages_out: 60, media_messages: 0, response_count: 60, avg_response_seconds: 185.5, max_response_seconds: 2280, unanswered_messages: 1, awaiting_reply_since: chats[0].awaiting_reply_since, first_message_at: messages[0].sent_at, last_message_at: messages[119].sent_at, daily_activity: [{ day: '2026-11-20', messages_in: 60, messages_out: 60 }] });
+    if (path === '/chats/1/analytics') return fulfill(route, { chat_id: 1, total_messages: messages.length, messages_in: 60, messages_out: 60, media_messages: 0, response_count: 60, avg_response_seconds: 185.5, max_response_seconds: 2280, unanswered_messages: 1, awaiting_reply_since: chats[0].awaiting_reply_since, first_message_at: messages[0].sent_at, last_message_at: messages[messages.length - 1].sent_at, daily_activity: [{ day: '2026-11-20', messages_in: 60, messages_out: 60 }] });
     if (path === '/chats/2/analytics') return fulfill(route, { chat_id: 2, total_messages: 0, messages_in: 0, messages_out: 0, media_messages: 0, response_count: 0, avg_response_seconds: null, max_response_seconds: null, unanswered_messages: 0, awaiting_reply_since: null, first_message_at: null, last_message_at: null, daily_activity: [] });
     if (path === '/chats/1') return fulfill(route, { ...chats[0], contact: contacts[0], summary });
     if (path === '/chats/2') return fulfill(route, { ...chats[1], contact: contacts[1] });
@@ -152,8 +152,28 @@ async function mockBackend(page: Page, options: {
     }
     return fulfill(route, { error: `Not mocked: ${request.method()} ${path}` }, 404);
   });
-  return { requestedMessageOffsets, chats, summary, accountRequests, employeeRequests, accounts, accountAssignments, deactivationRequests };
+  return { messages, requestedMessageOffsets, chats, summary, accountRequests, employeeRequests, accounts, accountAssignments, deactivationRequests };
 }
+
+test('scheduled refresh picks up new messages once without navigation', async ({ page }) => {
+  await page.clock.install();
+  const { messages, chats, requestedMessageOffsets } = await mockBackend(page);
+  await page.goto('/chats?view=split&chat_id=1');
+  await expect(page.getByText('Когда пришлёте счёт с НДС?', { exact: true })).toBeVisible();
+  messages.push({ ...messages[119], id: 121, telegram_message_id: 121, direction: 'in',
+    text: 'Фоновое сообщение', sent_at: new Date().toISOString() });
+  chats[0].last_message_at = messages[120].sent_at;
+  chats[0].unread_count = 37;
+  await page.clock.fastForward(31_000);
+  const incoming = page.getByText('Фоновое сообщение', { exact: true });
+  await expect(incoming).toBeInViewport();
+  await expect(page.getByRole('button', { name: /Алексей Смирнов/ }).filter({ hasText: '37' })).toBeVisible();
+  const next = page.waitForResponse(response => response.url().includes('/chats/1/analytics'));
+  await page.clock.fastForward(31_000);
+  await next;
+  await expect(incoming).toHaveCount(1);
+  expect(requestedMessageOffsets).toEqual([70, 120]);
+});
 
 test('deep link loads latest history and persists manual status after reload', async ({ page }, testInfo) => {
   const backend = await mockBackend(page);
@@ -268,6 +288,7 @@ test('a stale summary edit keeps the draft and reloads the latest version', asyn
 });
 
 test('older history decreases offset and keeps existing messages', async ({ page }) => {
+  await page.clock.install();
   const backend = await mockBackend(page);
   await page.goto('/chats?view=split&chat_id=1');
   await expect(page.getByText('Когда пришлёте счёт с НДС?', { exact: true })).toBeVisible();
@@ -275,6 +296,15 @@ test('older history decreases offset and keeps existing messages', async ({ page
   await expect(page.getByText('Сообщение 21', { exact: true })).toBeVisible();
   await expect(page.getByText('Когда пришлёте счёт с НДС?', { exact: true })).toBeVisible();
   expect(backend.requestedMessageOffsets.slice(0, 2)).toEqual([70, 20]);
+  const reading = page.getByText('Сообщение 21', { exact: true });
+  await reading.scrollIntoViewIfNeeded();
+  const top = await reading.evaluate((el) => el.getBoundingClientRect().top);
+  backend.messages.push({ ...backend.messages[119], id: 121, telegram_message_id: 121, text: 'Новый ответ' });
+  await page.clock.fastForward(31_000);
+  await expect(page.getByText('Новый ответ', { exact: true })).toHaveCount(1);
+  await expect(reading).toBeInViewport();
+  expect(await reading.evaluate((el) => el.getBoundingClientRect().top)).toBeCloseTo(top, 0);
+  expect(backend.requestedMessageOffsets).toEqual([70, 20, 120]);
 });
 
 test('alert resolution updates the active queue and persists in the server archive', async ({ page }) => {
@@ -315,7 +345,7 @@ test('list, kanban and dashboard include chats beyond the first hundred', async 
     return fulfill(route, rows.slice(offset, offset + Number(params.get('limit') ?? 50)));
   });
   await page.goto('/chats');
-  await expect(page.getByText('101 чатов', { exact: true })).toBeVisible();
+  await expect(page.getByText('101 чат', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Канбан', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Открыть чат с Марина Белова' })).toBeVisible();
   await page.goto('/dashboard');
@@ -340,6 +370,43 @@ test('dashboard overdue KPI opens the matching chat filter', async ({ page }) =>
   await expect(page).toHaveURL(/\/chats\?unanswered=true/);
   await expect(page.getByRole('heading', { name: 'Алексей Смирнов', exact: true })).toBeVisible();
 });
+
+for (const width of [390, 768, 1440]) {
+  test(`owner navigation and alert cards fit at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.addInitScript(() => localStorage.setItem('telecorp.auth-token.v1', 'owner-token'));
+    await mockBackend(page);
+    await page.route('**/api/me', (route) => fulfill(route, {
+      user: { id: 3, company_id: 1, role: 'owner', employee_id: 3, email: 'department.owner@example.invalid' },
+      company: { id: 1, name: 'ООО «Север»', timezone: 'Europe/Moscow', no_reply_threshold: 7_200_000_000_000 },
+    }));
+    const name = 'Контакт'.repeat(10);
+    await page.route('**/api/contacts?*', (route) => fulfill(route, [
+      { id: 1, company_id: 1, telegram_user_id: 101, name, username: 'client' },
+    ]));
+    await page.goto('/chats');
+    const title = page.getByRole('heading', { name: 'Рабочая зона чатов' });
+    await expect(title).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    expect(await title.evaluate(e => e.scrollWidth <= e.clientWidth)).toBe(true);
+    if (width < 1024) await page.getByRole('button', { name: 'Открыть меню' }).click();
+    await page.getByRole('link', { name: /Алерты/ }).click();
+    const card = page.getByRole('article').filter({ hasText: name });
+    await expect(card).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Закрыть меню' })).toBeHidden();
+    expect(await card.evaluate(e => e.scrollWidth <= e.clientWidth)).toBe(true);
+    const icon = card.locator('span').filter({ has: page.locator('svg.lucide-triangle-alert') });
+    expect(await icon.evaluate(e => e.clientWidth === e.clientHeight)).toBe(true);
+
+    if (width < 1024) await page.getByRole('button', { name: 'Открыть меню' }).click();
+    await page.getByRole('link', { name: 'Сотрудники' }).click();
+    for (const text of ['Анна Ковалёва', 'Старший менеджер', 'Олег Соколов', 'Менеджер поддержки']) {
+      const field = page.getByText(text, { exact: true });
+      await expect(field).toBeVisible();
+      expect(await field.evaluate(e => e.scrollWidth <= e.clientWidth)).toBe(true);
+    }
+  });
+}
 
 test('mobile keeps list, message stream and details drawer usable', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -495,6 +562,111 @@ test('Telegram 2FA password can be shown and hidden without submitting', async (
   await expect(password).toHaveAttribute('type', 'password');
 });
 
+test('account metrics distinguish separate assignments, missing replies and instant replies', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-11-25T12:00:00Z'));
+  const backend = await mockBackend(page);
+  const common = { account_id: 1, active_chats: 1, new_contacts: 0, messages_out: 1, response_count: 1, avg_response_seconds: 0 };
+  const assignments = [
+    { ...common, employee_id: 1, employee_name: 'Анна Ковалёва', from_time: '2026-11-24T09:15:00Z', to_time: null, messages_in: 17 },
+    { ...common, employee_id: 2, employee_name: 'Олег Соколов', from_time: '2026-11-24T08:00:00Z', to_time: '2026-11-24T09:15:00Z', messages_in: 23, response_count: 0 },
+    { ...common, employee_id: 1, employee_name: 'Анна Ковалёва', from_time: '2026-11-20T08:00:00Z', to_time: '2026-11-24T08:00:00Z', messages_in: 38, avg_response_seconds: 71 },
+  ];
+  await page.route('**/api/accounts/1?*', (route) => fulfill(route, {
+    ...backend.accounts[0], metrics: { ...common, messages_in: 78, avg_response_time: 35_500_000_000 },
+  }));
+  await page.route('**/api/analytics/metrics/query?*', (route) => {
+    const body = route.request().postDataJSON();
+    expect(route.request().method()).toBe('POST');
+    expect(new URL(route.request().url()).searchParams.get('company_id')).toBe('1');
+    expect(body).toMatchObject({ group_by: 'employee', metric: 'total_messages', filters: { account_ids: [1] } });
+    return fulfill(route, { assignments: body.to === '2026-11-19' ? [] : assignments });
+  });
+  await page.goto('/accounts');
+  await page.locator('li').filter({ hasText: '@sales_anna' }).getByRole('button', { name: 'Метрики', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Метрики аккаунта' });
+  await expect(dialog.getByText('78', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'По сотрудникам' }).click();
+  await expect(dialog.getByText('17', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('0 сек', { exact: true })).toBeVisible();
+  const previous = dialog.getByRole('button', { name: 'Предыдущий сотрудник' });
+  await previous.click();
+  await expect(dialog.locator('[aria-live="polite"]')).toContainText(/Олег Соколов.*11:00:00.*12:15:00/);
+  await expect(dialog.getByText('23', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('Средний ответ', { exact: true }).locator('..')).toContainText('—');
+  await previous.click();
+  await expect(dialog.getByText('38', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('1 мин 11 сек', { exact: true })).toBeVisible();
+  await expect(previous).toHaveCount(0);
+  await dialog.getByLabel('Конец периода метрик').fill('2026-11-19');
+  await expect(dialog.getByText('В выбранном периоде нет назначений')).toBeVisible();
+  await dialog.getByRole('button', { name: '30 дней' }).click();
+  await expect(dialog.getByText('17', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Весь аккаунт' }).click();
+  await expect(dialog.getByText('78', { exact: true })).toBeVisible();
+});
+
+test('account metrics refresh immediately after transfer and fit long names on mobile', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-11-25T12:00:00Z'));
+  const backend = await mockBackend(page);
+  const account = backend.accounts[0];
+  const common = { account_id: 1, messages_in: 3, messages_out: 1, active_chats: 1, new_contacts: 0, response_count: 1, avg_response_seconds: 11 };
+  const original = { ...common, employee_id: 1, employee_name: account.employee_name, from_time: '2026-11-20T08:00:00Z', to_time: null };
+  const transfer = '2026-11-25T11:59:59Z';
+  const longName = 'Сотрудник'.repeat(15);
+  await page.route('**/api/accounts/1?*', (route) => fulfill(route, { ...account, metrics: { ...common, avg_response_time: 11_000_000_000 } }));
+  await page.route('**/api/analytics/metrics/query?*', (route) => fulfill(route, {
+    assignments: account.employee_id === 1 ? [original] : [
+      { ...common, employee_id: 2, employee_name: longName, from_time: transfer, to_time: null },
+      { ...original, to_time: transfer },
+    ],
+  }));
+  await page.goto('/accounts');
+  const row = page.locator('li').filter({ hasText: '@sales_anna' });
+  const dialog = page.getByRole('dialog', { name: 'Метрики аккаунта' });
+  const openHistory = async () => {
+    await row.getByRole('button', { name: 'Метрики', exact: true }).click();
+    await dialog.getByRole('button', { name: 'По сотрудникам' }).click();
+  };
+  await openHistory();
+  await expect(dialog.locator('[aria-live="polite"]')).toContainText('Анна Ковалёва');
+  await dialog.getByRole('button', { name: 'Закрыть' }).click();
+  await row.getByRole('button', { name: 'Передать', exact: true }).click();
+  await page.getByLabel('Новый ответственный').selectOption('2');
+  await page.getByRole('button', { name: 'Подтвердить передачу' }).click();
+  await expect(row).toContainText('Олег Соколов');
+  await page.setViewportSize({ width: 360, height: 760 });
+  await openHistory();
+  await expect(dialog.locator('[aria-live="polite"]')).toContainText(longName);
+  await expect(dialog.getByRole('button', { name: 'Предыдущий сотрудник' })).toBeVisible();
+  expect(await dialog.evaluate((element) =>
+    Array.from(element.querySelectorAll('div, p')).every((child) => child.scrollWidth <= child.clientWidth + 1)
+  )).toBe(true);
+});
+
+test('manager account metrics never request assignment history', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('telecorp.auth-token.v1', 'manager-token'));
+  const backend = await mockBackend(page);
+  await page.route('**/api/me', (route) => fulfill(route, {
+    user: { id: 2, company_id: 1, role: 'manager', employee_id: 2, email: 'manager@example.invalid' },
+    company: { id: 1, name: 'ООО «Север»', timezone: 'Europe/Moscow', no_reply_threshold: 7_200_000_000_000 },
+  }));
+  let historyRequests = 0;
+  await page.route('**/api/analytics/metrics/query?*', (route) => {
+    historyRequests += 1;
+    return fulfill(route, {}, 403);
+  });
+  await page.route('**/api/accounts/2?*', (route) => fulfill(route, {
+    ...backend.accounts[1],
+    metrics: { messages_in: 63, messages_out: 50, active_chats: 1, new_contacts: 0, avg_response_time: 0 },
+  }));
+  await page.goto('/accounts');
+  await page.getByRole('button', { name: 'Метрики', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Метрики аккаунта' });
+  await expect(dialog.getByText('63', { exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'По сотрудникам' })).toHaveCount(0);
+  expect(historyRequests).toBe(0);
+});
+
 test('employee deactivation transfers linked accounts in one request', async ({ page }) => {
   const backend = await mockBackend(page);
   await page.goto('/employees');
@@ -516,6 +688,27 @@ test('employee deactivation transfers linked accounts in one request', async ({ 
   expect(backend.deactivationRequests).toEqual([{ transfers: [{ account_id: 1, employee_id: 2 }] }]);
   expect(backend.accountAssignments).toEqual([]);
   expect(backend.accounts[0]).toMatchObject({ employee_id: 2, status: 'active' });
+
+  await page.getByRole('link', { name: 'Дашборд', exact: true }).click();
+  const rating = page.getByRole('row').filter({ hasText: '@sales_anna' });
+  await expect(rating).toContainText('Сейчас отвечает Олег Соколов');
+  await expect(rating).toContainText(/1\s?570/);
+  await expect(page.getByText(/включая работу предыдущих сотрудников/)).toBeVisible();
+});
+
+test('inactive transfer recipient leaves the employee active and shows recovery instructions', async ({ page }) => {
+  await mockBackend(page);
+  await page.route('**/api/employees/1/deactivate?*', (route) =>
+    fulfill(route, { error: 'validation error: destination employee is inactive' }, 400));
+  await page.goto('/employees');
+  const employee = page.locator('li').filter({ hasText: 'Анна Ковалёва' });
+  await expect(employee.getByText('1 аккаунт', { exact: true })).toBeVisible();
+  await employee.getByRole('button', { name: 'Деактивировать' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Ответственный за @sales_anna').selectOption('2');
+  await dialog.getByRole('button', { name: 'Передать и деактивировать' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('выберите активного сотрудника');
+  await expect(employee.getByText('Активен', { exact: true })).toBeVisible();
 });
 
 test('owner can choose temporary assignment and a conflict leaves the dialog open', async ({ page }) => {

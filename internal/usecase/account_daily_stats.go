@@ -11,14 +11,17 @@ import (
 )
 
 type AccountDailyStatsUsecase struct {
-	repo     AccountDailyStatsRepository
-	accounts AccountRepository
+	repo                AccountDailyStatsRepository
+	accounts            AccountRepository
+	notificationScan    chan struct{}
+	notificationAfterID int64 // Protected by notificationScan.
 }
 
 func NewAccountDailyStatsUsecase(repo AccountDailyStatsRepository, accounts AccountRepository) *AccountDailyStatsUsecase {
 	return &AccountDailyStatsUsecase{
-		repo:     repo,
-		accounts: accounts,
+		repo:             repo,
+		accounts:         accounts,
+		notificationScan: make(chan struct{}, 1),
 	}
 }
 

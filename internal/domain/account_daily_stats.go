@@ -19,6 +19,7 @@ type AccountDailyStats struct {
 
 // DashboardStats — сводные агрегированные метрики компании за выбранный период.
 type DashboardStats struct {
+	ResponseCount   int           `json:"-" db:"response_count"`
 	MessagesIn      int           `json:"messages_in" db:"messages_in"`
 	MessagesOut     int           `json:"messages_out" db:"messages_out"`
 	ActiveChats     int           `json:"active_chats" db:"active_chats"`

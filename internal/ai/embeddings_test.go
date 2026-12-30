@@ -37,6 +37,14 @@ func newTestEmbeddingClient(t *testing.T, baseURL, model string, dims int, timeo
 	return c
 }
 
+func TestEmbeddingClientEmbeddingModel(t *testing.T) {
+	const model = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+	c := newTestEmbeddingClient(t, "http://127.0.0.1:11434/v1", " "+model+" ", 384, time.Second)
+	if c.EmbeddingModel() != model {
+		t.Error("EmbeddingModel must return only the trimmed model name")
+	}
+}
+
 // testVector — детерминированный вектор длины dims, различимый по seed.
 func testVector(seed, dims int) []float32 {
 	v := make([]float32, dims)
@@ -292,6 +300,147 @@ func TestEmbed_BlankInputIsValidationWithoutRequest(t *testing.T) {
 	}
 }
 
+func TestEmbed_ProtectsDocumentsAndQueriesIndependently(t *testing.T) {
+	const message = "Меня зовут Анна Котова, ООО «Океаника», @auditlead. Договор № ZX-71492. Анна Котова ждёт ZX-71492. Почта alfa@example.test, телефон +7 999 123-45-67"
+	const plain = "  Океаника\n2026-12-27, возврат 7320 рублей  "
+	s := newStubServer(t, respondWith(http.StatusOK, embeddingsBody(t,
+		datum(0, testVector(1, 2)), datum(1, testVector(2, 2))), nil))
+	c := newTestEmbeddingClient(t, s.srv.URL, "bge-m3", 2, testTimeout)
+	texts := []string{message, plain}
+	if _, err := c.Embed(t.Context(), texts); err != nil {
+		t.Fatal(err)
+	}
+	var sent embeddingRequest
+	if err := json.Unmarshal(s.lastRequest(t).Body, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if texts[0] != message || texts[1] != plain || len(sent.Input) != 2 || sent.Input[1] != strings.TrimSpace(plain) {
+		t.Fatal("input mutated or masking crossed a document boundary")
+	}
+	for _, raw := range []string{"Анна", "Котова", "Океаника", "auditlead", "ZX-71492", "alfa", "999", "PS_"} {
+		if strings.Contains(sent.Input[0], raw) {
+			t.Fatal("embedding input contains sensitive data or a random token")
+		}
+	}
+	if sent.Input[0] != "Меня зовут [PERSON], ООО «[ORG]», [TELEGRAM]. Договор № [CONTRACT]. [PERSON] ждёт [CONTRACT]. Почта [EMAIL], телефон [PHONE]" {
+		t.Error("expected stable placeholders including repeats")
+	}
+	q := newStubServer(t, respondWith(http.StatusOK, embeddingsBody(t, datum(0, testVector(1, 2))), nil))
+	client := newTestEmbeddingClient(t, q.srv.URL, "bge-m3", 2, testTimeout)
+	if _, err := client.Embed(t.Context(), []string{message}); err != nil {
+		t.Fatal(err)
+	}
+	var query embeddingRequest
+	if err := json.Unmarshal(q.lastRequest(t).Body, &query); err != nil {
+		t.Fatal(err)
+	}
+	if len(query.Input) != 1 || query.Input[0] != sent.Input[0] {
+		t.Error("query and document have different protected representations")
+	}
+}
+
+func TestEmbed_TypedNERKeepsDocumentsIndependent(t *testing.T) {
+	s := newStubServer(t, respondWith(http.StatusOK, embeddingsBody(t,
+		datum(0, testVector(1, 2)), datum(1, testVector(2, 2))), nil))
+	c := newTestEmbeddingClient(t, s.srv.URL, "bge-m3", 2, testTimeout)
+	calls := 0
+	c.SetRecognizer(assistantRecognizer(func(_ context.Context, texts []string) ([][]Entity, error) {
+		calls++
+		out := make([][]Entity, len(texts))
+		out[0] = []Entity{{End: len("Тула"), Kind: "LOCATION"}}
+		return out, nil
+	}))
+	if _, err := c.Embed(t.Context(), []string{"Тула и Тула", "Тула"}); err != nil {
+		t.Fatal(err)
+	}
+	var sent embeddingRequest
+	if err := json.Unmarshal(s.lastRequest(t).Body, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || !reflect.DeepEqual(sent.Input, []string{"[LOCATION] и [LOCATION]", "Тула"}) {
+		t.Errorf("calls=%d protected=%q", calls, sent.Input)
+	}
+	if hidden, err := c.EmbeddingQueryRedacted(t.Context(), "Тула"); err != nil || !hidden {
+		t.Errorf("entity-only search should be redacted: %v, %v", hidden, err)
+	}
+}
+
+func TestEmbed_ProtectsBeforeTruncationAndFailsClosed(t *testing.T) {
+	s := newStubServer(t, respondWith(http.StatusOK, embeddingsBody(t, datum(0, testVector(1, 2))), nil))
+	c := newTestEmbeddingClient(t, s.srv.URL, "bge-m3", 2, testTimeout)
+	prefix := strings.Repeat("я", MaxEmbeddingInputRunes-10) + " "
+	if _, err := c.Embed(t.Context(), []string{prefix + "confidential@example.test"}); err != nil {
+		t.Fatal(err)
+	}
+	var sent embeddingRequest
+	if err := json.Unmarshal(s.lastRequest(t).Body, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent.Input) != 1 || sent.Input[0] != prefix+"[EMAIL]" {
+		t.Error("truncation exposed part of an email address")
+	}
+	tooLarge := inputMarker + strings.Repeat("a", maxPseudonymisationInputBytes)
+	if _, err := c.Embed(t.Context(), []string{"first", tooLarge}); !errors.Is(err, domain.ErrUnavailable) {
+		t.Fatalf("expected unavailable, got %v", err)
+	} else {
+		assertNoInputLeak(t, err)
+	}
+	if s.calls.Load() != 1 {
+		t.Error("oversized batch must not be sent")
+	}
+}
+
+func TestEmbedQuerySinglePass(t *testing.T) {
+	want := testVector(1, 2)
+	s := newStubServer(t, respondWith(http.StatusOK, embeddingsBody(t, datum(0, want)), nil))
+	c := newTestEmbeddingClient(t, s.srv.URL, "bge-m3", 2, testTimeout)
+	calls := 0
+	c.SetRecognizer(assistantRecognizer(func(_ context.Context, texts []string) ([][]Entity, error) {
+		calls++
+		if len(texts) != 1 || !strings.HasPrefix(texts[0], "Тула") {
+			t.Fatal("expected one original query")
+		}
+		return [][]Entity{{{End: len("Тула"), Kind: "LOCATION"}}}, nil
+	}))
+	vector, hidden, err := c.EmbedQuery(t.Context(), "Тула!")
+	if err != nil || !hidden || vector != nil || calls != 1 || s.calls.Load() != 0 {
+		t.Fatalf("entity only: hidden=%v, NER=%d, provider=%d, err=%v", hidden, calls, s.calls.Load(), err)
+	}
+	vector, hidden, err = c.EmbedQuery(t.Context(), "Тула доставка")
+	if err != nil || hidden || !reflect.DeepEqual(vector, want) || calls != 2 || s.calls.Load() != 1 {
+		t.Fatalf("mixed query: hidden=%v, NER=%d, provider=%d, err=%v", hidden, calls, s.calls.Load(), err)
+	}
+	var sent embeddingRequest
+	if err := json.Unmarshal(s.lastRequest(t).Body, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(sent.Input, []string{"[LOCATION] доставка"}) {
+		t.Error("expected protected query")
+	}
+}
+
+func TestEmbeddingQueryRedacted(t *testing.T) {
+	s := newStubServer(t, respondWith(http.StatusOK, embeddingsBody(t), nil))
+	c := newTestEmbeddingClient(t, s.srv.URL, "bge-m3", 2, testTimeout)
+	for query, want := range map[string]bool{
+		"user@example.test":              true,
+		"+7 999 123-45-67":               true,
+		"(@auditlead)":                   true,
+		"@auditlead, user@example.test!": true,
+		"возврат user@example.test":      false,
+		"@auditlead 7320":                false,
+		"поиск":                          false,
+		"?!":                             false,
+	} {
+		if got, err := c.EmbeddingQueryRedacted(t.Context(), query); err != nil || got != want {
+			t.Errorf("EmbeddingQueryRedacted(%q) = %v, %v; want %v", query, got, err, want)
+		}
+	}
+	if s.calls.Load() != 0 {
+		t.Error("redaction check should not call the provider")
+	}
+}
+
 func TestEmbed_TruncatesLongInputsByRunes(t *testing.T) {
 	long := strings.Repeat("я", MaxEmbeddingInputRunes+500) // 2 байта на символ: обрезка по байтам испортила бы UTF-8
 	exact := strings.Repeat("ё", MaxEmbeddingInputRunes)
@@ -323,6 +472,16 @@ func TestEmbed_TruncatesLongInputsByRunes(t *testing.T) {
 	}
 }
 
+func TestEmbed_SparseVector(t *testing.T) {
+	want := []float32{0, 0, -1, 0}
+	s := newStubServer(t, respondWith(http.StatusOK, embeddingsBody(t, datum(0, want)), nil))
+	c := newTestEmbeddingClient(t, s.srv.URL, testEmbeddingModel, len(want), testTimeout)
+	got, err := c.Embed(context.Background(), []string{"текст"})
+	if err != nil || !reflect.DeepEqual(got, [][]float32{want}) {
+		t.Fatalf("sparse vector: got %v, err %v", got, err)
+	}
+}
+
 // --- Невалидный ответ → ErrBadGateway (RFC 09: неверная длина вектора → 502) ---
 
 func TestEmbed_InvalidResponseIsBadGateway(t *testing.T) {
@@ -338,6 +497,8 @@ func TestEmbed_InvalidResponseIsBadGateway(t *testing.T) {
 		{"short vector", embeddingsBody(t, datum(0, good(1)), datum(1, testVector(2, testEmbeddingDims-1)))},
 		{"long vector", embeddingsBody(t, datum(0, testVector(1, testEmbeddingDims+1)), datum(1, good(2)))},
 		{"empty vector", embeddingsBody(t, datum(0, good(1)), datum(1, []float32{}))},
+		{"zero vector", embeddingsBody(t, datum(0, good(1)), datum(1, make([]float32, testEmbeddingDims)))},
+		{"null coordinate", `{"data":[{"index":0,"embedding":[1,2,3,4]},{"index":1,"embedding":[1,null,3,4]}]}`},
 		{"null vector", `{"data":[{"index":0,"embedding":[1,2,3,4]},{"index":1,"embedding":null}]}`},
 		{"duplicate index", embeddingsBody(t, datum(0, good(1)), datum(0, good(2)))},
 		{"index out of range", embeddingsBody(t, datum(0, good(1)), datum(2, good(2)))},

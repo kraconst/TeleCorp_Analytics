@@ -3,6 +3,7 @@ package opensearch
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -235,6 +236,10 @@ func TestNew_Valid(t *testing.T) {
 }
 
 func TestNew_IndexNames(t *testing.T) {
+	suffix := func(model string) string {
+		hash := sha256.Sum256([]byte(model))
+		return fmt.Sprintf("_%x", hash[:16])
+	}
 	tests := []struct {
 		name        string
 		prefix      string
@@ -243,11 +248,11 @@ func TestNew_IndexNames(t *testing.T) {
 		wantIndex   string
 		wantVectors bool
 	}{
-		{"vllm bge-m3", "", "BAAI/bge-m3", 1024, "telecorp_messages-baai-bge-m3-1024", true},
+		{"vllm bge-m3", "", "BAAI/bge-m3", 1024, "telecorp_messages-baai-bge-m3" + suffix("BAAI/bge-m3") + "-1024", true},
 		{"openai default", "", "text-embedding-3-small", 1536, "telecorp_messages-text-embedding-3-small-1536", true},
 		{"ollama bge-m3", "", "bge-m3", 1024, "telecorp_messages-bge-m3-1024", true},
-		{"tag and dots", "", "nomic-embed-text:v1.5", 768, "telecorp_messages-nomic-embed-text-v1-5-768", true},
-		{"non-latin and repeated separators", "", "  --Модель_X__v2--  ", 8, "telecorp_messages-x-v2-8", true},
+		{"tag and dots", "", "nomic-embed-text:v1.5", 768, "telecorp_messages-nomic-embed-text-v1-5" + suffix("nomic-embed-text:v1.5") + "-768", true},
+		{"non-latin and repeated separators", "", "  --Модель_X__v2--  ", 8, "telecorp_messages-x-v2" + suffix("--Модель_X__v2--") + "-8", true},
 		{"custom prefix", "acme_msgs", "bge-m3", 1024, "acme_msgs-bge-m3-1024", true},
 		{"vectors disabled", "", "", 0, "telecorp_messages-text", false},
 		{"blank model disables vectors and ignores dimensions", " acme ", "  ", 99999, "acme-text", false},
@@ -266,6 +271,17 @@ func TestNew_IndexNames(t *testing.T) {
 				t.Errorf("VectorsEnabled() = %v, want %v", got, tt.wantVectors)
 			}
 		})
+	}
+}
+
+func TestModelIndexIdentity(t *testing.T) {
+	names := make(map[string]string)
+	for _, model := range []string{"acme/mini", "acme-mini", "ACME/mini", "acme_mini", "acme--mini", "acme-Mini"} {
+		c := newTestClient(t, "http://127.0.0.1:9200", func(cfg *Config) { cfg.EmbeddingModel = model })
+		if previous, ok := names[c.IndexName()]; ok {
+			t.Errorf("models %q and %q share index %q", previous, model, c.IndexName())
+		}
+		names[c.IndexName()] = model
 	}
 }
 
@@ -298,6 +314,10 @@ func TestNew_Invalid(t *testing.T) {
 		{"negative dimensions", func(c *Config) { c.Dimensions = -1 }},
 		{"too many dimensions", func(c *Config) { c.Dimensions = MaxDimensions + 1 }},
 		{"model without slug characters", func(c *Config) { c.EmbeddingModel = "///" }},
+		{"digest would overflow index name", func(c *Config) {
+			c.IndexPrefix = strings.Repeat("a", 230)
+			c.EmbeddingModel = "acme/mini"
+		}},
 		{"index name too long", func(c *Config) {
 			c.IndexPrefix = strings.Repeat("a", 251)
 			c.EmbeddingModel = ""

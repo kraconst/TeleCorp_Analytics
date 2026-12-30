@@ -1,6 +1,6 @@
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { ArrowLeft, ArrowUp, File, Image, Info, MessageSquareText, Mic, PanelRightOpen } from 'lucide-react';
-import { useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { listMessages } from '@/api/chats';
 import { useChat, useChatAnalytics } from '@/api/hooks';
 import { queryKeys } from '@/api/queryKeys';
@@ -50,39 +50,60 @@ export function MessageStreamColumn({
   const updateStatus = useUpdateChatStatus(companyId);
   const scrollRef = useRef<HTMLDivElement>(null);
   const prependSnapshot = useRef<{ height: number; top: number } | null>(null);
-  const lastChatId = useRef<number | undefined>(undefined);
-  const didInitialScroll = useRef(false);
+  const followLatest = useRef(true);
   const total = analyticsQuery.data?.total_messages;
+  // Anchor the query to the initial window. Polling extends it in the opposite
+  // direction from the older-history button, without evicting the loaded pages.
+  const [anchor, setAnchor] = useState({ companyId, chatId, initial: total, latest: total });
+  if (anchor.companyId !== companyId || anchor.chatId !== chatId ||
+      (total !== undefined && (anchor.initial === undefined || total < (anchor.latest ?? 0)))) {
+    setAnchor({ companyId, chatId, initial: total, latest: total });
+  } else if (total !== undefined && total !== anchor.latest) {
+    setAnchor({ ...anchor, latest: total });
+  }
+  const initial = anchor.initial ?? 0;
   const messagesQuery = useInfiniteQuery({
-    queryKey: queryKeys.messages(companyId, chatId ?? 0, total ?? 0),
-    queryFn: ({ pageParam, signal }) => listMessages(companyId, chatId ?? 0, MESSAGE_PAGE_SIZE, pageParam, signal),
-    initialPageParam: Math.max((total ?? 0) - MESSAGE_PAGE_SIZE, 0),
-    getNextPageParam: (_lastPage, _pages, lastOffset) => lastOffset > 0 ? Math.max(lastOffset - MESSAGE_PAGE_SIZE, 0) : undefined,
+    queryKey: queryKeys.messages(companyId, chatId ?? 0, initial),
+    gcTime: 0,
+    queryFn: ({ pageParam: { start, end }, signal }) =>
+      listMessages(companyId, chatId ?? 0, Math.max(1, end - start), start, signal),
+    initialPageParam: { start: Math.max(initial - MESSAGE_PAGE_SIZE, 0), end: initial },
+    getNextPageParam: (_lastPage, _pages, { start }) =>
+      start > 0 ? { start: Math.max(start - MESSAGE_PAGE_SIZE, 0), end: start } : undefined,
+    getPreviousPageParam: (_firstPage, _pages, { end }) =>
+      total !== undefined && end < total ? { start: end, end: Math.min(end + MESSAGE_PAGE_SIZE, total) } : undefined,
     enabled: chatId !== undefined && total !== undefined && !analyticsQuery.isError,
   });
   const details = detailsQuery.data;
   const chat = details ?? item;
+  const hasChat = Boolean(chat);
   const contact = details?.contact ?? item?.contact ?? null;
   const normalizedItem = item ?? (details ? { ...details, contact, account: null, employee: null } : undefined);
   const messages = mergeMessagesById<Message>(messagesQuery.data?.pages ?? []);
 
+  const { fetchPreviousPage, hasPreviousPage, isFetching, isError } = messagesQuery;
+  useEffect(() => {
+    if (hasPreviousPage && !isFetching && !isError && !analyticsQuery.isError) {
+      void fetchPreviousPage({ cancelRefetch: false });
+    }
+  }, [fetchPreviousPage, hasPreviousPage, isFetching, isError, analyticsQuery.isError, messagesQuery.data]);
+
+  useLayoutEffect(() => {
+    followLatest.current = true;
+    prependSnapshot.current = null;
+  }, [companyId, chatId, initial]);
+
   useLayoutEffect(() => {
     const element = scrollRef.current;
     if (!element || !messagesQuery.data) return;
-    if (lastChatId.current !== chatId) {
-      lastChatId.current = chatId;
-      didInitialScroll.current = false;
-      prependSnapshot.current = null;
-    }
     if (prependSnapshot.current) {
       const snapshot = prependSnapshot.current;
       element.scrollTop = snapshot.top + element.scrollHeight - snapshot.height;
       prependSnapshot.current = null;
-    } else if (!didInitialScroll.current) {
+    } else if (followLatest.current) {
       element.scrollTop = element.scrollHeight;
-      didInitialScroll.current = true;
     }
-  }, [chatId, messagesQuery.data]);
+  }, [chatId, companyId, messagesQuery.data, hasChat]);
 
   if (!chatId) {
     return (
@@ -147,13 +168,16 @@ export function MessageStreamColumn({
       ) : messagesQuery.isError ? (
         <div className="flex min-h-0 flex-1 items-center justify-center p-4"><ErrorState description={messagesQuery.error.message} onRetry={() => void messagesQuery.refetch()} /></div>
       ) : (
-        <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto bg-stone-50/50 px-3 py-4 sm:px-5">
+        <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto bg-stone-50/50 px-3 py-4 sm:px-5"
+          onScroll={({ currentTarget }) => {
+            followLatest.current = currentTarget.scrollHeight - currentTarget.clientHeight - currentTarget.scrollTop <= 8;
+          }}>
           {messagesQuery.hasNextPage && (
             <div className="mb-4 text-center">
               <Button
                 variant="secondary"
                 size="sm"
-                disabled={messagesQuery.isFetchingNextPage}
+                disabled={messagesQuery.isFetching}
                 onClick={() => {
                   const element = scrollRef.current;
                   if (element) prependSnapshot.current = { height: element.scrollHeight, top: element.scrollTop };

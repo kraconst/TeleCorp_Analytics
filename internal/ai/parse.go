@@ -20,17 +20,17 @@ type chatCompletionResponse struct {
 }
 
 // parseCompletion разбирает ответ chat completions. Текст ошибок не содержит тело ответа.
-func parseCompletion(body []byte, prompt analysisPromptContext) (*usecase.AIAnalysisResult, error) {
+func parseCompletion(body []byte, prompt analysisPromptContext) (*usecase.AIAnalysisResult, [][]string, error) {
 	var resp chatCompletionResponse
 	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, fmt.Errorf("%w: ai response is not a valid chat completion", domain.ErrBadGateway)
+		return nil, nil, fmt.Errorf("%w: ai response is not a valid chat completion", domain.ErrBadGateway)
 	}
 	if len(resp.Choices) == 0 {
-		return nil, fmt.Errorf("%w: ai response has no choices", domain.ErrBadGateway)
+		return nil, nil, fmt.Errorf("%w: ai response has no choices", domain.ErrBadGateway)
 	}
 	content := resp.Choices[0].Message.Content
 	if content == nil || strings.TrimSpace(*content) == "" {
-		return nil, fmt.Errorf("%w: ai response content is empty", domain.ErrBadGateway)
+		return nil, nil, fmt.Errorf("%w: ai response content is empty", domain.ErrBadGateway)
 	}
 	return parseAnalysis(*content, prompt)
 }
@@ -39,10 +39,10 @@ func parseCompletion(body []byte, prompt analysisPromptContext) (*usecase.AIAnal
 // Строго (ErrBadGateway): не JSON-объект, отсутствующие/null/нестроковые topic, agreements,
 // next_step, open_questions, risk и недопустимый risk. Значение risk по умолчанию не подставляется.
 // Терпимо: suggested_status, alert_types, client_reply_state, matched_rules и suggested_tags.
-func parseAnalysis(content string, prompt analysisPromptContext) (*usecase.AIAnalysisResult, error) {
+func parseAnalysis(content string, prompt analysisPromptContext) (*usecase.AIAnalysisResult, [][]string, error) {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(stripCodeFence(content)), &obj); err != nil || obj == nil {
-		return nil, fmt.Errorf("%w: ai analysis is not a JSON object", domain.ErrBadGateway)
+		return nil, nil, fmt.Errorf("%w: ai analysis is not a JSON object", domain.ErrBadGateway)
 	}
 
 	var res usecase.AIAnalysisResult
@@ -55,22 +55,28 @@ func parseAnalysis(content string, prompt analysisPromptContext) (*usecase.AIAna
 		{"next_step", &res.NextStep},
 		{"open_questions", &res.OpenQuestions},
 	}
-	for _, f := range fields {
+	var metadata map[string]json.RawMessage
+	if err := json.Unmarshal(obj["cases"], &metadata); err != nil {
+		metadata = nil // Старый ответ или неверный формат падежей не отменяет анализ.
+	}
+	cases := make([][]string, len(fields))
+	for i, f := range fields {
 		v, err := requiredString(obj, f.key)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		*f.dst = v
+		cases[i] = parseCases(v, metadata[f.key])
 	}
 
 	riskRaw, err := requiredString(obj, "risk")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	risk, ok := normalizeRisk(riskRaw)
 	if !ok {
 		logValue("rejected", "risk", textLogValue(riskRaw), "unsupported value")
-		return nil, fmt.Errorf("%w: ai analysis field \"risk\" has unsupported value", domain.ErrBadGateway)
+		return nil, nil, fmt.Errorf("%w: ai analysis field \"risk\" has unsupported value", domain.ErrBadGateway)
 	}
 	res.Risk = risk
 
@@ -81,7 +87,52 @@ func parseAnalysis(content string, prompt analysisPromptContext) (*usecase.AIAna
 	res.ClientReplyState = parseClientReplyState(obj["client_reply_state"])
 	res.CustomMatches = parseCustomMatches(obj["matched_rules"], prompt)
 	res.SuggestedTagIDs = parseSuggestedTags(obj["suggested_tags"], prompt)
-	return &res, nil
+	return &res, cases, nil
+}
+
+func parseCases(text string, raw json.RawMessage) []string {
+	var byKind map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &byKind); err != nil || len(byKind) == 0 {
+		return nil
+	}
+	// При ошибке одного типа оставляем его позиции пустыми, не сдвигая второй.
+	positions := make(map[string][]int)
+	var codes []string
+	for _, token := range pseudonymCandidate.FindAllString(text, -1) {
+		kind := inflectedKind(token)
+		if kind == "" {
+			continue
+		}
+		if len(codes) >= maxInflections {
+			return nil
+		}
+		positions[kind] = append(positions[kind], len(codes))
+		codes = append(codes, "")
+	}
+	haveCodes := false
+	for kind, indices := range positions {
+		var values []string
+		if json.Unmarshal(byKind[kind], &values) != nil || len(values) != len(indices) || !validCaseList(values) {
+			continue
+		}
+		for i, index := range indices {
+			codes[index] = values[i]
+		}
+		haveCodes = true
+	}
+	if !haveCodes {
+		return nil
+	}
+	return codes
+}
+
+func validCaseList(values []string) bool {
+	for _, value := range values {
+		if !validCaseCode(value) {
+			return false
+		}
+	}
+	return true
 }
 
 func parseCustomMatches(raw json.RawMessage, prompt analysisPromptContext) []domain.CustomAlertMatch {

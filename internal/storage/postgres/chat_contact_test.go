@@ -898,6 +898,28 @@ func TestChatStorage_UpdateStatus(t *testing.T) {
 	})
 }
 
+func TestChatStorageUpdateAutoStatusForMessagePostgres(t *testing.T) {
+	ctx, db := newTagTestDB(t)
+	if _, err := db.ExecContext(ctx, `
+		UPDATE chats SET status_source='auto' WHERE id=301;
+		INSERT INTO messages(id, chat_id, telegram_message_id, direction, sent_at) VALUES
+			(41, 301, 2, 'in', '2026-12-01T12:00Z'),
+			(42, 301, 1, 'in', '2026-12-01T12:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	repo := postgres.NewChatStorage(db)
+	if err := repo.UpdateAutoStatusForMessage(ctx, 1, 301, 41, domain.ChatStatusInterested); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.UpdateAutoStatusForMessage(ctx, 1, 301, 42, domain.ChatStatusLost); err != nil {
+		t.Fatal(err)
+	}
+	var got domain.ChatStatus
+	if err := db.GetContext(ctx, &got, "SELECT status FROM chats WHERE id=301"); err != nil || got != domain.ChatStatusInterested {
+		t.Fatalf("status after stale result: %s, %v", got, err)
+	}
+}
+
 func TestChatStorage_UpdateAutoStatus(t *testing.T) {
 	db, mock := setupMockDB(t)
 	defer db.Close()

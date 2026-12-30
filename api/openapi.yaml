@@ -2340,8 +2340,19 @@ paths:
       summary: Preview a company metric or formula (owner only)
       description: >-
         The date range is inclusive and limited to 366 calendar days.
-        This preview uses dashboard metrics. `unanswered_chats` is a live count.
-        Average response time operands are measured in seconds.
+        Dates use company time. Without grouping or filters the preview uses dashboard metrics
+        except for queries including alerts_count, max_response_time, total_chats or overdue_share.
+        New breakdowns use working chat events, not imported daily counters.
+        Employee grouping or filters count events within an assignment [from_time, to_time).
+        Unassigned events and confirmed personal chats are excluded from that calculation.
+        Response time is measured in seconds and attributed at the time of the reply.
+        Average and maximum response times are null without measurements. An instant reply takes zero seconds.
+        A preview evaluates the threshold against the total without sending notifications.
+        unanswered_chats, total_chats and overdue_share are current snapshots attributed
+        to the current assignee. total_chats includes every working chat matching the
+        filters, even without messages during the period. overdue_share is
+        100 * unanswered_chats / total_chats, or null when total_chats is zero.
+        More than 200 groups or 200 assignment rows in either period returns 400.
       parameters:
         - $ref: '#/components/parameters/CompanyIDQuery'
       requestBody:
@@ -2352,7 +2363,7 @@ paths:
               $ref: '#/components/schemas/MetricPreviewRequest'
       responses:
         '200':
-          description: Total and optional threshold result
+          description: Total, optional threshold result, employee series and optional assignment history
           content:
             application/json:
               schema:
@@ -2365,6 +2376,289 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /analytics/metrics/history:
+    post:
+      tags: [Analytics]
+      summary: Evaluate a threshold for each local day without sending notifications (owner only)
+      description: >-
+        Evaluate the overall total once per company-local day, including both dates,
+        for up to 366 days. Grouping controls eligibility. Alert filters match on
+        each individual day. compare_previous is ignored. Live metrics (unanswered_chats,
+        total_chats and overdue_share), including their use in formulas, return 400.
+      parameters:
+        - $ref: '#/components/parameters/CompanyIDQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/MetricPreviewRequest'
+                - type: object
+                  required: [threshold]
+            example:
+              from: '2026-11-01'
+              to: '2026-11-04'
+              metric: avg_response_time
+              threshold: { op: gt, value: 3600, min_sample: 10 }
+      responses:
+        '200':
+          description: Daily threshold outcomes and counts for the selected period
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetricThresholdHistory'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /analytics/metrics/chats:
+    post:
+      tags: [Analytics]
+      summary: List source chats for a metric total or series point (owner only)
+      description: >-
+        Supply the dates of exactly one period, the original grouping and filters.
+        For a previous period use comparison.from and comparison.to. Results contain
+        distinct working chats within the company, ordered by chat_id ascending.
+        Confirmed personal chats are excluded. Formula results use the union of
+        operand sources. active_chats uses the first day with the peak chat count
+        in the selected group or total. avg_response_time requires a measured reply
+        and attributes it at reply time. max_response_time returns all chats tied
+        for the longest measured reply in the selected group or total. total_chats
+        and overdue_share return all chats in the denominator. Historical daily aggregates may have
+        incomplete underlying events, so the available list can be partial.
+      parameters:
+        - $ref: '#/components/parameters/CompanyIDQuery'
+        - in: query
+          name: group_key
+          description: Key of a series point from the selected period. Omit or leave empty for the total.
+          schema:
+            type: string
+        - in: query
+          name: after_id
+          description: Pass next_after_id from the preceding page with the same selection.
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/MetricPreviewRequest'
+                - type: object
+                  properties:
+                    compare_previous:
+                      type: boolean
+                      enum: [false]
+      responses:
+        '200':
+          description: One page of chat references without message bodies
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetricChatPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /analytics/metrics/notifications:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIDQuery'
+    get:
+      tags: [Analytics]
+      summary: List active and resolved metric notifications (owner only)
+      parameters:
+        - name: before_id
+          in: query
+          description: Exclusive cursor from next_before_id. Omit for the newest page.
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+      responses:
+        '200':
+          description: Up to 20 company notifications in descending ID order
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetricNotificationPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /analytics/metrics/notifications/read:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIDQuery'
+    post:
+      tags: [Analytics]
+      summary: Mark company metric notifications read for the current owner only
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [through_id]
+              properties:
+                through_id:
+                  type: integer
+                  format: int64
+                  minimum: 1
+                  description: Newest visible notification ID. Marks all IDs up to and including this one.
+      responses:
+        '204':
+          description: Read state recorded. Repeating the request has no additional effect.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /analytics/metrics/widgets:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIDQuery'
+    get:
+      tags: [Analytics]
+      summary: List saved widgets in position and ID order (owner only)
+      responses:
+        '200':
+          description: List saved widgets in position and ID order
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetricWidgetList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    post:
+      tags: [Analytics]
+      summary: Create a widget within the 50-widget company limit (owner only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MetricWidgetCreate'
+      responses:
+        '201':
+          description: Create a widget within the 50-widget company limit
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetricWidget'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /analytics/metrics/widgets/{id}:
+    parameters:
+      - $ref: '#/components/parameters/CompanyIDQuery'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+    patch:
+      tags: [Analytics]
+      summary: Update selected widget fields and replace any supplied query in full (owner only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MetricWidgetPatch'
+      responses:
+        '200':
+          description: Update selected widget fields and replace any supplied query in full
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetricWidget'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    delete:
+      tags: [Analytics]
+      summary: Delete a saved widget (owner only)
+      responses:
+        '204':
+          description: Delete a saved widget
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -3968,7 +4262,7 @@ components:
 
     MetricKey:
       type: string
-      enum: [messages_in, messages_out, total_messages, active_chats, new_contacts, avg_response_time, unanswered_chats]
+      enum: [messages_in, messages_out, total_messages, active_chats, new_contacts, avg_response_time, max_response_time, unanswered_chats, total_chats, overdue_share, alerts_count]
 
     MetricFormula:
       description: An arithmetic expression up to 8 levels and 31 nodes.
@@ -3998,8 +4292,148 @@ components:
             right:
               $ref: '#/components/schemas/MetricFormula'
 
+    MetricFilterIDs:
+      type: array
+      minItems: 1
+      maxItems: 200
+      uniqueItems: true
+      items:
+        type: integer
+        format: int64
+        minimum: 1
+
+    MetricNotificationPage:
+      type: object
+      required: [items, unread]
+      properties:
+        items:
+          type: array
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/MetricNotification'
+        unread:
+          type: integer
+          minimum: 0
+          description: Total unread notifications across all pages for this owner in this company.
+        next_before_id:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Last ID on the page. Omitted when there are no older notifications.
+
+    MetricNotification:
+      type: object
+      description: Snapshot at the first threshold breach, retained after widget deletion.
+      required: [id, widget_id, title, day, unit, op, threshold, value, sample_size, created_at, resolved_at, read]
+      properties:
+        id:
+          type: integer
+          format: int64
+        widget_id:
+          type: integer
+          format: int64
+        title:
+          type: string
+        day:
+          type: string
+          format: date
+          description: Calendar day in the company time zone.
+        unit:
+          type: string
+          enum: [count, seconds, percent, number]
+        op:
+          type: string
+          enum: [lt, lte, gt, gte]
+        threshold:
+          type: number
+          format: double
+        value:
+          type: number
+          format: double
+        sample_size:
+          type: integer
+          nullable: true
+          minimum: 0
+        created_at:
+          type: string
+          format: date-time
+        resolved_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: Null while the incident is active.
+        read:
+          type: boolean
+          description: Read state for the current owner, independent of resolution.
+
+    MetricWidgetList:
+      type: array
+      maxItems: 50
+      description: Empty array when no widgets are saved.
+      items:
+        $ref: '#/components/schemas/MetricWidget'
+
+    MetricWidgetPatch:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      description: Omitted fields are unchanged. Supplying query replaces the whole query, including dates and filters. Explicit nulls are rejected at any depth.
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Trimmed before checking the length.
+        chart_type:
+          type: string
+          enum: [kpi, bar, line, table]
+        position:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 2147483647
+          description: Defaults to zero on creation.
+        query:
+          $ref: '#/components/schemas/MetricPreviewRequest'
+
+    MetricWidgetCreate:
+      allOf:
+        - $ref: '#/components/schemas/MetricWidgetPatch'
+        - type: object
+          required: [title, chart_type, query]
+
+    MetricWidget:
+      type: object
+      required: [id, company_id, title, chart_type, position, query, created_at, updated_at]
+      properties:
+        id: {type: integer, format: int64}
+        company_id: {type: integer, format: int64}
+        title: {type: string, minLength: 1, maxLength: 120}
+        chart_type: {type: string, enum: [kpi, bar, line, table]}
+        position: {type: integer, format: int32, minimum: 0, maximum: 2147483647}
+        query:
+          $ref: '#/components/schemas/MetricPreviewRequest'
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+
+    MetricOperands:
+      type: object
+      description: Values of metric leaves keyed by MetricKey for a formula. A missing measurement is null. Numeric constants are omitted.
+      additionalProperties:
+        type: number
+        format: double
+        nullable: true
+
     MetricPreviewRequest:
       type: object
+      description: >-
+        Inclusive absolute company dates, up to 366 days (200 for day). Saved queries retain
+        these dates, grouping and comparison setting. Restrictions also apply to formula leaves.
+        unanswered_chats, total_chats and overdue_share cannot be compared or grouped by
+        day or week. alerts_count counts
+        alerts created during the period, including resolved alerts but excluding personal_chat
+        alerts and confirmed personal chats. It supports only none and alert_type, and cannot
+        be combined with other metrics. Only alerts_count supports alert_type.
       additionalProperties: false
       required: [from, to]
       oneOf:
@@ -4014,8 +4448,53 @@ components:
           format: date
         group_by:
           type: string
-          enum: [none]
+          enum: [none, employee, day, week, account, status, tag, alert_type]
           default: none
+          description: >-
+            Day and Monday-based week include empty buckets. Only events inside the selected
+            dates count. Status and active tags reflect current classification in both periods.
+            A chat with multiple tags contributes to each matching tag and only once to
+            the total. With tag_ids, only selected active tags appear as groups.
+            Active chats are the maximum daily distinct chat count in each group or period.
+        compare_previous:
+          type: boolean
+          default: false
+          description: Also calculate the immediately preceding equally long calendar period with the same filters and grouping.
+        filters:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          description: >-
+            Match any value within a list and all supplied lists together. Any filter
+            requires an employee assignment at the time of the measured event.
+            Statuses and active tags are current in both periods. Only active links
+            to tags in the same company qualify. Confirmed personal chats are excluded.
+          properties:
+            employee_ids:
+              $ref: '#/components/schemas/MetricFilterIDs'
+            account_ids:
+              $ref: '#/components/schemas/MetricFilterIDs'
+            statuses:
+              type: array
+              minItems: 1
+              maxItems: 200
+              uniqueItems: true
+              items:
+                $ref: '#/components/schemas/ChatStatus'
+            tag_ids:
+              $ref: '#/components/schemas/MetricFilterIDs'
+            alert_types:
+              type: array
+              minItems: 1
+              maxItems: 200
+              uniqueItems: true
+              description: >-
+                For alerts_count, count only selected types. Other metrics use chats
+                with at least one matching alert created in the respective period,
+                including resolved alerts. Multiple matches do not duplicate events.
+              items:
+                type: string
+                enum: [no_reply, complaint, refusal, negative, urgent, custom]
         metric:
           $ref: '#/components/schemas/MetricKey'
         formula:
@@ -4031,6 +4510,100 @@ components:
             value:
               type: number
               format: double
+            notify:
+              type: boolean
+              default: false
+              description: >-
+                Opt in a saved widget to in-app notifications. At startup and every 15 minutes
+                the server checks the total for the current company day, ignoring saved dates
+                and period comparison. A continuing breach creates only one notification.
+                Missing results or insufficient samples leave the incident unchanged.
+                Preview and history requests never send notifications.
+            min_sample:
+              type: integer
+              minimum: 1
+              maximum: 1000000000
+              description: Minimum sample size required to evaluate the threshold.
+            sample_metric:
+              allOf:
+                - $ref: '#/components/schemas/MetricKey'
+              description: >-
+                Requires min_sample and must be a metric in the query. Defaults to the
+                direct metric denominator of a top-level division, otherwise to the sole
+                distinct metric. Ambiguous defaults or constants alone yield 400.
+                avg_response_time and max_response_time count measured replies.
+                overdue_share uses total_chats. Other metrics use their count.
+
+    MetricThresholdHistory:
+      type: object
+      required: [triggered_days, evaluated_days, insufficient_days, missing_days, days]
+      properties:
+        triggered_days:
+          type: integer
+          minimum: 0
+          maximum: 366
+        evaluated_days:
+          type: integer
+          minimum: 0
+          maximum: 366
+          description: Includes both triggered and not_triggered days.
+        insufficient_days:
+          type: integer
+          minimum: 0
+          maximum: 366
+        missing_days:
+          type: integer
+          minimum: 0
+          maximum: 366
+        days:
+          type: array
+          minItems: 1
+          maxItems: 366
+          description: Chronological, including empty days. Empty counters are zero.
+          items:
+            type: object
+            required: [day, value, status]
+            properties:
+              day:
+                type: string
+                format: date
+              value:
+                type: number
+                format: double
+                nullable: true
+                description: Null for missing measurements or undefined arithmetic.
+              sample_size:
+                type: integer
+                minimum: 0
+                description: Present when min_sample was specified.
+              status:
+                type: string
+                enum: [triggered, not_triggered, insufficient, missing]
+                description: Missing values take precedence over insufficient samples.
+
+    MetricChatPage:
+      type: object
+      required: [chats]
+      properties:
+        chats:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            required: [chat_id, contact_name, account_label]
+            properties:
+              chat_id:
+                type: integer
+                format: int64
+              contact_name:
+                type: string
+              account_label:
+                type: string
+        next_after_id:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Last chat ID on this page. Omitted when there are no further results.
 
     MetricPreview:
       type: object
@@ -4040,30 +4613,115 @@ components:
           $ref: '#/components/schemas/MetricKey'
         unit:
           type: string
-          enum: [count, seconds, number]
+          enum: [count, seconds, percent, number]
         total:
           type: number
           format: double
           nullable: true
-          description: Null when arithmetic produces no finite result.
+          description: Null for undefined arithmetic or an average without measured replies.
+        operands:
+          $ref: '#/components/schemas/MetricOperands'
         series:
+          $ref: '#/components/schemas/MetricSeries'
+        comparison:
+          $ref: '#/components/schemas/MetricPeriodComparison'
+        assignments:
           type: array
-          maxItems: 0
-          description: Always empty in the ungrouped preview.
+          maxItems: 200
+          description: Only for employee grouping with exactly one account ID. Omitted when empty.
           items:
-            type: object
-            required: [key, label, value]
-            properties:
-              key:
-                type: string
-              label:
-                type: string
-              value:
-                type: number
-                format: double
+            $ref: '#/components/schemas/AssignmentMetrics'
         threshold_triggered:
           type: boolean
-          description: Present when a threshold is supplied. A null total yields false.
+          description: Present when a threshold is supplied. A null total or insufficient sample yields false.
+        sample_size:
+          type: integer
+          minimum: 0
+          description: Present when min_sample was specified.
+        insufficient_sample:
+          type: boolean
+          description: Present and true only for a defined total below the required sample size.
+
+    MetricSeries:
+      type: array
+      maxItems: 200
+      description: One point per group in this period, empty for none. Calendar groups are chronological.
+      items:
+        type: object
+        required: [key, label, value]
+        properties:
+          key:
+            type: string
+            description: >-
+              Decimal employee, account or tag ID, untagged for chats without active tags,
+              status or alert type code, or YYYY-MM-DD for a day or a week's Monday.
+          label:
+            type: string
+            description: Display label, date or classification code.
+          value:
+            type: number
+            format: double
+            nullable: true
+          operands:
+            $ref: '#/components/schemas/MetricOperands'
+
+    MetricPeriodComparison:
+      type: object
+      description: Present only with compare_previous. Changes use period totals. Previous groups may differ from current groups.
+      required: [from, to, total, delta, percent, series]
+      properties:
+        from:
+          type: string
+          format: date
+        to:
+          type: string
+          format: date
+        total:
+          type: number
+          format: double
+          nullable: true
+          description: Previous period total.
+        operands:
+          $ref: '#/components/schemas/MetricOperands'
+        delta:
+          type: number
+          format: double
+          nullable: true
+          description: Current minus previous total. Null if either is missing or the difference is not finite.
+        percent:
+          type: number
+          format: double
+          nullable: true
+          description: Delta divided by the absolute previous total times 100. Null if delta is missing, the base is zero or the result is not finite.
+        series:
+          $ref: '#/components/schemas/MetricSeries'
+
+    AssignmentMetrics:
+      type: object
+      required: [account_id, employee_id, employee_name, from_time, to_time, messages_in, messages_out, active_chats, new_contacts, response_count, avg_response_seconds, max_response_seconds, unanswered_chats, total_chats]
+      properties:
+        account_id: {type: integer, format: int64}
+        employee_id: {type: integer, format: int64}
+        employee_name: {type: string}
+        from_time: {type: string, format: date-time}
+        to_time: {type: string, format: date-time, nullable: true}
+        messages_in: {type: integer}
+        messages_out: {type: integer}
+        active_chats: {type: integer}
+        new_contacts: {type: integer}
+        response_count: {type: integer}
+        avg_response_seconds:
+          type: number
+          format: double
+          description: Zero when response_count is zero. Use the count to distinguish missing and instant replies.
+        max_response_seconds:
+          type: number
+          format: double
+          description: Longest measured reply in seconds. Check response_count to distinguish missing and instant replies.
+        unanswered_chats: {type: integer}
+        total_chats:
+          type: integer
+          description: Current working chat count when requested by total_chats or overdue_share.
 
     AccountRating:
       type: object

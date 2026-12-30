@@ -472,6 +472,40 @@ func testAlertChats() *mockChatRepo {
 	}
 }
 
+type snapshotChatRepo struct {
+	*mockChatRepo
+	got    [3]int64
+	status domain.ChatStatus
+}
+
+func (r *snapshotChatRepo) UpdateAutoStatusForMessage(_ context.Context, companyID, chatID, messageID int64, status domain.ChatStatus) error {
+	r.got, r.status = [3]int64{companyID, chatID, messageID}, status
+	return domain.ErrConflict
+}
+
+func TestAlertApplyAIAnalysis_StatusUsesMessageSnapshot(t *testing.T) {
+	chats := &snapshotChatRepo{mockChatRepo: testAlertChats()}
+	legacy := 0
+	chats.updateAutoStatusFn = func(context.Context, int64, int64, domain.ChatStatus) error {
+		legacy++
+		return nil
+	}
+	accounts := &mockAccountRepoStub{getByID: func(_ context.Context, id int64) (*domain.Account, error) {
+		return &domain.Account{ID: id, CompanyID: 7}, nil
+	}}
+	uc := usecase.NewAlertUsecase(alertRepoStub{}, chats, accounts)
+	status := domain.ChatStatusInterested
+	result := &usecase.AIAnalysisResult{SuggestedStatus: &status, AnalyzedMessageID: 15}
+	err := uc.ApplyAIAnalysis(context.Background(), 7, 11, result)
+	if !errors.Is(err, domain.ErrConflict) || chats.got != [3]int64{7, 11, 15} || chats.status != status || legacy != 0 {
+		t.Fatalf("snapshot %v status=%v legacy=%d err=%v", chats.got, chats.status, legacy, err)
+	}
+	result.AnalyzedMessageID = 0
+	if err := uc.ApplyAIAnalysis(context.Background(), 7, 11, result); err != nil || legacy != 1 {
+		t.Fatalf("legacy=%d err=%v", legacy, err)
+	}
+}
+
 func TestAlertApplyAIAnalysis_ClosesOnlyConfirmedWaitWithMessage(t *testing.T) {
 	const companyID, chatID, messageID = 7, 11, 15
 	accountRepo := &mockAccountRepoStub{

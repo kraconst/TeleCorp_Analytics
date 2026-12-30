@@ -93,6 +93,7 @@ const openForm = async (user: ReturnType<typeof userEvent.setup>) => {
 beforeEach(() => {
   server.use(
     http.get('*/api/accounts', () => HttpResponse.json([])),
+    http.get('*/api/analytics/metrics/notifications', () => HttpResponse.json({ items: [], unread: 0 })),
     http.get('*/api/alerts', () => HttpResponse.json([])),
     http.get('*/api/chats', () => HttpResponse.json([])),
     http.get('*/api/companies/1', () => HttpResponse.json(company)),

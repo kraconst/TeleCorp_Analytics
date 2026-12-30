@@ -151,7 +151,13 @@ func (u *AlertUsecase) ApplyAIAnalysis(ctx context.Context, companyID, chatID in
 		}
 	}
 	if result.SuggestedStatus != nil {
-		if err := u.chats.UpdateAutoStatus(ctx, companyID, chatID, *result.SuggestedStatus); err != nil {
+		var err error
+		if repo, ok := u.chats.(messageAutoStatusRepository); ok && result.AnalyzedMessageID > 0 {
+			err = repo.UpdateAutoStatusForMessage(ctx, companyID, chatID, result.AnalyzedMessageID, *result.SuggestedStatus)
+		} else {
+			err = u.chats.UpdateAutoStatus(ctx, companyID, chatID, *result.SuggestedStatus)
+		}
+		if err != nil {
 			errs = append(errs, fmt.Errorf("usecase apply auto status: %w", err))
 		}
 	}

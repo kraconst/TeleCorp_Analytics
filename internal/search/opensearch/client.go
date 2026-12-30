@@ -11,6 +11,7 @@ package opensearch
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -122,6 +123,13 @@ func New(cfg Config) (*Client, error) {
 		slug := modelSlug(model)
 		if slug == "" {
 			return nil, errors.New("opensearch: embedding model name has no characters usable in an index name")
+		}
+		// Preserve existing canonical names. A lossy slug alone would mix
+		// different models such as "acme/mini" and "acme-mini" in one index.
+		// The separator cannot occur in a canonical slug.
+		if slug != model {
+			digest := sha256.Sum256([]byte(model))
+			slug += fmt.Sprintf("_%x", digest[:16])
 		}
 		dimensions = cfg.Dimensions
 		index = prefix + "-" + slug + "-" + strconv.Itoa(dimensions)

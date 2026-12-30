@@ -39,8 +39,8 @@ function SessionControls() {
   );
 }
 
-function renderPage() {
-  server.use(http.get('*/api/chats/:id', ({ params }) => HttpResponse.json({ id: Number(params.id), tags: [] })));
+function renderPage(mockChats = true) {
+  if (mockChats) server.use(http.get('*/api/chats/:id', ({ params }) => HttpResponse.json({ id: Number(params.id), tags: [] })));
   return render(
     <QueryClientProvider client={new QueryClient()}>
       <DevSessionProvider>
@@ -116,7 +116,7 @@ describe('AssistantPage', () => {
     first.unmount();
 
     renderPage();
-    expect(screen.getByText('Первый')).toBeInTheDocument();
+    expect(await screen.findByText('Первый')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Марина Белова/ })).toBeInTheDocument();
     await userEvent.type(field(), 'Второй');
     await userEvent.click(screen.getByRole('button', { name: 'Отправить' }));
@@ -126,6 +126,29 @@ describe('AssistantPage', () => {
       history: [{ role: 'user', content: 'Первый' }, { role: 'assistant', content: answer.answer }],
     });
     expect(field()).toHaveFocus();
+  });
+
+  it('checks restored chats before displaying or replaying answers, including after a network error', async () => {
+    const bodies = mockAnswer();
+    const first = renderPage();
+    await userEvent.type(field(), 'Скрытый вопрос{Enter}');
+    await screen.findByText(answer.answer);
+    first.unmount();
+
+    server.use(http.get('*/api/chats/:id', () => HttpResponse.error()));
+    renderPage(false);
+    expect(screen.queryByText(answer.answer)).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось проверить доступ');
+    expect(screen.queryByText('Скрытый вопрос')).not.toBeInTheDocument();
+
+    server.use(http.get('*/api/chats/:id', () => HttpResponse.json({}, { status: 403 })));
+    await userEvent.click(screen.getByRole('button', { name: 'Повторить' }));
+    await screen.findByRole('textbox');
+    expect(screen.queryByText(answer.answer)).not.toBeInTheDocument();
+    expect(stored()).not.toContain('Скрытый вопрос');
+    await userEvent.type(field(), 'Новый вопрос{Enter}');
+    await waitFor(() => expect(bodies[1]?.history).toEqual([]));
   });
 
   it('warns about fallback search and truncated history', async () => {
