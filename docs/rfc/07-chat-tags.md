@@ -65,7 +65,7 @@
     1. `zone-domain-migrations`: новая миграция `migrations/000016_chat_tags.{up,down}.sql`, модель `internal/domain/tag.go` (`Tag`, `TagColor`, `TagPatch`), теги и фильтры чатов, лимиты тегов в компании.
     2. `zone-storage-postgres`: методы каталога и привязки тегов на существующем `ChatStorage`, фильтрация до пагинации, чтение лимитов при создании и обновлении компании.
     3. `zone-usecase`: узкий интерфейс `TagRepository` для тегов в существующем `ChatUsecase`, проверка ролей и параметров, чтение тегов в списке и карточке.
-    4. `zone-handler-api`: `internal/handler/tag.go`, расширение `internal/handler/handler.go` (роуты тегов и `parseChatFilter`), обновление `api/openapi.yaml`, тесты в `internal/handler/tag_test.go` и `internal/handler/rbac_test.go`.
+    4. `zone-handler-api`: `internal/handler/tag.go`, маршруты тегов в `internal/handler/handler.go`, `parseChatFilter` в `internal/handler/chat.go`, обновление `api/openapi.yaml`, тесты в `internal/handler/tag_test.go` и `internal/handler/rbac_test.go`.
     5. `zone-integrations`: расширение `internal/ai/prompt.go` и `internal/ai/parse.go` (`suggested_tags`) при включении авто-разметки тегами (опциональный шаг после основного API).
   - **Out of Scope (Do Not Touch):** `internal/telegram/`, `internal/config/`, `go.mod`, `go.sum`, `Dockerfile`, `docker-compose.yml`.
   - Для ручного этапа используются существующие `ChatStorage`, `ChatUsecase` и `CompanyUsecase`, уже подключённые в `cmd/app/main.go`.

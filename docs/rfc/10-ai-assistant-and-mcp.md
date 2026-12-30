@@ -15,7 +15,7 @@
 - **Этап A — веб-ассистент** (ветка `feat/ai-assistant` от `feat/msg_search`): общий пакет read-only инструментов, tool-calling в `internal/ai`, цикл ассистента, `POST /assistant/query`, страница ассистента во фронтенде.
 - **Этап B — внешний MCP** (отдельная ветка после этапа A): таблица `api_tokens`, управление токенами, транспорт `/mcp` на общем пакете инструментов из этапа A, skill-файл для внешних клиентов.
 
-Этап B не начинается, пока пакет инструментов этапа A не проверен. Этап B не меняет поведение инструментов, а только добавляет транспорт и аутентификацию.
+По исходному плану проверка инструментов этапа A предшествовала этапу B. В текущей реализации ассистент и MCP используют общий каталог. Этап B добавил транспорт и аутентификацию.
 
 ## 2. Бизнес-требования
 
@@ -36,7 +36,7 @@
   - Если `AI_API_KEY` не задан → веб-ассистент возвращает `503 Service Unavailable` с понятным сообщением в UI. MCP-сервер (который отдаёт данные внешней LLM клиента) продолжает работать без серверного AI-ключа.
   - Поиск сообщений деградирует так же, как `GET /search/messages` (RFC 09): при недоступном OpenSearch инструмент возвращает результат резервного поиска с `degraded: true`, ассистент сообщает об этом в ответе.
   - Слишком длинный вопрос → `400`. История длиннее лимита (`ASSISTANT_MAX_HISTORY_MESSAGES`, `ASSISTANT_MAX_HISTORY_CHARS`) → сервер отбрасывает самые старые реплики и возвращает `history_truncated: true`, UI показывает предупреждение.
-  - Ограничение числа шагов tool-calling на один вопрос (`ASSISTANT_MAX_STEPS`, по умолчанию 5) и общий таймаут запроса (`ASSISTANT_TIMEOUT`, по умолчанию 60s). При исчерпании шагов ассистент возвращает лучший ответ по уже собранным данным, а не ошибку.
+  - Ограничение числа шагов tool-calling на один вопрос (`ASSISTANT_MAX_STEPS`, по умолчанию 5) и общий таймаут запроса (`ASSISTANT_TIMEOUT`, по умолчанию 60s). Действуют отдельные лимиты в 12 вызовов инструментов и 20 карточек. После исчерпания шагов возможен ещё один запрос к модели без инструментов для ответа по собранным данным.
   - Модель запросила несуществующий инструмент или прислала невалидные аргументы → ошибка инструмента передаётся модели как результат шага, запрос не падает.
   - Менеджер вызывает owner-only инструмент → инструмент возвращает ошибку `forbidden` модели (в ассистенте) или MCP-ошибку инструмента (в MCP), сессия не падает.
 - **Non-goals:**
@@ -59,12 +59,12 @@
   - MCP-транспорт — **Streamable HTTP `/mcp` внутри `cmd/app`**. Аутентификация только по API-токену из `api_tokens` (JWT на `/mcp` не принимается, потому что его нельзя отозвать). По токену сервер находит `user_id`, загружает актуальные роль, `company_id` и `employee_id` пользователя, проверяет активность и формирует `domain.AuthClaims{UserID, CompanyID, Role, EmployeeID}` в `context.Context`.
   - Токен имеет узнаваемый префикс (например, `tca_`) и не менее 32 байт случайности (`crypto/rand`), в БД хранится `hex(sha256(token))`.
   - История диалога ассистента приходит от клиента и считается недоверенной: роли в ней только `user`/`assistant`, системные инструкции и результаты инструментов из истории не принимаются. Карточки чатов в ответе строятся только из результатов инструментов текущего запроса.
-- **Company scope:** все вызовы инструментов ассистента и MCP идут не в SQL напрямую, а через существующие `ChatUsecase`, `MessageUsecase`, `ChatSummaryUsecase`, `AlertUsecase`, `AccountDailyStatsUsecase` и `SearchUsecase` (RFC 09), которые обеспечивают `company_id` и `domain.ManagerEmployee` изоляцию. Owner-only проверки, которые сейчас стоят только в маршрутах (`RequireRole(owner)` для `/analytics/dashboard`), пакет инструментов повторяет сам через `requireOwner` в usecase-слое.
+- **Company scope:** все вызовы инструментов ассистента и MCP идут не в SQL напрямую, а через существующие `ChatUsecase`, `MessageUsecase`, `ChatSummaryUsecase`, `AlertUsecase`, `AccountDailyStatsUsecase` и `SearchUsecase` (RFC 09), которые обеспечивают `company_id` и `domain.ManagerEmployee` изоляцию. Owner-only проверки, которые сейчас стоят только в маршрутах (`RequireRole(owner)` для `/analytics/dashboard`), пакет инструментов повторяет в `Catalog.List` и `Catalog.Call` с помощью признака `ownerOnly`.
 - **Затрагиваемые слои (Zone Impact Map):**
   - **Этап A — веб-ассистент (`feat/ai-assistant`), порядок выполнения:**
     1. `zone-domain-migrations`: модели `internal/domain/assistant.go` (вопрос, реплика истории, карточка чата, ответ, описание инструмента). **Миграция не требуется.**
-    2. `zone-usecase`: общий пакет read-only инструментов `internal/usecase/readtools/` (каталог, JSON Schema аргументов, вызов через существующие usecase, RBAC, запись в журнал доступа). Этот пакет — единая точка, которую позже использует MCP.
-    3. `zone-integrations`: расширение `internal/ai/` поддержкой OpenAI-совместимого function calling (`tools`, `tool_choice`, `tool_calls`, сообщения роли `tool`) и псевдонимизацией RFC 13 на весь запрос.
+    2. `zone-usecase`: общий пакет read-only инструментов `internal/usecase/readtools/` (каталог, JSON Schema аргументов, вызов через существующие usecase, RBAC, запись в журнал доступа). В `catalog.go` находятся регистрация и проверка доступа, в `input.go` и `result.go` — обработка аргументов и результата. Реализации инструментов вынесены в `chats.go`, `chat_details.go`, `messages.go`, `alerts.go` и `dashboard.go`.
+    3. `zone-integrations`: в `internal/ai/` сессия и вызов модели находятся в `assistant.go`, подготовка фрагментов и маскирование — в `assistant_fragments.go` и `assistant_mask.go`, разбор ответа и восстановление значений — в `assistant_reply.go`.
     4. `zone-usecase`: `internal/usecase/assistant.go` (tool-loop с лимитом шагов и таймаутом, усечение истории, маппинг найденных `chat_id` в карточки).
     5. `zone-handler-api`: `internal/handler/assistant.go` (`POST /assistant/query`), маршрут в `handler.go`, обновление `api/openapi.yaml`.
     6. Frontend: страница/панель ассистента в `frontend/src/features/assistant/`, пункт навигации, хранение истории в `sessionStorage`.
@@ -73,7 +73,7 @@
     2. `zone-storage-postgres`: `internal/storage/postgres/api_token.go` (создание, поиск по `token_hash`, список, отзыв, `last_used_at`).
     3. `zone-usecase`: `internal/usecase/api_token.go` (выпуск, лимиты, срок, отзыв, аутентификация токена с актуальными правами).
     4. `zone-integrations`: пакет `internal/mcp/` — регистрация инструментов из `internal/usecase/readtools/` в официальном MCP Go SDK.
-    5. `zone-handler-api`: `internal/handler/api_token.go` (`GET/POST/DELETE /tokens`), монтирование `/mcp`, обновление `api/openapi.yaml`.
+    5. `zone-handler-api`: `internal/handler/api_token.go` (`GET/POST /tokens`, `DELETE /tokens/:id`), монтирование `/mcp`, обновление `api/openapi.yaml`.
     6. Frontend (страница «API-токены») и skill `docs/skills/telecorp-mcp/SKILL.md` с инструкциями для Claude Code, Codex CLI, Cursor и Antigravity.
   - **Out of Scope / Integration Blockers (требуют подтверждения владельца репозитория перед запуском этапа, кроме уже разрешённого `go.mod`):**
     - `cmd/app/main.go`: сборка ассистента и пакета инструментов (этап A), токенов и `/mcp` (этап B), расчёт `WriteTimeout`.
@@ -82,7 +82,7 @@
 - **Зависимости и интерфейсы:**
   - Пакет `internal/usecase/readtools/` зависит только от интерфейсов usecase-слоя и `domain`, не знает про HTTP, LLM и MCP. Минимальный контракт:
     - `Catalog.List(ctx) []domain.ToolSpec` — инструменты, доступные вызывающему (менеджер не видит `get_dashboard_stats`); `ToolSpec{Name, Description, InputSchema json.RawMessage}`.
-    - `Catalog.Call(ctx, name string, args json.RawMessage) (domain.ToolResult, error)` — claims и `company_id` берутся из `ctx`; `ToolResult` содержит JSON-результат для модели и список найденных `chat_id` для карточек.
+    - `Catalog.Call(ctx, name string, args json.RawMessage) (domain.ToolResult, error)` — claims и `company_id` берутся из `ctx`; `ToolResult` содержит JSON (`Content`), данные карточек (`Chats`), значения для псевдонимизации (`SensitiveValues`) и признак частичного результата (`Degraded`).
     - Ошибки: `ErrValidation` (неизвестный инструмент, невалидные аргументы), `ErrForbidden`, `ErrNotFound` — как значения, которые адаптеры (ассистент, MCP) превращают в ошибку инструмента, а не в падение запроса.
   - Ассистент зависит от узкого интерфейса LLM-клиента с tool calling (`ChatWithTools(ctx, messages, tools) (reply, toolCalls, error)`), чтобы цикл тестировался на фейке без сети.
   - Модель ассистента — `ASSISTANT_MODEL`, по умолчанию `AI_MODEL`; адрес и ключ — из `AI_*`. Модель должна поддерживать function calling.
@@ -102,7 +102,7 @@
 - **Транзакционность:** ассистент ничего не пишет в БД, кроме журнала доступа. Выпуск токена проверяет лимит активных токенов и вставляет строку в одной транзакции (блокировка по `user_id`). Отзыв — одиночный `UPDATE`.
 - **Идемпотентность:** повтор `POST /assistant/query` безопасен (read-only). Повторный `DELETE /tokens/:id` возвращает тот же результат (`204`), `revoked_at` не перезаписывается.
 - **Фоновые задачи:** не требуются (синхронный request/response в рамках HTTP-таймаута). Обновление `last_used_at` выполняется не чаще раза в минуту на токен, ошибка обновления не ломает запрос.
-- **Таймауты и внешние отказы:** весь цикл ассистента ограничен `ASSISTANT_TIMEOUT`; каждый вызов LLM дополнительно ограничен `AI_TIMEOUT`. `http.Server.WriteTimeout` считается как `max(AI_TIMEOUT, ASSISTANT_TIMEOUT) + запас` (сейчас он равен `AI_TIMEOUT + запас`, и цикл из нескольких шагов в него не укладывается). Повтор запроса к LLM выполняет `internal/usecase/assistant.go`: один раз на каждый вызов модели, если `internal/ai` пометил ошибку как временную (`429`, `5xx`, сетевой сбой до получения ответа). Пауза равна `Retry-After` провайдера, если он не больше 10s, иначе 2s; повтор укладывается в общий `ASSISTANT_TIMEOUT`.
+- **Таймауты и внешние отказы:** весь цикл ассистента ограничен `ASSISTANT_TIMEOUT`; каждый вызов LLM дополнительно ограничен `AI_TIMEOUT`. `http.Server.WriteTimeout` считается как `max(бюджет саммари, ASSISTANT_TIMEOUT) + 5s`. В `cmd/app/main.go` бюджет саммари равен `AI_TIMEOUT` плюс `NER_TIMEOUT` при включённом Slovnet. Повтор запроса к LLM выполняет `internal/usecase/assistant.go`: один раз на каждый вызов модели, если `internal/ai` пометил ошибку как временную (`429`, `5xx`, сетевой сбой до получения ответа). Пауза равна `Retry-After` провайдера, если он не больше 10s, иначе 2s; повтор укладывается в общий `ASSISTANT_TIMEOUT`.
 - **Транспорт MCP:** основной и обязательный транспорт — **Streamable HTTP (`/mcp`) внутри `cmd/app`** с `Authorization: Bearer <api_token>`. Его поддерживают Claude Code, Codex CLI, Cursor и Antigravity (в том числе при работе с Docker-контейнером без локальной сборки Go-бинарника). Веб-версии ChatGPT и Claude.ai требуют OAuth 2.1 и в первую версию не входят.
 - **Будущее (не входит в эту работу):**
   - Серверная история диалогов ассистента (`assistant_sessions`, `assistant_messages`) с учётом отзыва доступа при смене ответственного и исключения личных чатов.

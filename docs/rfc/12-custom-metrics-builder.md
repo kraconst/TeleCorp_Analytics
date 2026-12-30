@@ -61,9 +61,9 @@
 - **Границы расчёта:** предыдущий период заканчивается за день до начала текущего и содержит столько же календарных дней в часовом поясе компании. Нулевая база сравнения даёт абсолютное изменение без процентного. При группировке по сотрудникам данные относятся к назначению, действовавшему в момент события, по интервалу `[from_time, to_time)` из `account_assignments`. Для переназначения внутри одного дня используются времена событий, поэтому дневного агрегата аккаунта для этого разреза недостаточно.
 - **Затрагиваемые слои (Zone Impact Map):**
   - **In-Scope Zones (порядок выполнения):**
-    1. `zone-domain-migrations`: проверяемая модель арифметической формулы. Таблица `metric_widgets` добавляется отдельно миграцией `000025_custom_metrics.{up,down}.sql` на этапе сохранения виджетов.
-    2. `zone-storage-postgres` — расчёт по назначениям в `internal/storage/postgres/custom_metrics.go`, хранение виджетов в `internal/storage/postgres/metric_widget.go`.
-    3. `zone-usecase` — `EmployeeMetricsRepository` и `MetricWidgetRepository` в `internal/usecase/interfaces.go`, проверка параметров в `metric_preview.go` и `metric_widget.go`.
+    1. `zone-domain-migrations`: проверяемая модель арифметической формулы. Миграция `000025_custom_metrics` добавляет `metric_widgets`, `000026_metric_notifications` — таблицы уведомлений и отметок о прочтении.
+    2. `zone-storage-postgres` — расчёт по назначениям в `internal/storage/postgres/custom_metrics.go`, группировки и фильтры в `metric_groups.go` и `metric_filters.go`, хранение виджетов в `metric_widget.go`.
+    3. `zone-usecase` — контракты репозиториев в `internal/usecase/interfaces.go`, проверка параметров в `metric_preview.go` и `metric_widget.go`. Историю, исходные чаты и уведомления обслуживают `metric_history.go`, `metric_chats.go` и `metric_notification.go` в `internal/usecase/`, `internal/storage/postgres/` и `internal/handler/`.
     4. `zone-handler-api` — `internal/handler/metric_preview.go` и `internal/handler/metric_widget.go`, контракты в `api/openapi.yaml`.
     5. Frontend: новая страница `frontend/src/features/metrics/MetricsBuilderPage.tsx`, маршрут `/metrics` в `App.tsx` и пункт меню в `AppShell.tsx`.
   - **Out of Scope (Do Not Touch):** `internal/telegram/`, `internal/ai/`, `internal/config/`, `go.mod`, `go.sum`, `Dockerfile`, `docker-compose.yml`.

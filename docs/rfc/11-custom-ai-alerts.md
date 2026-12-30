@@ -46,7 +46,7 @@
   - **In-Scope Zones (порядок выполнения):**
     1. `zone-domain-migrations`: миграция `000021_custom_alert_rules.{up,down}.sql`, правила компании, тип `custom` и снимок правила в алерте.
     2. `zone-storage-postgres`: правила на существующем `AlertStorage`, чтение активных правил из контура саммари, атомарное создание по версии правила и сообщению, тесты.
-    3. `zone-usecase`: управление правилами через `AlertUsecase`, загрузка правил и проверка сопоставлений в `ChatSummaryUsecase`, применение через существующий обработчик анализа.
+    3. `zone-usecase`: управление правилами через `AlertUsecase`, `activeRulesForAnalysis` и `validatedCustomAlertMatches` в `internal/usecase/chat_summary_generate.go`, передача проверенных совпадений обработчику `HandleAnalysis` после сохранения саммари. При возврате саммари из кэша правила повторно не оцениваются.
     4. `zone-integrations`: псевдонимизация условий вместе с перепиской, номера сообщений в контексте и фильтрация неизвестных правил и номеров сообщений в ответе.
     5. `zone-handler-api`: `internal/handler/alert_rule.go` (`GET/POST /alert-rules`, `PATCH/DELETE /alert-rules/:id`), обновление `GET /alerts` и `api/openapi.yaml`, тесты.
   - **Out of Scope (Do Not Touch):** `internal/telegram/`, `internal/config/`, `go.mod`, `go.sum`, `Dockerfile`, `docker-compose.yml`.

@@ -4,10 +4,10 @@
 - **Date:** 2026-12-01
 - **Owner:** Команда 2 — участники 2A (подключение/отключение Telegram), 2B (метрики карточки аккаунта и докрутка аналитики), 2C (стыковка API с `PLAN.md` и `api/openapi.yaml`)
 - **Источник требований:** `docs/archive/wave2_group2_tg_api_frontend_sync.md`, `docs/telecorp-spec.docx` (FR-9, FR-12, FR-13, FR-19, FR-21, NFR-28), `docs/rfc/01-telegram-sync.md`, `docs/rfc/04-auth-rbac.md`
-- **Изменённые файлы (2C):** `internal/domain/{alert,chat,company}.go`, `internal/usecase/{interfaces,alert,alert_test,chat,chat_test,company,company_test}.go`, `internal/storage/postgres/{alert,alert_test,chat,chat_contact_test,chat_filter_postgres_test,company}.go`, `internal/handler/{alert,alert_test,chat_filter_test,handler,rbac_test}.go`, `api/openapi.yaml`
-- **Изменённые файлы (2A):** `cmd/app/main.go` (integration blocker, согласован), `internal/domain/telegram_connect{,_test}.go`, `internal/storage/postgres/{account,telegram_enrollment,account_connect_test}.go`, `internal/usecase/{interfaces,account_connect,account_connect_test,account_locks,account_locks_test,sync,sync_test}.go`, `internal/telegram/{connect,connect_gotd,connect_test}.go`, `internal/handler/{account_connect,account_connect_test,handler}.go`
-- **Изменённые файлы (2B):** `internal/domain/account_daily_stats.go`, `internal/storage/postgres/{alert,alert_test}.go`, `internal/usecase/{account,account_test,account_daily_stats,account_daily_stats_test}.go`, `internal/handler/{handler,account_sync,account_sync_test,account_daily_stats_test}.go`
-- **Совместимость файла:** этот RFC — надмножество версий файла из веток 2B и 2C; при конфликте add/add в мерже берётся эта версия.
+- **Изменённые файлы (2C):** `internal/domain/{alert,chat,company}.go`, `internal/usecase/{interfaces,alert,alert_test,chat,chat_test,company,company_test}.go`, `internal/storage/postgres/{alert,alert_test,chat,chat_contact_test,chat_filter_postgres_test,company}.go`, `internal/handler/{alert,alert_test,chat,chat_filter_test,company,handler,rbac_test}.go`, `api/openapi.yaml`
+- **Изменённые файлы (2A):** `cmd/app/main.go` (integration blocker, согласован), `internal/domain/telegram_connect{,_test}.go`, `internal/storage/postgres/{account,telegram_enrollment,account_connect_test}.go`, `internal/usecase/{interfaces,account_connect,account_connect_test,account_locks,account_locks_test,sync,sync_test}.go`, `internal/telegram/{connect,connect_attempt,connect_driver,connect_login,connect_gotd,connect_test}.go`, `internal/handler/{account_connect,account_connect_test,handler}.go`
+- **Изменённые файлы (2B):** `internal/domain/account_daily_stats.go`, `internal/storage/postgres/{alert,alert_test}.go`, `internal/usecase/{account,account_test,account_daily_stats,account_daily_stats_test}.go`, `internal/handler/{account,account_sync,account_sync_test,account_daily_stats_test}.go`
+- В `frontend/src/features/accounts/` страница `AccountsPage.tsx` открывает `AccountConnectDialog.tsx`, `DisconnectDialog.tsx`, `AccountMetricsDialog.tsx`, `CreateAccountDialog.tsx` и `ReassignDialog.tsx`. Состояние первой загрузки отображает `FirstImportStep` из `frontend/src/features/onboarding/firstImport.tsx`.
 
 ## 1. Фича
 
@@ -88,7 +88,7 @@
   - `from`/`to` — даты `YYYY-MM-DD`, `to` включительно (`< to + 1 day` в UTC); `from > to` или неверный формат — `400`.
   - `problematic`: `""`/`false` — фильтр не применяется, `true` — применяется, иное — `400`.
   - `resolved`: нет параметра или `false` — активные; `true` — закрытые (`resolved_at DESC, id DESC`); `all` — все (`created_at DESC, id DESC`); иное — `400`. `type` вне перечня — `400`.
-  - Обратная совместимость: `AlertRepository.ListActiveByCompany` и `AlertUsecase.ListActiveByCompany` сохранены; mock-ветка `handler.go` и `demoAlertStore` поддерживают новые параметры.
+  - Обратная совместимость: `AlertRepository.ListActiveByCompany` и `AlertUsecase.ListActiveByCompany` сохранены; mock-ветка `internal/handler/alert.go` и `demoAlertStore` поддерживают новые параметры.
 - **Non-goals:** части 2A и 2B; изменения схемы БД, `go.mod`, `Dockerfile`, `docker-compose.yml`, `cmd/app/main.go`, `internal/config/`, `internal/telegram/`, `internal/ai/`.
 - **Наблюдаемые критерии приёмки:**
   1. `GET /chats?unanswered=true` использует `JOIN companies` и формулу `c.awaiting_reply_since IS NOT NULL AND comp.no_reply_threshold >= 0 AND NOW() - c.awaiting_reply_since > (comp.no_reply_threshold / 1000000000.0) * INTERVAL '1 second'`.
@@ -107,7 +107,7 @@
   - usecase: `requireOwner(ctx, companyID)`, загрузка аккаунта по паре `(companyID, accountID)`, ключ реестра попыток и lock — `SyncAccountRef{CompanyID, AccountID}`;
   - storage: `LoadTelegramEnrollment`, `ActivateTelegramSession` и новый `Disconnect` фильтруют `WHERE company_id = $1 AND id = $2`; `Disconnect` дополнительно вызывает `requireOwnerScope(ctx, companyID)`;
   - integrations: `AccountSessionStorage` привязывает шифротекст к паре через AAD.
-- **Машина состояний попытки (`internal/telegram/connect.go`, `ConnectManager`):**
+- **Машина состояний попытки (`ConnectManager` в `internal/telegram/connect.go`, состояние в `connect_attempt.go`, шаги входа в `connect_login.go`):**
   - Реестр попыток в памяти процесса под `sync.Mutex`, ключ `(companyID, accountID)`. В БД пишется только итог. Статус аккаунта в БД при старте не меняется. Ограничение: одна реплика API (как и claim синка).
   - Состояния: нетерминальные `waiting_qr`, `code_required`, `2fa_required`; терминальные `active`, `error`, `canceled`. При отсутствии попытки статус — `idle`. Терминальное состояние хранится 2 минуты, затем запись удаляется.
   - Режим `qr`: gotd-клиент с `session.StorageMemory`, резолвером из `createProxyDialer` (при заданном прокси), `qrlogin.OnLoginToken` и `client.QR().Auth`; `show` обновляет `qr_url = Token.URL()` и `expires_at = Token.Expires()` (gotd сам перевыпускает токен). `is2FARequired` → `2fa_required`, затем `Auth().Password` с паролем из канала.
@@ -121,7 +121,7 @@
   1. `zone-domain-migrations` — новый `internal/domain/telegram_connect.go`: `ConnectMode` (`qr`, `phone`), `ConnectStateName` (`idle`, `waiting_qr`, `code_required`, `2fa_required`, `active`, `error`, `canceled`), `ConnectState{State, QRURL, ExpiresAt *time.Time, Error string, RetryAfter int}` с JSON `state`, `qr_url,omitempty`, `expires_at,omitempty`, `error,omitempty`, `retry_after,omitempty`. Миграции не нужны.
   2. `zone-storage-postgres` — `internal/storage/postgres/account.go`: `Disconnect(ctx, companyID, accountID) error`; тест в `internal/storage/postgres/account_telegram_test.go` (или новом `account_connect_test.go`).
   3. `zone-usecase` — `internal/usecase/interfaces.go` (`TelegramConnector`, `TelegramEnrollmentRepository`), новый `internal/usecase/account_locks.go` (`AccountLocks`), `internal/usecase/sync.go` (claim через `AccountLocks` при сохранении текущего поведения), новый `internal/usecase/account_connect.go` (`AccountConnectUsecase`) и тесты `account_connect_test.go`, `sync_test.go`.
-  4. `zone-integrations` — новый `internal/telegram/connect.go` (`ConnectManager`, реализация `TelegramConnector`, `LogOut` по сохранённой сессии) и `internal/telegram/connect_test.go`.
+  4. `zone-integrations` — `internal/telegram/connect.go` (`ConnectManager`, реализация `TelegramConnector`, `LogOut` по сохранённой сессии) с интерфейсами в `connect_driver.go`, реализацией в `connect_gotd.go` и тестами в `connect_test.go`.
   5. `zone-handler-api` — новый `internal/handler/account_connect.go` (хендлеры, `SetAccountConnect`), маршруты в `InitRoutes` (`internal/handler/handler.go`), тест `internal/handler/account_connect_test.go`.
   6. **Integration blocker (согласован этим RFC, выполняется отдельным шагом после зон с подтверждением человека):** `cmd/app/main.go` — при `cfg.Telegram.Configured()` создать `ConnectManager` на `appCtx`; создать один `usecase.AccountLocks` и передать его в `SyncUsecase` и `AccountConnectUsecase`; `h.SetAccountConnect(...)` (usecase создаётся всегда, чтобы disconnect работал без Telegram); зарегистрировать остановку менеджера в `workers`. `internal/config/` не меняется, новых env нет.
   - **Out of Scope (Do Not Touch):** `internal/ai/`, `migrations/`, `internal/config/`, `cmd/telegram-dev/`, `cmd/app/telegram_import.go`, auth/JWT-middleware (`internal/handler/middleware.go`, `internal/handler/auth.go`), наблюдаемость Команды 3, файлы 2B/2C, `go.mod`, `go.sum`, `Dockerfile`, `docker-compose.yml`, `Caddyfile`.
@@ -172,7 +172,7 @@
 
 - **Идентификаторы и источники:** `companyID` — `requestCompany(c)`, `accountID` — path-параметр; период — query `from`/`to` (`YYYY-MM-DD`).
 - **Company scope:** `GetByID` сохраняет текущую фильтрацию `company_id` и проверку назначения менеджера; запрос статистики — по паре `(companyID, accountID)` через существующий `AccountDailyStatsRepository`.
-- **Затрагиваемые слои и Zone Impact Map 2B (порядок):** `zone-domain-migrations` (тип блока метрик, если решено), `zone-storage-postgres` (`internal/storage/postgres/alert.go` — дефолт `CreatedAt`; агрегирующий запрос, если решено), `zone-usecase` (`internal/usecase/account.go`, `internal/usecase/account_daily_stats.go`), `zone-handler-api` (`GetByID` в `internal/handler/handler.go`, `internal/handler/account_sync.go`). **Out of Scope:** `internal/telegram/`, `internal/ai/`, `migrations/`, `cmd/`, `internal/config/`, файлы 2A/2C, `go.mod`, `Dockerfile`.
+- **Затрагиваемые слои и Zone Impact Map 2B (порядок):** `zone-domain-migrations` (тип блока метрик, если решено), `zone-storage-postgres` (`internal/storage/postgres/alert.go` — дефолт `CreatedAt`; агрегирующий запрос, если решено), `zone-usecase` (`internal/usecase/account.go`, `internal/usecase/account_daily_stats.go`), `zone-handler-api` (`GetByID` в `internal/handler/account.go`, `internal/handler/account_sync.go`). **Out of Scope:** `internal/telegram/`, `internal/ai/`, `migrations/`, `cmd/`, `internal/config/`, файлы 2A/2C, `go.mod`, `Dockerfile`.
 - **Зависимости и интерфейсы:** `AccountUsecase` получает опциональную зависимость статистики; при её отсутствии блок `metrics` опускается.
 - **Ошибки:** неверные даты, `from > to` → `400`; чужой аккаунт → `404`; таймаут синка по дедлайну сервера → `504`.
 - **Транзакционность / идемпотентность / фоновые задачи:** только чтение и одиночный `INSERT`; фоновые задачи не требуются.
@@ -198,7 +198,7 @@
   1. `zone-domain-migrations` — `internal/domain/chat.go` (`Chat.LastMessageText`, `ChatFilter.From/To/ProblematicOnly`), `internal/domain/alert.go` (`AlertResolvedFilter`, `AlertFilter`), `internal/domain/company.go` (`CompanyPatch`).
   2. `zone-usecase` — `interfaces.go` (`CompanyRepository.Update`, `AlertRepository.ListByCompany`), `chat.go`, `company.go`, `alert.go` + тесты.
   3. `zone-storage-postgres` — `chat.go` (`LATERAL JOIN`, порог компании, новые фильтры), `company.go` (`Update`), `alert.go` (`ListByCompany`) + тесты.
-  4. `zone-handler-api` — `handler.go` (`parseChatFilter`, mock-режим, `PATCH /companies/:id`), `alert.go` (`resolved`/`type`, `demoAlertStore`), тесты, `api/openapi.yaml`.
+  4. `zone-handler-api` — `chat.go` (`parseChatFilter`, mock-режим), `company.go` (`PATCH /companies/:id`), `alert.go` (`resolved`/`type`, `demoAlertStore`), тесты, `api/openapi.yaml`.
   - **Out of Scope:** `internal/telegram/`, `internal/ai/`, `migrations/`, `cmd/`, `internal/config/`, `go.mod`, `go.sum`, `Dockerfile`, `docker-compose.yml`, `Caddyfile`.
 - **Зависимости и интерфейсы:** `CompanyRepository.Update(ctx, id int64, patch domain.CompanyPatch) (*domain.Company, error)`; `AlertRepository.ListByCompany(ctx, companyID int64, filter domain.AlertFilter) ([]domain.Alert, error)` при сохранённом `ListActiveByCompany`; моки и `demoAlertStore` обновлены.
 - **Ошибки:** невалидные параметры/даты/enum/таймзоны/`from > to` → `400`; чужая компания или `manager` на `PATCH /companies/:id` → `403`; нет компании → `404`; `nil` обязательный репозиторий → `500` (fail-closed).
@@ -208,7 +208,7 @@
 
 ### Порядок мержа и OpenAPI
 
-Треки мержатся в `main` последовательно (2B уже влит). Секцию 2A в `api/openapi.yaml` (файл создан в 2C, 2A там помечены как планируемые) приводит к контрактам этого RFC тот трек, который мержится позже: если 2A — после ребейза на `main` с 2C. Конфликты в `InitRoutes` (`internal/handler/handler.go`) разрешаются объединением маршрутов.
+По исходному плану треки вливались последовательно. В текущем `InitRoutes` (`internal/handler/handler.go`) маршруты 2A уже зарегистрированы и описаны в `api/openapi.yaml`.
 
 ## 4. Контракты
 
@@ -222,9 +222,7 @@
 {
   "state": "waiting_qr",
   "qr_url": "tg://login?token=AQID...",
-  "expires_at": "2026-12-01T10:00:30Z",
-  "error": "flood_wait",
-  "retry_after": 42
+  "expires_at": "2026-12-01T10:00:30Z"
 }
 ```
 
@@ -265,7 +263,8 @@
 - **Совместимость:** прежние поля и ответ без query не меняются (кроме добавления `metrics`).
 
 #### `POST /accounts/:id/sync` (изменение)
-- Дедлайн сервера (и запрос не отменён клиентом) → `504` `{"error": "Telegram sync timed out"}`, при `ChatsProcessed > 0` — с `"result": {...}`; остальные ответы без изменений.
+- Дедлайн сервера (и запрос не отменён клиентом) → `504` `{"error": "Telegram sync timed out"}`, при `ChatsProcessed > 0` — с `"result": {...}`. Счётчики включают `chats_processed`, `new_chats` и `new_messages`.
+- У первичной загрузки отдельные маршруты владельца. `GET /accounts/:id/first-import` возвращает состояние (`200`), `POST /accounts/:id/first-import/retry` принимает повторный запуск (`202`).
 
 ### 2C — Implemented
 
@@ -273,31 +272,31 @@
 - **Новые query-параметры** (поверх `company_id`, `status`, `employee_id`, `account_id`, `priority`, `unanswered`, `q`, `sort`, `limit`, `offset`):
   - `from`: `YYYY-MM-DD` — `c.last_message_at >= from 00:00:00Z`;
   - `to`: `YYYY-MM-DD` — `c.last_message_at < (to + 1 day) 00:00:00Z`; `from > to` → `400`;
-  - `problematic`: `true | false` — при `true` чаты с активным алертом (`resolved_at IS NULL`), или со статусом `unhappy`/`lost`/`action_required`, или с `chat_summaries.risk = 'high'`; иное непустое значение → `400`;
+  - `problematic`: `true | false` — при `true` чаты с активным алертом (`resolved_at IS NULL`, кроме `personal_chat`), или со статусом `unhappy`/`lost`/`action_required`, или с `chat_summaries.risk = 'high'`; иное непустое значение → `400`;
   - `unanswered=true`: учитывает `companies.no_reply_threshold` (совпадает с KPI дашборда).
-- **Response:** `200 []Chat` (не `null`), элементы содержат `last_message_text` (`string`, `omitempty`; последнее сообщение по `sent_at DESC, id DESC`).
+- **Response:** `200 []Chat` (не `null`), элементы содержат `last_message_text` (`string`, `omitempty`; последнее сообщение по `sent_at DESC, telegram_message_id DESC`).
 - **Ошибки:** `400`, `401`, `403`, `500`.
 
 #### `PATCH /companies/:id` (новый)
 - **Path:** `id` (`int64 > 0`); при JWT или `AUTH_REQUIRED=true` требуется `id == claims.CompanyID`, иначе `403`. Маршрут под `RequireRole(domain.RoleOwner)`.
-- **Request body:** `{"name"?: string, "timezone"?: string, "no_reply_threshold"?: int64}` — хотя бы одно поле; `name` непустое после `TrimSpace`; `timezone` — валидная IANA-зона, не `Local`; `no_reply_threshold >= 0` (наносекунды).
-- **Response:** `200 Company` (`id`, `name`, `timezone`, `no_reply_threshold`, `created_at`).
+- **Request body:** `{"name"?: string, "timezone"?: string, "no_reply_threshold"?: int64, "max_tags_per_company"?: int, "max_tags_per_chat"?: int}` — хотя бы одно поле; `name` непустое после `TrimSpace`; `timezone` — валидная IANA-зона, не `Local`; `no_reply_threshold >= 0` (наносекунды).
+- **Response:** `200 Company` (`id`, `name`, `timezone`, `no_reply_threshold`, `max_tags_per_company`, `max_tags_per_chat`, `created_at`).
 - **Ошибки:** `400`, `401`, `403`, `404`, `500`.
 
 #### `GET /alerts` (расширение)
-- **Query:** `resolved` = `false` (по умолчанию; активные, `created_at DESC, id DESC`) | `true` (закрытые, `resolved_at DESC, id DESC`) | `all` (все, `created_at DESC, id DESC`); `type` = `no_reply | complaint | refusal | negative | urgent`. Иные значения → `400`.
+- **Query:** `resolved` = `false` (по умолчанию; активные, `created_at DESC, id DESC`) | `true` (закрытые, `resolved_at DESC, id DESC`) | `all` (все, `created_at DESC, id DESC`); `type` = `no_reply | complaint | refusal | negative | urgent | custom | personal_chat`. Иные значения → `400`.
 - **Response:** `200 []Alert` (не `null`); менеджер видит только алерты по чатам своих аккаунтов.
 - **Ошибки:** `400`, `401`, `403`, `500`.
 
 #### `api/openapi.yaml` (новый)
-- OpenAPI 3.0.3 по всем маршрутам (`/health`, `/metrics`, `/auth/*`, `/me`, `/users*`, `/companies*`, `/employees*`, `/accounts*` с частичным `result` у `/accounts/:id/sync`, `/chats*`, `/contacts*`, `/analytics/*`, `/alerts*`) и планируемые ручки 2A с пометкой; секция 2A синхронизируется с этим RFC по правилу из блока 3.
+- [OpenAPI 3.0.3](../../api/openapi.yaml) описывает маршруты 2A–2C, включая `ConnectState` и частичный `result` при ошибке синхронизации.
 
 ## 5. Схема БД
 
 - **Используемые существующие таблицы:**
   - 2A: `accounts (id, company_id, phone, telegram_user_id BIGINT NOT NULL DEFAULT 0, status VARCHAR(32) CHECK IN ('connecting','active','disconnected','banned'), session BYTEA NULL)` — чтение `LoadTelegramEnrollment`, CAS-`UPDATE` `ActivateTelegramSession`, новый `UPDATE` `Disconnect`. `chats`, `messages`, `contacts`, `alerts`, `chat_summaries`, `account_daily_stats`, `account_assignments` не изменяются и не удаляются при отключении. Воркер синка (`status='active' AND octet_length(session) > 0`) перестаёт брать отключённый аккаунт автоматически.
   - 2B: `account_daily_stats (account_id, day, messages_in, messages_out, active_chats, new_contacts, avg_response_time BIGINT)` — чтение; `alerts.created_at` — запись без нулевой даты; при distinct-варианте агрегации (открытый вопрос 2) — чтение `messages`, `chats`, `contacts`.
-  - 2C: `companies (id, name, timezone, no_reply_threshold, created_at)` — `UPDATE` и `JOIN`; `accounts (id, company_id, employee_id)` — изоляция; `chats (id, account_id, contact_id, status, status_source, priority, last_message_at, awaiting_reply_since, unread_count)`; `messages (id, chat_id, text, sent_at)` — `LEFT JOIN LATERAL` по индексу `(chat_id, sent_at DESC, id DESC)`; `alerts (id, company_id, chat_id, type, created_at, resolved_at)`; `chat_summaries (chat_id, risk)`.
+  - 2C: `companies (id, name, timezone, no_reply_threshold, created_at)` — `UPDATE` и `JOIN`; `accounts (id, company_id, employee_id)` — изоляция; `chats (id, account_id, contact_id, status, status_source, priority, last_message_at, awaiting_reply_since, unread_count)`; `messages (id, chat_id, telegram_message_id, text, sent_at)` — `LEFT JOIN LATERAL` с сортировкой `sent_at DESC, telegram_message_id DESC`; `alerts (id, company_id, chat_id, type, created_at, resolved_at)`; `chat_summaries (chat_id, risk)`.
 - **Новые таблицы и миграции:** новая миграция не требуется (baseline `000011_auth_and_access_logs.{up,down}.sql`). Если решения 2B потребуют индекса или столбца, следующей будет `000012_*` по согласованию.
 - **Столбцы / ключи / ограничения / индексы:** без изменений. `Disconnect` пишет только значения, разрешённые `chk_accounts_status`.
 - **Company scope и связи:** все запросы 2A фильтруют `accounts` по паре `(company_id, id)`; шифротекст сессии привязан к той же паре через AAD; история связана с аккаунтом через `chats.account_id` и при отключении сохраняется.

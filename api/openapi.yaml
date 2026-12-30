@@ -6,7 +6,10 @@ info:
     HTTP API for corporate Telegram conversation monitoring and analytics
     (TeleCorp Analytics / GO_server).
     Routes are served from the root path (no `/api/v1` prefix).
-    Error responses use a flat JSON object `{"error": "..."}`.
+    Standard API errors use a flat JSON object `{"error": "..."}`. Health checks,
+    partial sync failures and MCP have their own response formats.
+    In development with optional authentication, omit Authorization to use
+    company selection without a JWT. Invalid credentials still fail on protected routes.
     Duration fields (`no_reply_threshold`, `avg_response_time`) are serialized
     as `int64` nanoseconds (`time.Duration`).
     Every response includes the `X-Request-ID` header.
@@ -253,7 +256,14 @@ paths:
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
-          $ref: '#/components/responses/Unauthorized'
+          description: Invalid email or password
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '500':
@@ -316,6 +326,8 @@ paths:
     post:
       tags: [Accounts]
       summary: Create a Telegram account (owner only)
+      parameters:
+        - $ref: '#/components/parameters/CompanyIDQuery'
       requestBody:
         required: true
         content:
@@ -493,6 +505,10 @@ paths:
           headers:
             X-Request-ID:
               $ref: '#/components/headers/X-Request-ID'
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
           content:
             application/json:
               schema:
@@ -523,6 +539,10 @@ paths:
           headers:
             X-Request-ID:
               $ref: '#/components/headers/X-Request-ID'
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
           content:
             application/json:
               schema:
@@ -804,6 +824,8 @@ paths:
     post:
       tags: [Employees]
       summary: Create an employee (owner only)
+      parameters:
+        - $ref: '#/components/parameters/CompanyIDQuery'
       requestBody:
         required: true
         content:
@@ -994,6 +1016,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '500':
           $ref: '#/components/responses/InternalServerError'
         '503':
@@ -1131,6 +1155,8 @@ paths:
       summary: Legacy direct user creation (owner only)
       description: The application with email verification returns 403. Send an invitation with `POST /users/invite`.
       deprecated: true
+      parameters:
+        - $ref: '#/components/parameters/CompanyIDQuery'
       requestBody:
         required: true
         content:
@@ -1153,6 +1179,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
         '413':
@@ -1205,6 +1233,10 @@ paths:
           headers:
             X-Request-ID:
               $ref: '#/components/headers/X-Request-ID'
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
           content:
             application/json:
               schema:
@@ -1360,7 +1392,9 @@ paths:
         Returns company chats (or only the manager's assigned account chats)
         with `last_message_text` preview. `unanswered=true` matches chats
         exceeding `companies.no_reply_threshold` (consistent with dashboard KPI).
-        Never returns JSON `null`.
+        A text search (`q`), `unanswered=true` or `problematic=true` excludes
+        confirmed personal chats. Personal chat suggestions alone do not count
+        as problems. Never returns JSON `null`.
       parameters:
         - $ref: '#/components/parameters/CompanyIDQuery'
         - name: status
@@ -1511,7 +1545,10 @@ paths:
     put:
       tags: [Tags]
       summary: Attach a company tag to a chat
-      description: Idempotent. Managers may change tags on their assigned account chats.
+      description: >-
+        Idempotent. Managers may change tags on their assigned account chats.
+        Attaching a tag makes it active and manual. Confirming a personal chat
+        excludes it from work analytics, AI summaries and message search.
       responses:
         '200':
           description: Tag attached
@@ -1536,7 +1573,10 @@ paths:
     delete:
       tags: [Tags]
       summary: Remove a company tag from a chat
-      description: Idempotent. Managers may change tags on their assigned account chats.
+      description: >-
+        Idempotent. Managers may change tags on their assigned account chats.
+        Removing an automatic suggestion mutes it. Muted tags are hidden.
+        Removing the personal tag also archives the personal chat alert.
       responses:
         '200':
           description: Tag detached
@@ -1601,6 +1641,7 @@ paths:
     get:
       tags: [Chat Summaries]
       summary: Get stored AI summary for a chat
+      description: Returns 404 for a confirmed personal chat or a missing summary.
       parameters:
         - $ref: '#/components/parameters/PathID'
         - $ref: '#/components/parameters/CompanyIDQuery'
@@ -1627,7 +1668,10 @@ paths:
     post:
       tags: [Chat Summaries]
       summary: Create or update chat summary manually
-      description: Later AI generation preserves manually changed fields, including fields cleared by the user.
+      description: >-
+        Text fields are trimmed and risk defaults to low. Later AI generation
+        preserves manually changed fields, including cleared fields. Confirmed
+        personal chats return 403. A stale edit returns 409.
       parameters:
         - $ref: '#/components/parameters/PathID'
         - $ref: '#/components/parameters/CompanyIDQuery'
@@ -1671,6 +1715,9 @@ paths:
       description: >-
         Triggers AI summarization for the chat. Request body is ignored.
         The returned summary keeps manually changed fields.
+        Confirmed personal chats return 403. With AI enabled, an empty work chat
+        returns 400 and an up-to-date summary is reused unless `force=true`.
+        Disabling AI prevents even cached responses from this endpoint.
         Returns `503` if AI summarization is not configured or unavailable,
         `502` if the upstream AI provider returns an invalid response.
       parameters:
@@ -1793,6 +1840,8 @@ paths:
         `hybrid`, `fulltext`, or `vector` modes return `503` when a required
         backend is disabled or unavailable and `502` when it returns an invalid
         response. `items` is always an array, never JSON `null`.
+        PostgreSQL checks access and excludes confirmed personal chats even
+        if old documents remain in the search index.
       parameters:
         - $ref: '#/components/parameters/CompanyIDQuery'
         - name: q
@@ -1880,10 +1929,10 @@ paths:
   /search/reindex:
     post:
       tags: [Search]
-      summary: Queue all company messages for search reindexing (owner only)
+      summary: Queue work messages for search reindexing (owner only)
       description: >-
-        Puts every message of the caller's company into the search indexing
-        queue and returns without waiting for indexing. Repeated calls do not
+        Queues messages of the caller's company except those in confirmed personal
+        chats. Returns before indexing completes. Repeated calls do not
         create duplicate queue entries. Request body is ignored. Returns `503`
         when OpenSearch is not configured.
       parameters:
@@ -1917,10 +1966,12 @@ paths:
       summary: Ask the AI assistant about company chats
       description: >-
         Answers a natural-language question using read-only tools with the
-        caller's access rights: an owner sees the whole company, a manager only
+        caller's access rights. Tools exclude confirmed personal chats. Owners
+        have company-wide scope and managers can access only
         chats of the accounts currently assigned to them. The assistant keeps no
         server-side history: the client sends previous turns in `history`, and
-        the server drops the oldest ones over its limits and reports it with
+        the server trims the oldest turns to fit the configured limits (default
+        10 messages and 8000 characters), drops leading assistant turns and sets
         `history_truncated: true`. `chats` contains only chats found by tools
         during this request. `chats` and `tools_used` are always arrays, never
         JSON `null`. The request is synchronous and may take as long as
@@ -2244,6 +2295,7 @@ paths:
     get:
       tags: [Contacts]
       summary: List company contacts
+      description: Managers can only see contacts linked to chats of their assigned accounts.
       parameters:
         - $ref: '#/components/parameters/CompanyIDQuery'
       responses:
@@ -2271,6 +2323,7 @@ paths:
     get:
       tags: [Contacts]
       summary: Get contact by ID
+      description: Managers can only see contacts linked to chats of their assigned accounts.
       parameters:
         - $ref: '#/components/parameters/PathID'
         - $ref: '#/components/parameters/CompanyIDQuery'
@@ -2906,14 +2959,16 @@ components:
       bearerFormat: API token
       description: >-
         Personal API token (`tca_...`) issued by `POST /tokens`. Accepted only by
-        `/mcp`; every other route requires `bearerAuth`.
+        `/mcp`. Use a personal token there even when JWT authentication is optional.
 
   headers:
     X-Request-ID:
-      description: Unique request correlation identifier (propagated from request or generated).
+      description: Echoes a valid request ID or generates one if missing or invalid.
       schema:
         type: string
         maxLength: 64
+        minLength: 1
+        pattern: '^[A-Za-z0-9._-]{1,64}$'
 
   parameters:
     PathID:
@@ -2936,7 +2991,10 @@ components:
       name: company_id
       in: query
       required: false
-      description: Development-mode company selector (defaults to 1 when unauthenticated; ignored when JWT is present).
+      description: >-
+        JWT claims take precedence. For unauthenticated development requests,
+        company_id in the creation body (accounts, employees or users) takes
+        precedence over this query parameter. The fallback is company 1.
       schema:
         type: integer
         format: int64
@@ -3155,7 +3213,7 @@ components:
 
     User:
       type: object
-      required: [id, company_id, email, role, created_at]
+      required: [id, company_id, email, role, employee_id, created_at]
       properties:
         id:
           type: integer
@@ -3262,16 +3320,25 @@ components:
       properties:
         company_name:
           type: string
+          minLength: 1
+          maxLength: 255
         owner_name:
           type: string
+          minLength: 1
+          maxLength: 255
         email:
           type: string
           format: email
+          maxLength: 255
         password:
           type: string
           format: password
+          minLength: 8
+          description: Non-blank password, at most 72 UTF-8 bytes.
         timezone:
           type: string
+          maxLength: 64
+          default: Europe/Moscow
         no_reply_threshold:
           type: integer
           format: int64
@@ -3338,6 +3405,8 @@ components:
         password:
           type: string
           format: password
+          minLength: 8
+          description: Non-blank password, at most 72 UTF-8 bytes.
 
     LoginRequest:
       type: object
@@ -3371,6 +3440,7 @@ components:
     CreateUserRequest:
       type: object
       required: [email, password]
+      description: The role defaults to manager.
       properties:
         company_id:
           type: integer
@@ -3380,9 +3450,12 @@ components:
         email:
           type: string
           format: email
+          maxLength: 255
         password:
           type: string
           format: password
+          minLength: 8
+          description: Non-blank password, at most 72 UTF-8 bytes.
         role:
           $ref: '#/components/schemas/UserRole'
         employee_id:
@@ -3408,6 +3481,7 @@ components:
         email:
           type: string
           format: email
+          maxLength: 255
         employee_id:
           type: integer
           format: int64
@@ -3477,6 +3551,7 @@ components:
         - telegram_user_id
         - status
         - created_at
+        - last_activity_at
       properties:
         id:
           type: integer
@@ -3545,6 +3620,7 @@ components:
           type: integer
           format: int64
           minimum: 1
+          description: Required with JWT. Defaults to 1 for unauthenticated development requests.
         phone:
           type: string
         username:
@@ -3730,7 +3806,9 @@ components:
     CreateTagRequest:
       type: object
       required: [name]
-      description: The server derives a slug from the name when omitted and uses slate when color is omitted.
+      description: >-
+        The server derives a slug from the name when omitted and defaults to slate.
+        The reserved slug личный-чат and a name normalized to that slug must occur together.
       properties:
         name:
           type: string
@@ -3744,6 +3822,7 @@ components:
     UpdateTagRequest:
       type: object
       minProperties: 1
+      description: Renaming must preserve the correspondence between the reserved personal name and slug.
       properties:
         name:
           type: string
@@ -3764,6 +3843,7 @@ components:
         - last_message_at
         - unread_count
         - tags
+        - awaiting_reply_since
       properties:
         id:
           type: integer
@@ -3838,12 +3918,13 @@ components:
 
     MediaType:
       type: string
+      nullable: true
       description: Open media type identifier (e.g. `photo`, `document`, `voice`).
       example: photo
 
     Message:
       type: object
-      required: [id, chat_id, telegram_message_id, direction, text, sent_at]
+      required: [id, chat_id, telegram_message_id, direction, text, media_type, sent_at]
       properties:
         id:
           type: integer
@@ -3859,9 +3940,7 @@ components:
         text:
           type: string
         media_type:
-          nullable: true
-          allOf:
-            - $ref: '#/components/schemas/MediaType'
+          $ref: '#/components/schemas/MediaType'
         sent_at:
           type: string
           format: date-time
@@ -3889,6 +3968,11 @@ components:
         - response_count
         - unanswered_messages
         - daily_activity
+        - avg_response_seconds
+        - max_response_seconds
+        - awaiting_reply_since
+        - first_message_at
+        - last_message_at
       properties:
         chat_id:
           type: integer
@@ -4211,6 +4295,7 @@ components:
         base_generated_at:
           type: string
           format: date-time
+          nullable: true
           description: The generated_at value of the summary opened for editing
         topic:
           type: string
@@ -4225,6 +4310,8 @@ components:
         last_message_id:
           type: integer
           format: int64
+          minimum: 0
+          description: A nonzero ID must refer to a message in this chat.
 
     DashboardStats:
       type: object
@@ -4418,7 +4505,8 @@ components:
     MetricPreviewRequest:
       type: object
       description: >-
-        Inclusive absolute company dates, up to 366 days (200 for day). Saved queries retain
+        Inclusive company dates, up to 366 days. Daily grouping is limited to 200 days
+        except on /analytics/metrics/history, which allows up to 366. Saved queries retain
         these dates, grouping and comparison setting. Restrictions also apply to formula leaves.
         unanswered_chats, total_chats and overdue_share cannot be compared or grouped by
         day or week. alerts_count counts
@@ -4755,7 +4843,7 @@ components:
 
     Alert:
       type: object
-      required: [id, company_id, chat_id, type, created_at]
+      required: [id, company_id, chat_id, type, created_at, resolved_at]
       properties:
         id:
           type: integer

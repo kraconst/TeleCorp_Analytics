@@ -1,12 +1,12 @@
 # RFC 02: AI-саммари, автостатусы и алерты, поиск и фильтры чатов
 
-> В Wave 3 фоновую очередь приложения с PostgreSQL описывает [RFC 14](14-durable-summary-queue.md). Для поиска актуален [RFC 09](09-vector-and-elastic-search.md), для защиты запросов — [RFC 13](13-ai-summary-pseudonymisation.md).
+> Это исходный проект. Для `GET /chats` принят `ListByFilter` с ответом-массивом ([RFC 03](03-chat-search-filters.md)). Доступ определяется по [RFC 04](04-auth-rbac.md), актуальность саммари — по [RFC 08](08-ai-summary-recency.md). Подтверждённые личные чаты исключены из AI-анализа. В Wave 3 фоновую очередь приложения с PostgreSQL описывает [RFC 14](14-durable-summary-queue.md). Для поиска актуален [RFC 09](09-vector-and-elastic-search.md), для защиты запросов — [RFC 13](13-ai-summary-pseudonymisation.md).
 
 - **Status:** Draft
 - **Date:** 2026-11-24
 - **Owner:** Группа 2 (треки 2A, 2B, 2C)
-- **Источники требований:** `docs/group2_ai_and_product.md` (треки и Definition of Done), стык с Группой 1 — `docs/group1_telegram_sync.md`.
-- **Готовность к pipeline:** трек 2A — вопросы закрыты (п. 3 «Принятые решения трека 2A»), pipeline по `2A-*` можно запускать. Треки 2B и 2C — до старта Coder участники закрывают свои вопросы из п. 3 «Открытые вопросы». Каждый участник запускает feature-pipeline только по критериям своего трека (`2A-*`, `2B-*`, `2C-*`).
+- **Источники требований:** исходные задания групп 1 и 2. Реализация синхронизации описана в [RFC 01](01-telegram-sync.md).
+- **Порядок реализации** ниже относится к планированию треков в ноябре 2026 года.
 
 ## 1. Фича
 
@@ -28,7 +28,7 @@
   - Номера телефонов во внешний AI-сервис не передаются.
   - При ошибке AI в БД не сохраняется частичный или невалидный результат.
 - **Граничные случаи:**
-  - Чат без сообщений: генерация невозможна (ошибка валидации).
+  - Пустой рабочий чат при включённом AI даёт ошибку валидации. При выключенном AI генерация возвращает 503 до чтения сообщений.
   - Чат не существует или принадлежит другой компании: «не найден», модель не вызывается.
   - AI-сервис отключён, перегружен (429), недоступен по сети или не ответил вовремя: «сервис недоступен», сохранённая выжимка не меняется.
   - Ответ модели невалиден (не JSON, нарушена схема, недопустимый уровень риска): «ошибка внешнего сервиса», ничего не сохраняется.
@@ -36,12 +36,11 @@
   - Правило разбора: необязательное значение можно отбросить, обязательное (уровень риска) нельзя подменять значением по умолчанию.
   - Выжимка сохранена, но автостатус или сигналы применить не удалось: выжимка остаётся, ошибка логируется. Частичный успех маркируется только в логе, ответ пользователю — успешный (Q11).
   - Повторный AI-анализ и повторный запуск проверки «нет ответа» не создают дублей активных сигналов.
-  - Очередь фонового пересчёта переполнена: задача отбрасывается с записью в лог, синхронизация не блокируется.
-  - Пока Группа 1 не заполняет `awaiting_reply_since`, проверка «нет ответа» и фильтр «неотвеченные» ничего не находят, и это не ошибка.
+  - При включённой генерации задачи синхронизации сохраняются в PostgreSQL. После перезапуска обработка продолжается по правилам RFC 14.
   - Фильтр по аккаунту чужой компании даёт пустой список, а не отказ в доступе.
 - **Non-goals:**
   - `internal/telegram/` и `internal/usecase/sync.go` — зона Группы 1.
-  - Авторизация и роли: захардкоженный в handlers `company_id = 1` остаётся известным ограничением, это не изоляция. Права на `force=true` не вводятся (D11).
+  - Авторизация и роли находились вне исходного трека. Сейчас `requestCompany` использует компанию из claims. Без JWT в локальном режиме действует `company_id` с умолчанием `1`.
   - Изменения `go.mod`, `go.sum`, `Dockerfile`, Docker-окружения и расширений PostgreSQL.
   - Автоматическое изменение `priority`.
   - Автоматическое снятие алертов.
@@ -68,8 +67,7 @@
 - **2A-9.** Ответ, обёрнутый в ```` ```json … ``` ````, разбирается успешно.
 - **2A-10.** Контекст для LLM: не более `AI_MAX_MESSAGES` последних сообщений в хронологическом порядке, каждое с ролью «Клиент» (`in`) или «Менеджер» (`out`) и временем. Старейшие сообщения отбрасываются, пока сумма символов > `AI_MAX_CHARS`. Одиночное сообщение длиннее лимита обрезается. Телефонные номера заменены на `[телефон]` по правилу Q8. Проверяется по телу запроса, перехваченному `httptest.Server`.
 - **2A-11.** После успешного сохранения вызывается `ChatAnalysisHandler.HandleAnalysis` с `companyID`, `chatID` и результатом анализа. Если обработчик `nil`, генерация работает без него. Ошибка обработчика логируется, сохранённое саммари не откатывается, ответ `200`.
-- **2A-12.** `Enqueue` не блокирует вызывающего: при полном буфере задача отбрасывается с логом, повторный `Enqueue` чата, уже стоящего в очереди, не добавляет вторую задачу. Воркер использует собственный контекст и завершается при отмене контекста `Run(ctx)` без утечки горутин (`go test -race`).
-- **2A-13.** Фоновая генерация делает ровно один повтор только для `429`, `5xx` провайдера и сетевых ошибок. Backoff — 2s, либо значение `Retry-After` (для `429` и `5xx`), если оно есть и не больше 10s. Для таймаута, `ErrBadGateway` (невалидный ответ модели или неожиданный не-5xx статус → `502`), `ErrValidation` и `ErrNotFound` повтора нет (Q7). Синхронная ручка не повторяет.
+- **2A-12 и 2A-13.** Для приложения с PostgreSQL действуют критерии [RFC 14](14-durable-summary-queue.md) по объединению задач, повторам и восстановлению. Ограничение буфера в памяти касается только резервной реализации.
 - **2A-14.** `GET /chats/:id/summary` и `POST /chats/:id/summary` работают как раньше; существующие тесты зелёные.
 
 **Трек 2B — автостатусы и алерты**
@@ -88,22 +86,13 @@
 
 **Трек 2C — поиск и фильтры**
 
-- **2C-1.** `GET /chats` без новых параметров возвращает JSON-массив (`[]`, если пусто), отсортированный по `last_message_at DESC, id DESC`, не более 50 элементов, с заголовком `X-Total-Count`.
-- **2C-2.** `q` (после trim 2–100 символов) находит чаты без учёта регистра по `contacts.name`, `contacts.username` или тексту любого сообщения чата. `%` и `_` в `q` ищутся буквально. `q` короче 2 или длиннее 100 символов после trim → `400`.
-- **2C-3.** `unanswered=true` возвращает только чаты с `awaiting_reply_since IS NOT NULL`.
-- **2C-4.** `priority=low|normal|high` фильтрует по приоритету; иное значение → `400`.
-- **2C-5.** `account_id` (положительное целое) фильтрует по аккаунту; аккаунт чужой компании → `200 []` и `X-Total-Count: 0`; невалидное значение → `400`.
-- **2C-6.** `sort=last_message_at` (default) сортирует по `last_message_at DESC, id DESC`. `sort=awaiting_reply` сортирует по `awaiting_reply_since ASC NULLS LAST, id DESC`. Иное значение → `400`.
-- **2C-7.** `limit` (default 50, 1..200) и `offset` (≥ 0) пагинируют стабильно. Нарушение → `400`. `X-Total-Count` равен числу чатов по фильтрам без учёта `limit/offset`.
-- **2C-8.** `status` и `employee_id` работают как раньше. Все фильтры комбинируются через AND.
-- **2C-9.** Чаты другой компании не попадают в результат и в `X-Total-Count` ни при каком сочетании параметров.
-- **2C-10.** Существующие тесты `internal/handler/handler_test.go` и `internal/handler/chat_adversarial_test.go` зелёные (ожидания не меняются, см. открытый вопрос Q2 о сигнатурах моков).
+Критерии этого трека заменены [RFC 03](03-chat-search-filters.md). В частности, `limit` допускает 1..100, а `unanswered=true` учитывает порог компании. Подтверждённые личные чаты исключаются при поиске по тексту и фильтрации по просроченным ответам или проблемам.
 
 ## 3. Технические требования
 
 - **Идентификаторы и источники:**
   - `companyID` берётся только из `parseCompanyID` в handler и передаётся явно во все usecase. Из тела запроса или ответа LLM ему не доверяют.
-  - `chatID` берётся из path `:id` (2A) или из `OnChatUpdated` Группы 1 (фон 2A).
+  - Для ручной генерации `chatID` берётся из пути, для фоновой — из задания очереди.
   - `chats` не имеет `company_id`: компания чата = `accounts.company_id` через `chats.account_id`. `ChatStorage.GetByID` ищет по глобальному ID, поэтому проверка компании в usecase обязательна (паттерн существующих `ChatUsecase.GetByID` и `ChatSummaryUsecase.GetByChatID`: chat → account → сравнение `CompanyID`, иначе `ErrNotFound`).
   - «Последнее сообщение» (D8) — последний элемент выборки последних N сообщений по `sent_at DESC, id DESC`, то есть последнее сообщение того же контекста, что уходит в LLM (Q3 принят).
 - **Company scope (D2):** каждая проверка компании выполняется в usecase и дублируется условием `accounts.company_id = $companyID` в SQL storage:
@@ -115,51 +104,50 @@
   **Трек 2A** — In-Scope Zones (порядок выполнения):
   1. `zone-domain-migrations` — только `internal/domain/errors.go`: `ErrUnavailable`, `ErrBadGateway`. Миграции не нужны.
   2. `zone-storage-postgres` — `internal/storage/postgres/message.go`: новый метод последних N сообщений с company scope; интеграционный тест (по паттерну `TEST_POSTGRES_DSN`, иначе SKIPPED).
-  3. `zone-usecase` — `internal/usecase/interfaces.go` (контракты D3 и новый узкий интерфейс сообщений), `internal/usecase/chat_summary.go` (`Generate`, `Enqueue`, `Run`), `internal/usecase/chat_summary_test.go` (новый).
+  3. `zone-usecase` — `internal/usecase/interfaces.go` (контракты D3 и новый узкий интерфейс сообщений), `internal/usecase/chat_summary_generate.go` (`Generate`), `internal/usecase/chat_summary_queue.go` (`Enqueue`, `Run`), `internal/usecase/chat_summary_test.go` (новый).
   4. `zone-integrations` — `internal/ai/` (новый пакет: OpenAI-совместимый клиент на `net/http`, построение контекста, маскирование, разбор и валидация JSON), `internal/ai/*_test.go` на `httptest.Server`.
-  5. `zone-handler-api` — `internal/handler/handler.go`: роут `POST /chats/:id/summary/generate`, маппинг `ErrUnavailable → 503` и `ErrBadGateway → 502` в `handleUsecaseError`; новый тестовый файл handler.
+  5. `zone-handler-api` — `internal/handler/handler.go`: роут `POST /chats/:id/summary/generate`, маппинг `ErrUnavailable → 503` и `ErrBadGateway → 502` в `handleUsecaseError`; обработчик `GenerateChatSummary` в `internal/handler/chat_summary.go`, тесты в `internal/handler/chat_summary_generate_test.go`.
 
   **Трек 2B** — In-Scope Zones:
-  1. `zone-domain-migrations` — `migrations/00000N_alerts_active_unique.{up,down}.sql` (номер уточняется при мерже, D1). Доменные модели не меняются.
+  1. `zone-domain-migrations` — `migrations/000009_unique_active_alerts.{up,down}.sql` (D1).
   2. `zone-storage-postgres` — `internal/storage/postgres/chat.go` (`UpdateAutoStatus`), `internal/storage/postgres/alert.go` (создание с `ON CONFLICT DO NOTHING`, массовое создание `no_reply`), интеграционные тесты.
-  3. `zone-usecase` — `internal/usecase/interfaces.go` (узкие интерфейсы 2B), новый `internal/usecase/chat_analysis.go` (реализация `ChatAnalysisHandler`), `internal/usecase/alert.go` (`CheckNoReplyAlerts`, `RunNoReplyChecker`), тесты `internal/usecase/chat_analysis_test.go`, `internal/usecase/alert_test.go`.
+  3. `zone-usecase` — `internal/usecase/interfaces.go` (контракты), `internal/usecase/chat_summary.go` (адаптер `AIAnalysisHandler`), `internal/usecase/alert.go` (`ApplyAIAnalysis`, `CheckNoReplyAlerts`), тесты в `internal/usecase/alert_test.go`. Таймер работает в `cmd/app/main.go`.
 
   **Трек 2C** — In-Scope Zones:
   1. `zone-domain-migrations` — только `internal/domain/chat.go` (расширение `ChatFilter`, константы сортировки). Миграция не нужна (D16).
-  2. `zone-storage-postgres` — `internal/storage/postgres/chat.go` (`ListByCompany(ctx, filter)` + подсчёт total), интеграционный тест.
-  3. `zone-usecase` — `internal/usecase/interfaces.go` (сигнатура `ChatRepository.ListByCompany`), `internal/usecase/chat.go` (валидация фильтра), `internal/usecase/chat_test.go`, `internal/usecase/chat_adversarial_test.go`, `internal/usecase/review_iteration3_test.go` (только сигнатуры моков и вызовов, Q2).
-  4. `zone-handler-api` — `internal/handler/handler.go` (`ListChats`, включая mock-ветку, Q1), `internal/handler/handler_test.go` (только сигнатура `handlerMockChatRepo.ListByCompany`, Q2), новый тестовый файл для фильтров.
+  2. `zone-storage-postgres` — `internal/storage/postgres/chat.go` (`ListByFilter`).
+  3. `zone-usecase` — `internal/usecase/interfaces.go`, `internal/usecase/chat.go`.
+  4. `zone-handler-api` — `internal/handler/chat.go` (`ListChats`).
 
   **Out of Scope (Do Not Touch) для всех треков:**
   - `internal/telegram/` и `internal/usecase/sync.go` (Группа 1).
   - `go.mod`, `go.sum`, `Dockerfile`, `docker-compose.yml`, расширения PostgreSQL.
-  - Зоны, не названные в треке: 2A не трогает миграции, `chat.go` и `alert.go`; 2B не трогает handler, `internal/ai` и `ListByCompany`; 2C не трогает `internal/ai`, `alert.go` и `UpdateAutoStatus`.
+  - Зоны, не названные в треке: 2A не трогает миграции, `chat.go` и `alert.go`; 2B не трогает handler, `internal/ai` и `ListByFilter`; 2C не трогает `internal/ai`, `alert.go` и `UpdateAutoStatus`.
 
   **Integration blockers (не зоны Coder, выполняет человек):**
-  - `internal/config/config.go`:
+  - `internal/config/config.go` (`Load`) и `internal/config/ai.go` (`AIConfig`, `Enabled`, значения по умолчанию):
     - секция `AI` для 2A (D10): `AI_API_BASE_URL`, `AI_API_KEY`, `AI_MODEL`, `AI_TIMEOUT`, `AI_MAX_MESSAGES`, `AI_MAX_CHARS`;
     - `NO_REPLY_CHECK_INTERVAL` для 2B (D14).
     - Ошибки разбора duration или int — с явным логом и fallback на default либо отказом старта (решает человек; сейчас `Must()` ошибок не возвращает).
   - `cmd/app/main.go`:
     - сборка AI-клиента или его отсутствие без ключа (лог «AI отключён»);
     - новый конструктор `NewChatSummaryUsecase` (summarizer, сообщения, `ChatAnalysisHandler` из 2B или `nil`, лимиты);
-    - запуск воркеров `ChatSummaryUsecase.Run(ctx)` (2A) и `AlertUsecase.RunNoReplyChecker(ctx, interval)` (2B) на общем контексте, отменяемом по SIGINT/SIGTERM, с ожиданием завершения (WaitGroup) до или после `srv.Shutdown`;
-    - передача `summaryUsecase.Enqueue` как `OnChatUpdated` в `SyncUsecase` Группы 1;
-    - `http.Server.WriteTimeout`: поднять с 15s до `AI_TIMEOUT + 5s` (35s при дефолтах), иначе сервер обрывает синхронный `generate` (Q4 принят).
+    - запуск `ChatSummaryUsecase.Run` и `runNoReplyAlertWorker` на общем контексте приложения, ожидание завершения через WaitGroup.
+    - подключение очереди через `configureSummaryQueue` (RFC 14).
+    - расчёт `WriteTimeout` через `httpRequestBudget`.
 - **Зависимости и интерфейсы:**
   - Направление: `handler → usecase → (storage | ai) → domain`; `internal/ai` импортирует `usecase` (типы D3) и `domain`. `usecase` не импортирует `ai`, Gin и sqlx.
   - **Контракты D3** фиксирует 2A первым в `internal/usecase/interfaces.go` (см. п. 4).
   - **Новые методы repository** выносятся в новые узкие интерфейсы, а не добавляются в существующие `MessageRepository`, `ChatRepository`, `AlertRepository`. Иначе ломаются ручные моки в `internal/usecase/*_test.go` и `internal/handler/*_test.go`, которые реализуют эти интерфейсы целиком.
     - 2A (принято): `RecentMessageRepository { ListLatestByChat(ctx, companyID, chatID int64, limit int) ([]domain.Message, error) }`, реализует `*postgres.MessageStorage`. Существующий `MessageRepository` и его моки не меняются.
-    - 2B (предложение, подтверждает 2B в Q2): `ChatAutoStatusRepository { UpdateAutoStatus(ctx, companyID, chatID int64, status domain.ChatStatus) (bool, error) }` (реализует `*postgres.ChatStorage`) и `AlertDedupRepository { CreateIfNoActive(ctx, companyID, chatID int64, t domain.AlertType, createdAt time.Time) (bool, error); CreateOverdueNoReply(ctx context.Context, now time.Time) (int, error) }` (реализует `*postgres.AlertStorage`).
-    - 2C меняет сигнатуру существующего `ChatRepository.ListByCompany` (D19), поэтому правка моков неизбежна (Q2).
+    - 2B и 2C используют `ChatRepository` и `AlertRepository`. См. §4.3.
   - **2A `ChatSummaryUsecase`:** конструктор получает `ChatSummaryRepository`, `ChatRepository`, `AccountRepository`, `RecentMessageRepository`, `ChatSummarizer` (может быть `nil` = AI отключён), `ChatAnalysisHandler` (может быть `nil`), лимит сообщений, размер очереди. Новые методы:
     - `Generate(ctx, companyID, chatID int64, force bool) (*domain.ChatSummary, error)`;
     - `Enqueue(ctx, companyID, chatID int64)`;
     - `Run(ctx context.Context)`.
   - **Порядок `Generate`:**
     1. Валидация ID → `ErrValidation`.
-    2. Чат и компания → `ErrNotFound`.
+    2. Проверка чата и компании, затем исключение подтверждённых личных чатов (`ErrForbidden`).
     3. Summarizer `nil` → `ErrUnavailable` — всегда, даже при актуальном кэше (Q5 принят); сохранённое саммари доступно через `GET /chats/:id/summary`.
     4. `ListLatestByChat(limit = AI_MAX_MESSAGES)`; пусто → `ErrValidation`.
     5. `GetByChatID`: при `!force` и `LastMessageID == ID последнего сообщения` — вернуть сохранённое без LLM. `ErrNotFound` здесь означает «саммари ещё нет», это не ошибка.
@@ -182,20 +170,11 @@
       - Каждое отброшенное значение логируется (поле + значение, без текста переписки), чтобы деградацию промпта или модели было видно.
     - `Previous` передаётся как предыдущая выжимка (контекст для модели).
     - Ключ и тело ответа провайдера не логируются и не попадают в ошибки.
-  - **2B `ChatAnalysisUsecase`** реализует `ChatAnalysisHandler.HandleAnalysis`:
-    1. Проверяет компанию чата (usecase).
-    2. Если `SuggestedStatus != nil` и он валиден → `UpdateAutoStatus`; `false` без ошибки — норма (manual).
-    3. Для уникальных `AlertTypes` из `{complaint, refusal, negative, urgent}` → `CreateIfNoActive`.
-    4. Ошибки агрегируются (`errors.Join`) и возвращаются вызывающему, который их логирует.
-  - **2B `AlertUsecase`:**
-    - `CheckNoReplyAlerts(ctx) (int, error)` — один SQL-оператор создания просроченных `no_reply`;
-    - `RunNoReplyChecker(ctx, interval)` — `time.Ticker`, выход по `ctx.Done()`, ошибка итерации логируется.
+  - **2B.** Адаптер `AIAnalysisHandler` вызывает `AlertUsecase.ApplyAIAnalysis`. Смена автоматического статуса учитывает ручной выбор и актуальность сообщения. Активные алерты защищены от дублирования.
+    - `CheckNoReplyAlerts` получает кандидатов через `FindExpiredNoReplyChats` и вызывает `CreateExpiredNoReply` для отдельных чатов.
+    - `runNoReplyAlertWorker` вызывает `CheckNoReplyAlerts` по таймеру до отмены контекста. Ошибки итераций логируются.
     - Существующий `AlertUsecase.Create` не меняется.
-  - **2C:**
-    - `domain.ChatFilter` расширяется полями `AccountID *int64`, `Priority *ChatPriority`, `UnansweredOnly bool`, `Query string`, `Sort ChatSort`, `Limit int`, `Offset int` (+ существующие `CompanyID`, `EmployeeID`, `Status`).
-    - Новый тип `ChatSort` с константами `ChatSortLastMessageAt = "last_message_at"` и `ChatSortAwaitingReply = "awaiting_reply"`.
-    - `ChatRepository.ListByCompany(ctx, filter domain.ChatFilter)` — форма возврата total в Q6.
-    - `ChatUsecase` валидирует фильтр и применяет defaults (`Limit = 50`, `Sort = last_message_at`). Handler разбирает query и мапит ошибки разбора в `ErrValidation`.
+  - **2C.** См. [фильтры и сортировку](03-chat-search-filters.md).
 - **Ошибки (D5, D7):**
   - `ErrValidation` → 400: невалидные ID и параметры, чат без сообщений, нарушение ограничений `q`, `limit`, `offset`, `sort`, `priority`.
   - `ErrNotFound` → 404: чат не найден или чужой компании.
@@ -208,43 +187,42 @@
 - **Транзакционность:**
   - 2A: `Upsert` саммари — одна операция. Конкурентная синхронная и фоновая генерация одного чата → last-write-wins по `chat_id`, допустимо. Upsert и применение 2B не в одной транзакции — это намеренный частичный успех (D3).
   - 2B: атомарность автостатуса обеспечивает одно условие `UPDATE … WHERE status_source = 'auto'` без SELECT-then-UPDATE. Защиту от дублей алертов при конкуренции обеспечивает частичный уникальный индекс, а не предварительная проверка.
-  - 2C: только чтение; список и total считаются одним запросом либо двумя без транзакции (допустимая неконсистентность при параллельной записи).
+  - 2C возвращает список без отдельного подсчёта общего числа чатов.
 - **Идемпотентность:**
-  - 2A: кэш по `last_message_id`. Дедупликация очереди по `chatID`: ID удаляется из множества «в очереди» в момент взятия задачи воркером, поэтому сообщения, пришедшие во время генерации, вызовут ещё один пересчёт.
+  - 2A использует кэш по `last_message_id`. Новые сообщения во время обработки требуют повторной проверки.
   - 2B: `ON CONFLICT (chat_id, type) WHERE resolved_at IS NULL DO NOTHING` для AI-алертов и `no_reply`; повторный `UpdateAutoStatus` с тем же статусом безвреден. Поведение после ручного снятия `no_reply` при всё ещё ожидающем чате — Q9.
   - 2C: неприменимо (чтение).
 - **Фоновые задачи:**
-  - 2A: один воркер `Run(ctx)` читает buffered channel на 100 задач (константа в usecase, Q7 принят). `Enqueue` выполняет неблокирующий `select … default` с логом при переполнении; `ctx` вызывающего игнорируется. Генерация идёт на контексте воркера с `force=false`. Повтор (D6) ждёт backoff через `select` с `ctx.Done()`. При отмене `Run` возвращается, оставшиеся задачи отбрасываются.
-  - 2B: `RunNoReplyChecker(ctx, interval)` с `time.Ticker`; `interval <= 0` → `ErrValidation` при старте.
+  - 2A. В приложении `Run` забирает задания из PostgreSQL. Очередь в памяти используется без настроенного репозитория очереди.
+  - 2B. При неположительном интервале `runNoReplyAlertWorker` использует `config.DefaultAlertCheckInterval`.
   - Оба запускаются и ожидаются в `cmd/app/main.go` (integration blocker).
   - 2C: не требуются.
 - **Таймауты и внешние отказы:**
   - HTTP-клиент `internal/ai` имеет `Timeout = AI_TIMEOUT` и использует `http.NewRequestWithContext`.
   - Синхронная ручка — без повторов. Фон — один повтор только для retryable-ошибок.
   - Без ключа нет сетевых вызовов.
-  - `WriteTimeout` сервера поднимается до `AI_TIMEOUT + 5s` в `cmd/app/main.go` (integration blocker, Q4 принят).
+  - В `cmd/app/main.go` функция `httpRequestBudget` выбирает больший из таймаутов саммари и ассистента и добавляет 5 секунд. В бюджет саммари входит таймаут NER при его использовании.
   - Отказ AI не влияет на остальные ручки и на синхронизацию Группы 1.
 - **Порядок мержа и зоны конфликтов:**
   - `internal/storage/postgres/chat.go` правят Группа 1, 2B (`UpdateAutoStatus`) и 2C (фильтры) — мержить последовательно: 2B → 2C.
   - `internal/storage/postgres/message.go` правят Группа 1 и 2A (новый метод) — разные функции.
   - `internal/usecase/interfaces.go` правят 2A, 2B, 2C — каждый добавляет свои контракты; контракты D3 фиксирует 2A первым, 2B ребейзится на них.
-  - `internal/handler/handler.go` правят 2A (новая ручка + маппинг ошибок) и 2C (`ListChats`).
+  - В текущем `internal/handler/` маршруты и маппинг ошибок находятся в `handler.go`, генерация — в `chat_summary.go`, `ListChats` — в `chat.go`.
   - `cmd/app/main.go` правят Группа 1, 2A, 2B — интеграция вручную в конце.
-  - Номер миграции 2B — следующий свободный после последней в `main` на момент мержа (сейчас последняя `000008`, D1).
+  - Миграция 2B получила номер `000009` (D1).
 - **Расхождения источника с принятыми решениями (решения имеют приоритет, зафиксированы):**
-  - `docs/group2_ai_and_product.md` предлагает `limit` 1..100; принято 1..200 (D18).
-  - Источник предлагает `ListByFilter`; принято изменение `ListByCompany(ChatFilter)` (D19).
+  - По итогам RFC 03 выбран `ListByFilter`, верхняя граница `limit` равна 100.
   - Источник предлагает `sort=last_message`; принято `last_message_at` (D17).
   - Источник предлагает `UpdateAutoStatus(ctx, chatID, status)` с `status_source != 'manual'`; принято условие `= 'auto'` с company scope (D12). При CHECK `('auto','manual')` условия эквивалентны.
-- **Расхождения AGENTS.md с кодом (влияют на проверки):**
+- **Условия проверки приложения**
   - `cmd/app/main.go` завершает процесс (`log.Fatalf`), если PostgreSQL недоступен; mock-fallback живёт только в handler при `nil` usecase (используется тестами).
   - `main.go` при старте автоматически применяет все `migrations/*.up.sql` через `postgres.RunMigrations` (advisory lock, `schema_migrations`); `docker-compose.yml` миграции не монтирует. Значит, миграция 2B применится к любой БД, к которой подключится `go run ./cmd/app`, — запускать только на одноразовой БД.
 - **Принятые решения трека 2A (бывшие открытые вопросы):**
   - **Q2, часть 2A.** Новый метод сообщений вынесен в узкий интерфейс `RecentMessageRepository`. `MessageRepository` и старые моки не меняются.
   - **Q3.** «ID последнего сообщения» для кэша — последнее по `sent_at DESC, id DESC`, то есть последний элемент контекста, отправляемого в LLM. Догрузка Группой 1 более старой истории кэш не сбрасывает.
-  - **Q4.** В `cmd/app/main.go` (integration blocker) `http.Server.WriteTimeout` поднимается с 15s до `AI_TIMEOUT + 5s` (35s при дефолтах). Отдельного укороченного таймаута для синхронной ручки нет.
+  - **Q4.** Исходная формула `AI_TIMEOUT + 5s` расширена с появлением ассистента и NER. См. `httpRequestBudget` в разделе 3.
   - **Q5.** Без ключа `generate` всегда отвечает `503`, даже при актуальном кэше. Порядок проверок: ID → чат и компания (404) → AI отключён (503) → сообщения (400) → кэш → LLM.
-  - **Q7.** Буфер очереди — 100 задач. Повторяются (один раз, только в фоне) `429`, любой `5xx` провайдера и сетевые ошибки: 5xx почти всегда временный, токены за него не списываются. Backoff — 2s или `Retry-After` (429/5xx), если он есть и не больше 10s. Таймаут не повторяется: запрос мог быть обработан и оплачен. По той же причине не повторяется ошибка чтения тела после ответа 2xx (`ErrUnavailable` без retryable-маркера). «502-класс» в 2A-13 — доменная `ErrBadGateway` (невалидный ответ), а не HTTP-статус провайдера. Всё это константы в usecase, без новых env.
+  - **Q7.** Исходное ограничение очереди в памяти заменено в приложении механизмом из RFC 14.
   - **Q8.** Маскирование: цепочка из 10 и более цифр с допустимыми разделителями между ними → `[телефон]`.
     - Цифры — любые десятичные цифры Unicode (`\p{Nd}`), включая полноширинные `０–９`.
     - Разделители: `+`, `(`, `)` и полноширинные `＋（）`; любые пробелы (`\p{Zs}`: обычный, неразрывный, узкий U+202F, тонкий U+2009, цифровой U+2007), таб, `\v`, `\f`, перевод строки (CR, LF, U+0085, U+2028, U+2029); любые тире (`\p{Pd}`: `-`, `‐`, `‑`, `‒`, `–`, `—`, `―`) и минус `−` U+2212; невидимые U+200B–U+200D, U+2060, U+FEFF, мягкий перенос U+00AD.
@@ -258,19 +236,13 @@
   - **Q10.** Разбор по полям (критерии 2A-8, 2A-8a): все перечисления нормализуются (`trim` + нижний регистр). Терпимо разбираются необязательные поля: мусор в `alert_types` отбрасывается, недопустимый `suggested_status` превращается в `nil`; всё отброшенное логируется. Строго (`502`) — битый JSON, отсутствующие текстовые ключи и недопустимый `risk`; значение по умолчанию для `risk` не подставляется. Почему возможен мусор при явном перечне в промпте: промпт — инструкция, а не гарантия. Модель может вернуть другой регистр, синоним или перевод (`Complaint`, `angry`, «жалоба»), скопировать `no_reply` из описания доменных типов или выполнить prompt injection из текста клиента (сообщения передаются в контекст как есть). Кроме того, `AI_API_BASE_URL` позволяет подключить любой OpenAI-совместимый провайдер или локальную модель, которые могут не поддерживать structured outputs с `enum`.
   - **Q11.** Частичный успех (ошибка `HandleAnalysis`) маркируется только в логе с `company_id`/`chat_id`. Ответ — `200` с сохранённым саммари, без дополнительных заголовков.
   - **Q13, часть 2A.** `force` принимает только `true`/`false`, иное значение → `400`.
-- **Открытые вопросы (решают участники 2B и 2C до старта своих треков; на 2A не влияют):**
-  - **Q1 (2C).** Mock-ветка `Handler.ListChats` (при `chatUsecase == nil`, на ней держатся старые handler-тесты) должна реализовать все новые фильтры, `q`, сортировку, пагинацию и `X-Total-Count`, или только валидацию параметров + пагинацию + заголовок? Предложение: валидация по тем же правилам, пагинация, `X-Total-Count`, фильтры `priority`/`account_id`/`unanswered`, обе сортировки; `q` — по `mockContacts`/`mockMessages`.
-  - **Q2 (2B, 2C).** 2B: подтвердить узкие интерфейсы `ChatAutoStatusRepository` и `AlertDedupRepository` вместо расширения существующих. 2C: разрешено ли менять старые тестовые файлы (`internal/usecase/chat_test.go`, `chat_adversarial_test.go`, `review_iteration3_test.go`, `internal/handler/handler_test.go`) только в части сигнатур моков и вызовов `ListByCompany`, без изменения ожиданий? Предложение: да на оба пункта.
-  - **Q6 (2C).** Как storage отдаёт `X-Total-Count`: `ListByCompany(ctx, filter) ([]domain.Chat, int, error)` через `COUNT(*) OVER()` (предложено) или отдельный метод `CountByCompany(ctx, filter)`? Что возвращать при `offset` за пределами выборки? Предложение: если строк нет и `offset > 0`, выполнить отдельный `SELECT COUNT(*)` с теми же условиями.
-  - **Q9 (2B).** После ручного снятия `no_reply`, пока `awaiting_reply_since` не сброшен, следующая проверка (через 1 мин) создаст новый активный `no_reply`. Предложение: не создавать повторно, если для чата уже есть `no_reply` (в т.ч. снятый) с `created_at >= awaiting_reply_since`. AI-алерты после снятия создаются повторно, если тип снова пришёл при следующем анализе.
-  - **Q12 (2B).** Миграция дедупликации: закрывать лишние активные дубли (`resolved_at = NOW()`, оставляя самый ранний; предложено, история сохраняется) или удалять их?
-  - **Q13, часть 2C.** Допустимые значения `unanswered`: только `true`/`false` (иное → 400; предложено) или любое значение, принимаемое `strconv.ParseBool`? `q=` (пусто или только пробелы): считать параметр незаданным (предложено) или `400` по D16?
+- **Решения 2B и 2C.** Контракты репозиториев приведены в §4.3. Фильтры и формат ответа определены в RFC 03. Уникальность активных сигналов обеспечивает миграция 000009.
 - **Ожидаемые проверки:**
   - Для каждого трека: `gofmt -l <изменённые .go>`, `go vet ./...`, `go test -race ./...`, `go build ./...`. PASS — все зелёные, старые тесты не изменены по ожиданиям.
   - 2A: unit `internal/ai` на `httptest.Server` (валидный JSON, ```` ```json ```` -обёртка, битый JSON, отсутствующий текстовый ключ и недопустимый `risk` → 502, `"High"` → `high`, недопустимый `suggested_status` → `nil` с 200, неизвестные значения, `no_reply`, разный регистр и дубли в `alert_types` → отброшены или нормализованы, 200; 429 и 5xx — retryable с `Retry-After`, таймаут — не retryable, проверка тела запроса: порядок, роли, лимиты, маскирование, отсутствие ключа в ошибках; маскирование по Q8 — Unicode-цифры, тире, пробелы, невидимые символы, перевод строки в логе, исключения даты и суммы с маркером и их отрицательные случаи). Unit `ChatSummaryUsecase` на моках: кэш, `force`, чужая компания, пустой чат, AI отключён, ошибка summarizer не меняет БД, `nil`/ошибочный `ChatAnalysisHandler`, очередь (дедупликация, переполнение, отмена, повтор). Handler-тесты на коды 200/400/404/502/503.
-  - 2B: unit на моках — manual не перезаписывается, `nil`/пустые входы, дедупликация типов, отмена `RunNoReplyChecker`. Интеграционные тесты storage с `TEST_POSTGRES_DSN` — `UpdateAutoStatus` при manual/auto/чужой компании, `ON CONFLICT`, порог в наносекундах, миграция с дублями. Без DSN — явно SKIPPED.
-  - 2C: unit валидации фильтра, handler-тесты всех параметров и граничных значений, `X-Total-Count`. Интеграционный storage-тест SQL (экранирование `%`/`_`, сортировки, company scope) с `TEST_POSTGRES_DSN`.
-  - HTTP smoke (по возможности): `go run ./cmd/app` на одноразовой БД — `generate` без ключа → 503; `GET /chats?q=…&limit=…` → заголовок `X-Total-Count`.
+  - 2B: unit на моках — manual не перезаписывается, `nil`/пустые входы, дедупликация типов, отмена `runNoReplyAlertWorker`. Интеграционные тесты storage с `TEST_POSTGRES_DSN` — `UpdateAutoStatus` при manual/auto/чужой компании, `ON CONFLICT`, порог в наносекундах, миграция с дублями. Без DSN — явно SKIPPED.
+  - 2C. Валидация фильтров, проверка доступа, сортировки и пагинации по RFC 03.
+  - HTTP smoke (по возможности): `go run ./cmd/app` на одноразовой БД — `generate` без ключа → 503; `GET /chats?q=…&limit=…` → массив чатов без заголовка `X-Total-Count`.
 
 ## 4. Контракты
 
@@ -301,93 +273,27 @@
 
 ### 4.2. `GET /chats` (2C, расширение)
 
-- **Query-параметры** (все необязательные, комбинируются через AND):
-
-  | Параметр | Тип и ограничения | Default | Ошибка |
-  |---|---|---|---|
-  | `status` | существующий `ChatStatus` | — | 400 |
-  | `employee_id` | int64 > 0 | — | 400 |
-  | `account_id` | int64 > 0; чужой компании → пустой результат | — | 400 |
-  | `priority` | `low\|normal\|high` | — | 400 |
-  | `unanswered` | `true\|false` (Q13); `true` ⇔ `awaiting_reply_since IS NOT NULL` | `false` | 400 |
-  | `q` | строка, после trim 2..100 символов (в рунах); пустая после trim = параметр не задан (Q13) | — | 400 |
-  | `sort` | `last_message_at` (DESC) \| `awaiting_reply` (ASC NULLS LAST); вторичный `id DESC` | `last_message_at` | 400 |
-  | `limit` | 1..200 | 50 | 400 |
-  | `offset` | ≥ 0 | 0 | 400 |
-
-- **Request body:** нет.
-- **Response body (200):** JSON-массив `domain.Chat` (поля без изменений), пустой результат — `[]`, никогда не `null`.
-- **Заголовки:** `X-Total-Count: <int>` — число чатов по фильтрам без `limit/offset`.
-- **Ошибки:** `400 {"error": "..."}` при невалидном параметре (`ErrValidation` или разбор в handler); `500` прочее.
-- **Совместимость:** форма ответа (массив) сохраняется. **Изменение поведения:** раньше без параметров возвращались все чаты компании; теперь по умолчанию не более 50 (D18). Клиенты, ожидающие полный список, должны читать `X-Total-Count` и листать. Старые handler-тесты должны остаться зелёными.
+Параметры и значения по умолчанию приведены в [OpenAPI](../../api/openapi.yaml). Ответ `200` содержит JSON-массив чатов, при отсутствии результатов — `[]`. Заголовок `X-Total-Count` не выдаётся.
 
 ### 4.3. Внутренние контракты (`internal/usecase/interfaces.go`)
 
-```go
-// 2A — фиксируется первым (D3).
-type AnalyzeChatInput struct {
-	Messages []domain.Message    // хронологически, не более AI_MAX_MESSAGES
-	Previous *domain.ChatSummary // nil, если саммари ещё нет
-}
+Актуальные сигнатуры приведены в [контрактах usecase](../../internal/usecase/interfaces.go).
 
-type AIAnalysisResult struct {
-	Topic, Agreements, NextStep, OpenQuestions string
-	Risk            domain.RiskLevel
-	SuggestedStatus *domain.ChatStatus // nil — не менять статус
-	AlertTypes      []domain.AlertType // после фильтрации в internal/ai: только complaint|refusal|negative|urgent, без дублей
-}
-
-type ChatSummarizer interface {
-	AnalyzeChat(ctx context.Context, in AnalyzeChatInput) (*AIAnalysisResult, error)
-}
-
-type ChatAnalysisHandler interface {
-	HandleAnalysis(ctx context.Context, companyID, chatID int64, res AIAnalysisResult) error
-}
-
-// Retryable-маркер для фоновой очереди (D6); оборачивается вместе с domain.ErrUnavailable.
-var ErrAIRetryable = errors.New("ai: retryable")
-
-// Узкие интерфейсы новых методов: RecentMessageRepository принят (2A); интерфейсы 2B — Q2.
-type RecentMessageRepository interface { // 2A
-	// Последние limit сообщений чата компании в хронологическом порядке (ASC).
-	ListLatestByChat(ctx context.Context, companyID, chatID int64, limit int) ([]domain.Message, error)
-}
-
-type ChatAutoStatusRepository interface { // 2B
-	// false, nil — чат manual, не найден или чужой компании.
-	UpdateAutoStatus(ctx context.Context, companyID, chatID int64, status domain.ChatStatus) (bool, error)
-}
-
-type AlertDedupRepository interface { // 2B
-	// false, nil — активный алерт того же типа уже есть; company_id берётся из компании чата.
-	CreateIfNoActive(ctx context.Context, companyID, chatID int64, t domain.AlertType, createdAt time.Time) (bool, error)
-	// Создаёт no_reply для всех просроченных чатов; возвращает число созданных.
-	CreateOverdueNoReply(ctx context.Context, now time.Time) (int, error)
-}
-
-// 2C — изменение существующего метода (D19); форма total — Q6.
-type ChatRepository interface {
-	// ...
-	ListByCompany(ctx context.Context, filter domain.ChatFilter) ([]domain.Chat, int, error)
-}
-```
-
-- **Хук Группы 1 (D4):** `func (u *ChatSummaryUsecase) Enqueue(ctx context.Context, companyID, chatID int64)` — сигнатура совпадает с `OnChatUpdated`, передаётся напрямую.
-  - Не блокирует и не возвращает ошибок; некорректные ID (≤ 0) отбрасываются с логом.
-  - `ctx` вызывающего не используется.
-  - Повторный вызов для чата, уже стоящего в очереди, — no-op.
+- **2A.** `RecentMessageRepository.ListLatestByChat` загружает сообщения для `ChatSummarizer.AnalyzeChat`. После сохранения `ChatAnalysisHandler.HandleAnalysis` передаёт результат в `AlertUsecase.ApplyAIAnalysis`.
+- **2B.** `ChatRepository.UpdateAutoStatus` возвращает ошибку. Для привязки к сообщению предусмотрен `UpdateAutoStatusForMessage`. Проверка просроченных ответов использует `AlertRepository.FindExpiredNoReplyChats` и `CreateExpiredNoReply`.
+- **2C.** `ChatRepository.ListByFilter` возвращает список чатов и ошибку. См. [RFC 03](03-chat-search-filters.md).
+- **Очередь.** При включённой генерации синхронизация записывает задание в PostgreSQL в транзакции с сообщениями. Отдельный метод `Enqueue` обращается к очереди с собственным таймаутом. Реализация в [chat_summary_queue.go](../../internal/usecase/chat_summary_queue.go), гарантии описаны в [RFC 14](14-durable-summary-queue.md).
 - **Воркеры:**
   - `func (u *ChatSummaryUsecase) Run(ctx context.Context)` — блокирует до `ctx.Done()`.
-  - `func (u *AlertUsecase) RunNoReplyChecker(ctx context.Context, interval time.Duration) error` — блокирует до `ctx.Done()`, возвращает `nil` при отмене и `ErrValidation` при `interval <= 0`.
-- **Конфигурация (blocker `internal/config/config.go`):**
+  - `runNoReplyAlertWorker` в `cmd/app/main.go` завершается при отмене контекста.
+- **Конфигурация (blocker `internal/config/config.go` и `internal/config/ai.go`):**
 
   | Переменная | Default | Трек |
   |---|---|---|
   | `AI_API_BASE_URL` | `https://api.openai.com/v1` | 2A |
   | `AI_API_KEY` | пусто → AI отключён | 2A |
-  | `AI_MODEL` | — (значение по умолчанию выбирает человек при интеграции) | 2A |
-  | `AI_TIMEOUT` | `30s`, допустимо `0 < x ≤ 5m`; `WriteTimeout` и таймаут `srv.Shutdown` = `AI_TIMEOUT + 5s` | 2A |
+  | `AI_MODEL` | пусто → генерация отключена | 2A |
+  | `AI_TIMEOUT` | `30s`, бюджет HTTP см. в разделе 3 | 2A |
   | `AI_MAX_MESSAGES` | `50` | 2A |
   | `AI_MAX_CHARS` | `12000` | 2A |
   | `NO_REPLY_CHECK_INTERVAL` | `1m` | 2B |
@@ -407,7 +313,7 @@ type ChatRepository interface {
 - **Новые таблицы и миграции:**
   - 2A: новая миграция не требуется. Последние N сообщений берутся обратным сканом `idx_messages_chat_id_sent_at`: внутренний запрос `ORDER BY m.sent_at DESC, m.id DESC LIMIT $n`, внешний — `ORDER BY sent_at ASC, id ASC`.
   - 2C: новая миграция не требуется (D16, без индексов под поиск). Риск: `ILIKE '%…%'` и `EXISTS` по `messages.text` — последовательное чтение сообщений чатов компании; для MVP-объёмов принимается.
-  - 2B: `migrations/00000N_alerts_active_unique.up.sql` / `.down.sql` (номер `00000N` уточняется при мерже, D1; сейчас последняя — `000008`).
+  - 2B: `migrations/000009_unique_active_alerts.up.sql` и `migrations/000009_unique_active_alerts.down.sql`.
 - **Столбцы:** новых столбцов нет.
 - **Ключи:** новых PK/FK нет.
 - **Ограничения (2B):** частичный уникальный индекс `uq_alerts_chat_type_active ON alerts (chat_id, type) WHERE resolved_at IS NULL` — не более одного активного алерта типа на чат. Вставки используют `ON CONFLICT (chat_id, type) WHERE resolved_at IS NULL DO NOTHING` (предикат обязан совпадать с индексом).

@@ -1,6 +1,6 @@
 # RFC 14. Сохраняемая очередь саммари
 
-Status: In Progress · Date: 2026-12-29 · Owner: TeleCorp Analytics
+Status: Implemented · Date: 2026-12-29 · Owner: TeleCorp Analytics
 
 ## 1. Фича
 
@@ -16,6 +16,8 @@ Status: In Progress · Date: 2026-12-29 · Owner: TeleCorp Analytics
 
 Затронуты zone-domain-migrations, zone-storage-postgres, zone-usecase, zone-integrations (проверка готовности Slovnet) и подключение в согласованном cmd/app. HTTP API, go.mod, Dockerfile и конфигурация не меняются.
 
+`configureSummaryQueue` в `cmd/app/main.go` подключает PostgreSQL (`internal/storage/postgres/summary_queue.go`). В `internal/usecase/chat_summary_queue.go` метод `Run` выбирает обработчик из `summary_worker.go`. Очередь в памяти осталась для сборки без `SummaryQueueRepository`.
+
 Импорт и постановка атомарны. Ошибка записи откатывает импорт диалога. Воркер резервирует одну запись через FOR UPDATE SKIP LOCKED, выполняет Generate без открытой транзакции, продлевает аренду и проверяет её идентификатор при завершении. После аварии задание снова доступно по окончании аренды. Устаревший обработчик получает ErrConflict. Новая ревизия сохраняется при любом исходе старой. Один обработчик на процесс, с ограничением частоты. Сохраняется один повтор временной ошибки по D6 RFC 02. После исчерпания попыток задача отмечается ошибочной до нового сообщения. При выключении воркера попытка не расходуется.
 
 Воркер начинает не более 10 задач в секунду на процесс. В простое он проверяет очередь раз в секунду. Аренда действует 30 секунд и продлевается каждые 10 секунд. У каждой операции очереди лимит 3 секунды. Время всей генерации ограничено отдельно, чтобы зависшая запись саммари не блокировала другие чаты. При потере аренды воркер отменяет генерацию.
@@ -26,7 +28,7 @@ Status: In Progress · Date: 2026-12-29 · Owner: TeleCorp Analytics
 
 ## 4. Контракты
 
-Публичные методы и ответы RFC 02 не меняются. Внутренний SummaryQueueRepository в internal/usecase/interfaces.go предоставляет EnqueueSummary, ClaimSummary, RenewSummary, FinishSummary и SummaryQueueDepth. Очередь доверенная, принадлежность чата проверяется по аккаунту. Содержимое переписки, ключи и ответы провайдера в задания не записываются. Метрика telecorp_ai_summary_queue_depth отражает ожидающие задания.
+Публичные методы и ответы RFC 02 не меняются. Внутренний SummaryQueueRepository в internal/usecase/interfaces.go предоставляет EnqueueSummary, ClaimSummary, RenewSummary, FinishSummary и SummaryQueueDepth. Очередь доверенная, принадлежность чата проверяется по аккаунту. Содержимое переписки, ключи и ответы провайдера в задания не записываются. Метрика `telecorp_ai_summary_queue_depth` учитывает задания без отметки об ошибке и действующей аренды, включая отложенные повторы. Если измерение недоступно, серия глубины отсутствует, а `telecorp_ai_summary_queue_depth_available` равна `0`.
 
 ## 5. Схема БД
 
