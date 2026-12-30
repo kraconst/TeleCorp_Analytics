@@ -156,7 +156,6 @@ type CompanyRepository interface {
 type UserRepository interface {
 	Create(ctx context.Context, user domain.User) (int64, error)
 	GetByID(ctx context.Context, id int64) (*domain.User, error)
-	GetByEmail(ctx context.Context, email string) (*domain.User, error)
 	ListByCompany(ctx context.Context, companyID int64) ([]domain.User, error)
 }
 

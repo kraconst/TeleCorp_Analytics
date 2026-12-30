@@ -2,122 +2,17 @@ package postgres_test
 
 import (
 	"context"
-	"database/sql"
 	"database/sql/driver"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/jmoiron/sqlx"
 	"github.com/kraconst/GO_server/internal/domain"
 	"github.com/kraconst/GO_server/internal/storage/postgres"
 )
-
-type statsMockDriver struct {
-	mu           sync.Mutex
-	queryHandler func(query string, args []driver.Value) (driver.Rows, error)
-	execHandler  func(query string, args []driver.Value) (driver.Result, error)
-}
-
-var (
-	statsDriverInstance = &statsMockDriver{}
-	statsDriverOnce     sync.Once
-)
-
-func init() {
-	statsDriverOnce.Do(func() {
-		sql.Register("mock_pg_stats", statsDriverInstance)
-	})
-}
-
-func (d *statsMockDriver) Open(name string) (driver.Conn, error) {
-	return &statsMockConn{driver: d}, nil
-}
-
-type statsMockConn struct {
-	driver *statsMockDriver
-}
-
-func (c *statsMockConn) Prepare(query string) (driver.Stmt, error) {
-	return &statsMockStmt{conn: c, query: query}, nil
-}
-func (c *statsMockConn) Close() error { return nil }
-func (c *statsMockConn) Begin() (driver.Tx, error) {
-	return &statsMockTx{}, nil
-}
-
-type statsMockTx struct{}
-
-func (t *statsMockTx) Commit() error   { return nil }
-func (t *statsMockTx) Rollback() error { return nil }
-
-type statsMockStmt struct {
-	conn  *statsMockConn
-	query string
-}
-
-func (s *statsMockStmt) Close() error  { return nil }
-func (s *statsMockStmt) NumInput() int { return -1 }
-
-func (s *statsMockStmt) Exec(args []driver.Value) (driver.Result, error) {
-	s.conn.driver.mu.Lock()
-	defer s.conn.driver.mu.Unlock()
-	if s.conn.driver.execHandler != nil {
-		return s.conn.driver.execHandler(s.query, args)
-	}
-	return statsMockResult{rowsAffected: 1}, nil
-}
-
-func (s *statsMockStmt) Query(args []driver.Value) (driver.Rows, error) {
-	s.conn.driver.mu.Lock()
-	defer s.conn.driver.mu.Unlock()
-	if s.conn.driver.queryHandler != nil {
-		return s.conn.driver.queryHandler(s.query, args)
-	}
-	return &statsMockRows{}, nil
-}
-
-type statsMockResult struct {
-	lastInsertID int64
-	rowsAffected int64
-}
-
-func (r statsMockResult) LastInsertId() (int64, error) { return r.lastInsertID, nil }
-func (r statsMockResult) RowsAffected() (int64, error) { return r.rowsAffected, nil }
-
-type statsMockRows struct {
-	cols []string
-	vals [][]driver.Value
-	idx  int
-}
-
-func (r *statsMockRows) Columns() []string { return r.cols }
-func (r *statsMockRows) Close() error      { return nil }
-func (r *statsMockRows) Next(dest []driver.Value) error {
-	if r.idx >= len(r.vals) {
-		return io.EOF
-	}
-	for i, v := range r.vals[r.idx] {
-		dest[i] = v
-	}
-	r.idx++
-	return nil
-}
-
-func setupStatsMockDB(t *testing.T) (*sqlx.DB, *statsMockDriver) {
-	t.Helper()
-	db, err := sql.Open("mock_pg_stats", "test")
-	if err != nil {
-		t.Fatalf("failed to open mock db: %v", err)
-	}
-	sqlxDB := sqlx.NewDb(db, "postgres")
-	return sqlxDB, statsDriverInstance
-}
 
 func TestAccountDailyStatsStorage_Upsert(t *testing.T) {
 	db, mock := setupMockDB(t)

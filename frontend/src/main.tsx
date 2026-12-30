@@ -5,7 +5,6 @@ import { BrowserRouter } from 'react-router-dom';
 import { App } from './App';
 import { DevSessionProvider } from './context/DevSessionContext';
 import { NowProvider } from './context/NowContext';
-import { ResolvedAlertsProvider } from './context/ResolvedAlertsContext';
 import { ToastProvider } from './components/feedback/ToastProvider';
 import './index.css';
 
@@ -20,15 +19,13 @@ function Providers() {
   return (
     <QueryClientProvider client={queryClient}>
       <DevSessionProvider>
-        <ResolvedAlertsProvider>
-          <ToastProvider>
-            <NowProvider>
-              <BrowserRouter>
-                <App />
-              </BrowserRouter>
-            </NowProvider>
-          </ToastProvider>
-        </ResolvedAlertsProvider>
+        <ToastProvider>
+          <NowProvider>
+            <BrowserRouter>
+              <App />
+            </BrowserRouter>
+          </NowProvider>
+        </ToastProvider>
       </DevSessionProvider>
     </QueryClientProvider>
   );

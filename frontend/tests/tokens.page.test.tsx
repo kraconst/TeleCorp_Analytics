@@ -8,7 +8,6 @@ import { clearAuthToken, setAuthToken } from '@/api/client';
 import { App } from '@/App';
 import { ToastProvider } from '@/components/feedback/ToastProvider';
 import { DevSessionProvider } from '@/context/DevSessionContext';
-import { ResolvedAlertsProvider } from '@/context/ResolvedAlertsContext';
 import type { ActiveUserRole, ApiToken, AuthUser } from '@/types/api';
 import { server } from './server';
 
@@ -61,11 +60,9 @@ function renderApp(role: ActiveUserRole | null) {
   render(
     <QueryClientProvider client={queryClient}>
       <DevSessionProvider>
-        <ResolvedAlertsProvider>
-          <ToastProvider>
-            <MemoryRouter initialEntries={['/tokens']}><App /></MemoryRouter>
-          </ToastProvider>
-        </ResolvedAlertsProvider>
+        <ToastProvider>
+          <MemoryRouter initialEntries={['/tokens']}><App /></MemoryRouter>
+        </ToastProvider>
       </DevSessionProvider>
     </QueryClientProvider>,
   );

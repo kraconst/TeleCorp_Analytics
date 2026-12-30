@@ -27,9 +27,6 @@ func (m *mockUserRepoForHandler) Create(ctx context.Context, u domain.User) (int
 func (m *mockUserRepoForHandler) GetByID(ctx context.Context, id int64) (*domain.User, error) {
 	return nil, nil
 }
-func (m *mockUserRepoForHandler) GetByEmail(ctx context.Context, email string) (*domain.User, error) {
-	return nil, nil
-}
 func (m *mockUserRepoForHandler) ListByCompany(ctx context.Context, companyID int64) ([]domain.User, error) {
 	return nil, nil
 }

@@ -50,7 +50,3 @@ export function adaptAccountDetails(raw: AccountDetailsRaw): AccountDetails {
   const { metrics, ...account } = raw;
   return metrics ? { ...account, metrics: adaptAccountMetrics(metrics) } : account;
 }
-
-export function asList<T>(value: T[] | null | undefined): T[] {
-  return value ?? [];
-}

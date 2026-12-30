@@ -114,9 +114,6 @@ export const listMessages = (
 export const getChatAnalytics = (companyId: number, chatId: number, signal?: AbortSignal) =>
   apiRequest<ChatAnalytics>(withCompany(`/chats/${chatId}/analytics`, companyId), { signal });
 
-export const getChatSummary = (companyId: number, chatId: number, signal?: AbortSignal) =>
-  apiRequest<ChatSummary>(withCompany(`/chats/${chatId}/summary`, companyId), { signal });
-
 export interface SummaryInput {
   topic: string;
   agreements: string;

@@ -94,30 +94,6 @@ func (u *UserUsecase) GetByID(ctx context.Context, companyID, id int64) (*domain
 	return user, nil
 }
 
-func (u *UserUsecase) GetByEmail(ctx context.Context, email string) (*domain.User, error) {
-	email = normalizeEmail(email)
-	if email == "" {
-		return nil, fmt.Errorf("%w: email is required", domain.ErrValidation)
-	}
-	claims, authenticated := domain.AuthClaimsFrom(ctx)
-	if authenticated {
-		if err := requireOwner(ctx, claims.CompanyID); err != nil {
-			return nil, err
-		}
-	}
-	if isNilDependency(u.users) {
-		return nil, errors.New("user repository is not configured")
-	}
-	user, err := u.users.GetByEmail(ctx, email)
-	if err != nil {
-		return nil, err
-	}
-	if user == nil || (authenticated && user.CompanyID != claims.CompanyID) {
-		return nil, fmt.Errorf("%w: user not found", domain.ErrNotFound)
-	}
-	return user, nil
-}
-
 func (u *UserUsecase) ListByCompany(ctx context.Context, companyID int64) ([]domain.User, error) {
 	if companyID <= 0 {
 		return nil, fmt.Errorf("%w: invalid company_id", domain.ErrValidation)
