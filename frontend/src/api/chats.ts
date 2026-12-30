@@ -52,7 +52,15 @@ const listChatPage = (
     { signal },
   ).then((data) => data ?? []);
 
-const CHAT_PAGE_SIZE = 100;
+export const CHAT_PAGE_SIZE = 100;
+
+export async function loadChatPage(companyId: number, filters: ServerChatFilters, offset: number, signal?: AbortSignal) {
+  const page = await listChatPage(companyId, { ...filters, limit: CHAT_PAGE_SIZE, offset }, signal);
+  if (!Array.isArray(page) || page.length > CHAT_PAGE_SIZE) {
+    throw new ApiError(502, 'Некорректная страница чатов.');
+  }
+  return page;
+}
 
 export async function listChats(companyId: number, filters: ServerChatFilters = {}, signal?: AbortSignal) {
   signal?.throwIfAborted();
@@ -60,15 +68,12 @@ export async function listChats(companyId: number, filters: ServerChatFilters = 
     return listChatPage(companyId, filters, signal);
   }
 
-  // The list, board and dashboard need the full filtered result. Activity can
+  // The board, exports and dashboard need the full filtered result. Activity can
   // move a chat across page boundaries, so advance by rows, not unique IDs.
   const chats = new Map<number, Chat>();
   for (let offset = 0; ; offset += CHAT_PAGE_SIZE) {
     signal?.throwIfAborted();
-    const page = await listChatPage(companyId, { ...filters, limit: CHAT_PAGE_SIZE, offset }, signal);
-    if (!Array.isArray(page) || page.length > CHAT_PAGE_SIZE) {
-      throw new ApiError(502, 'Некорректная страница чатов.');
-    }
+    const page = await loadChatPage(companyId, filters, offset, signal);
     const previousSize = chats.size;
     for (const chat of page) {
       if (!chats.has(chat.id)) chats.set(chat.id, chat);

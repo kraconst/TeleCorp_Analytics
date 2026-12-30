@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { enrichChats, filterChats, mergeMessagesById } from '@/lib/chatFilters';
+import { enrichChats, mergeChatPages, isConfirmedPersonalChat, mergeMessagesById } from '@/lib/chatFilters';
 import type { Account, Chat, Contact, Employee } from '@/types/api';
 
 const account: Account = { id: 1, company_id: 1, employee_id: 2, phone: '', username: '@sales', employee_name: '', telegram_user_id: 1, status: 'active', last_activity_at: null, created_at: '' };
@@ -14,29 +14,15 @@ describe('chat view models', () => {
     expect(item.employee?.name).toBe('Анна');
   });
 
-  it('filters by client and account', () => {
-    const [item] = enrichChats([chat], [contact], [account], [employee]);
-    expect(filterChats([item], { query: 'смир', accountId: 1 })).toHaveLength(1);
-    expect(filterChats([item], { query: 'другой' })).toHaveLength(0);
-    expect(filterChats([item], { accountId: 9 })).toHaveLength(0);
+  it('deduplicates moving chats without replacing the newer page or changing order', () => {
+    const other = { ...chat, id: 8 };
+    expect(mergeChatPages([[chat], [{ ...chat, unread_count: 10 }, other]])).toEqual([chat, other]);
   });
 
-  it('keeps confirmed personal chats in history but excludes them from search', () => {
-    const [item] = enrichChats([chat], [contact], [account], [employee]);
+  it('distinguishes confirmed personal chats from suggestions', () => {
     const tag = { id: 1, company_id: 1, slug: 'личный-чат', name: 'Личный чат', color: 'slate', created_at: '' } as const;
-    item.tags = [{ ...tag, source: 'auto', state: 'suggested' }];
-    expect(filterChats([item], { query: 'смир' })).toHaveLength(1);
-    item.tags = [{ ...tag, source: 'manual', state: 'active' }];
-    expect(filterChats([item], { query: 'смир' })).toHaveLength(0);
-    expect(filterChats([item], {})).toHaveLength(1);
-  });
-
-  it('uses a strict overdue threshold and waits for threshold data', () => {
-    const [item] = enrichChats([chat], [contact], [account], [employee]);
-    const now = new Date('2026-11-25T11:00:00Z');
-    expect(filterChats([item], { unanswered: true }, now)).toHaveLength(0);
-    expect(filterChats([item], { unanswered: true, noReplyThresholdMinutes: 120 }, now)).toHaveLength(0);
-    expect(filterChats([item], { unanswered: true, noReplyThresholdMinutes: 119 }, now)).toHaveLength(1);
+    expect(isConfirmedPersonalChat({ tags: [{ ...tag, source: 'auto', state: 'suggested' }] })).toBe(false);
+    expect(isConfirmedPersonalChat({ tags: [{ ...tag, source: 'manual', state: 'active' }] })).toBe(true);
   });
 
   it('reverses infinite pages into chronological history and deduplicates', () => {

@@ -156,7 +156,11 @@ export const metricCaption = (key: string) =>
 export const sampleLabel = (key: string) => isResponseTime(key) ? 'Количество ответов'
   : key === 'overdue_share' ? 'Рабочие чаты' : metrics[key];
 
-export function validateQuery(query: MetricQuery): string | undefined {
+export function validateQuery(query: MetricQuery, mode: 'preview' | 'history' = 'preview'): string | undefined {
+  if (mode === 'history') {
+    if (!query.threshold) return 'Укажите порог для проверки на истории.';
+    if (hasSnapshot(query)) return 'Для текущего среза нет истории по дням.';
+  }
   if (Object.values(query.filters ?? {}).some((values) => values && values.length > 200)) {
     return 'В одной группе фильтров можно выбрать до 200 значений.';
   }
@@ -188,5 +192,7 @@ export function validateQuery(query: MetricQuery): string | undefined {
   } else if (group === 'alert_type') {
     return 'Для группировки по типам алертов выберите показатель «Количество алертов».';
   }
-  if (group === 'day' && days >= 200) return 'Можно показать до 200 дней. Сократите период или выберите группировку по неделям.';
+  if (mode === 'preview' && group === 'day' && days >= 200) {
+    return 'В предпросмотре доступно до 200 дней. Для сохранения сократите период или выберите группировку по неделям.';
+  }
 }

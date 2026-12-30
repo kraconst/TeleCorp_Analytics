@@ -138,7 +138,9 @@ function AssistantDialog({ owner, companyId }: { owner: string; companyId: numbe
     loadAssistantHistory(owner).length ? 'checking' : 'ready',
   );
   const [draft, setDraft] = useState('');
-  const [historyReset, setHistoryReset] = useState(false);
+  // A reply can depend on sources from earlier turns. After overflow it may
+  // be displayed once, but must never be restored or sent as context.
+  const [transientAnswer, setTransientAnswer] = useState<AssistantExchange | null>(null);
   // The question without an answer yet: it is being processed, or it failed and can be repeated.
   const [current, setCurrent] = useState<{ question: string; error: string | null } | null>(null);
   const request = useRef<AbortController | null>(null);
@@ -158,6 +160,9 @@ function AssistantDialog({ owner, companyId }: { owner: string; companyId: numbe
   const feedItems: { id: number; question: string; exchange?: AssistantExchange }[] = exchanges.map(
     (exchange) => ({ id: exchange.id, question: exchange.question, exchange }),
   );
+  if (transientAnswer) {
+    feedItems.push({ id: transientAnswer.id, question: transientAnswer.question, exchange: transientAnswer });
+  }
   if (current) feedItems.push({ id: nextId, question: current.question });
 
   useEffect(() => () => request.current?.abort(), []);
@@ -188,7 +193,7 @@ function AssistantDialog({ owner, companyId }: { owner: string; companyId: numbe
       feed.current.scrollTop = latest.offsetTop - 16;
     }
     feedShown.current = true;
-  }, [exchanges, current]);
+  }, [exchanges, transientAnswer, current]);
 
   // useMutation is not used here: its cache would keep the dialog after the page is closed.
   const ask = async (question: string) => {
@@ -196,7 +201,7 @@ function AssistantDialog({ owner, companyId }: { owner: string; companyId: numbe
     const controller = new AbortController();
     const generation = assistantHistoryGeneration();
     request.current = controller;
-    setHistoryReset(false);
+    setTransientAnswer(null);
     setCurrent({ question, error: null });
     field.current?.focus();
     try {
@@ -220,13 +225,13 @@ function AssistantDialog({ owner, companyId }: { owner: string; companyId: numbe
       setCurrent(null);
       // The session may have ended before this component is unmounted.
       if (generation !== assistantHistoryGeneration()) return;
-      const next = limitExchanges([...history, { id: nextId, question, answer, chats, degraded, history_truncated }]);
+      const exchange = { id: nextId, question, answer, chats, degraded, history_truncated };
+      const next = limitExchanges([...history, exchange]);
       setExchanges(next);
       if (next.length) saveAssistantHistory(owner, next);
       else {
         clearAssistantHistory();
-        setHistoryReset(true);
-        setDraft((draft) => draft || question);
+        setTransientAnswer(exchange);
       }
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -254,6 +259,7 @@ function AssistantDialog({ owner, companyId }: { owner: string; companyId: numbe
   const clear = () => {
     cancelRequest();
     clearAssistantHistory();
+    setTransientAnswer(null);
     setExchanges([]);
   };
 
@@ -287,8 +293,8 @@ function AssistantDialog({ owner, companyId }: { owner: string; companyId: numbe
 
   return (
     <section className="flex h-full min-h-0 flex-col" aria-label="Диалог с AI-помощником">
-      {historyReset && <p role="status" className="p-4 text-sm text-amber-800">
-        В диалоге слишком много чатов для проверки доступа. История очищена. Повторите вопрос в новом диалоге.
+      {transientAnswer && <p role="status" className="p-4 text-sm text-amber-800">
+        Достигнут лимит чатов. История очищена. Ответ виден до следующего вопроса или ухода со страницы.
       </p>}
       <div
         ref={feed}

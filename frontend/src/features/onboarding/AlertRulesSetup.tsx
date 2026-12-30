@@ -1,20 +1,16 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { ApiError, apiRequest, withCompany } from '@/api/client';
+import { createAlertRule, type AlertRuleFields } from '@/api/alerts';
+import { useAlertRules } from '@/api/hooks';
 import { queryKeys } from '@/api/queryKeys';
 import { Button } from '@/components/ui/Button';
-import { Input } from '@/components/ui/Input';
+import { AlertRuleForm } from '@/features/alerts/AlertRuleForm';
 import { ErrorState, LoadingState } from '@/components/ui/States';
 
-type RuleDraft = { name: string; condition: string };
-type AlertRule = RuleDraft & { id: number; is_active: boolean };
-
-const starterRules: RuleDraft[] = [
-  { name: 'Запрос возврата', condition: 'Клиент просит вернуть деньги за товар или услугу.' },
-  { name: 'Жалоба руководителю', condition: 'Клиент просит связать его с руководителем, чтобы подать жалобу.' },
+const starterRules: AlertRuleFields[] = [
+  { is_active: true, name: 'Запрос возврата', condition: 'Клиент просит вернуть деньги за товар или услугу.' },
+  { is_active: true, name: 'Жалоба руководителю', condition: 'Клиент просит связать его с руководителем, чтобы подать жалобу.' },
 ];
-
-const fieldClass = 'block space-y-2 text-sm font-medium text-stone-700';
 
 export function AlertRulesSetup({ companyId, onNext, continueDisabled }: {
   companyId: number;
@@ -22,44 +18,26 @@ export function AlertRulesSetup({ companyId, onNext, continueDisabled }: {
   continueDisabled: boolean;
 }) {
   const queryClient = useQueryClient();
-  const [name, setName] = useState('');
-  const [condition, setCondition] = useState('');
+  const [formVersion, setFormVersion] = useState(0);
   const [addedFromPreset, setAddedFromPreset] = useState(0);
   const key = queryKeys.alertRules(companyId);
-  const path = withCompany('/alert-rules', companyId);
-  const rules = useQuery({
-    queryKey: key,
-    retry: false,
-    queryFn: async ({ signal }) => {
-      try {
-        return await apiRequest<AlertRule[]>(path, { signal });
-      } catch (error) {
-        if (error instanceof ApiError && error.status === 404) return null;
-        throw error;
-      }
-    },
-  });
+  const rules = useAlertRules(companyId);
   const missingRules = starterRules.filter((preset) => !rules.data?.some(
     (rule) => rule.name.toLowerCase() === preset.name.toLowerCase(),
   ));
   const save = useMutation({
     onMutate: () => setAddedFromPreset(0),
-    mutationFn: async (source: 'custom' | 'preset') => {
-      const drafts = source === 'preset' ? missingRules : [{ name: name.trim(), condition: condition.trim() }];
-      for (const draft of drafts) {
-        await apiRequest(path, { method: 'POST', body: { ...draft, is_active: true } });
+    mutationFn: async (source: AlertRuleFields | 'preset') => {
+      for (const draft of source === 'preset' ? missingRules : [source]) {
+        await createAlertRule(companyId, draft);
         if (source === 'preset') setAddedFromPreset((previous) => previous + 1);
       }
     },
     onSuccess: (_, source) => {
-      if (source === 'custom') {
-        setName('');
-        setCondition('');
-      }
+      if (source !== 'preset') setFormVersion((previous) => previous + 1);
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
   });
-  const validDraft = name.trim().length > 0 && condition.trim().length >= 5;
 
   return (
     <>
@@ -67,7 +45,6 @@ export function AlertRulesSetup({ companyId, onNext, continueDisabled }: {
         <h3 className="text-sm font-medium text-stone-900">Кастомные правила алертов</h3>
         {rules.isPending && <LoadingState label="Загружаем правила…" />}
         {rules.isError && <ErrorState description={rules.error.message} onRetry={() => void rules.refetch()} />}
-        {rules.data === null && <p className="text-sm text-stone-600">Настройка правил пока недоступна на сервере.</p>}
         {rules.data && (
           <>
             {rules.data.length > 0 && (
@@ -84,22 +61,8 @@ export function AlertRulesSetup({ companyId, onNext, continueDisabled }: {
               onClick={() => save.mutate('preset')}>
               {missingRules.length ? 'Добавить готовые правила' : 'Готовые правила добавлены'}
             </Button>
-            <form className="space-y-3" onSubmit={(event) => {
-              event.preventDefault();
-              if (validDraft && !save.isPending) save.mutate('custom');
-            }}>
-              <label className={fieldClass}>
-                Название правила
-                <Input required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} />
-              </label>
-              <label className={fieldClass}>
-                Когда создавать алерт
-                <textarea required minLength={5} maxLength={500} rows={2} value={condition}
-                  onChange={(event) => setCondition(event.target.value)}
-                  className="w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-sm" />
-              </label>
-              <Button type="submit" variant="secondary" size="sm" disabled={!validDraft || save.isPending}>Создать правило</Button>
-            </form>
+            <AlertRuleForm setup key={formVersion} pending={save.isPending || !rules.isSuccess}
+              onSave={(fields) => save.mutate(fields)} />
           </>
         )}
         {save.isError && <ErrorState title="Не удалось сохранить все правила" description={save.error.message} />}

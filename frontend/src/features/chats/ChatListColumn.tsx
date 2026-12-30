@@ -1,5 +1,6 @@
 import { Filter, Search, Timer, UsersRound } from 'lucide-react';
 import { useEffect, useRef } from 'react';
+import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
@@ -53,6 +54,10 @@ export function ChatListColumn({
   isLoading,
   error,
   onRetry,
+  hasMore,
+  loadingMore,
+  moreError,
+  onLoadMore,
   onFiltersChange,
   onSelect,
 }: {
@@ -65,6 +70,10 @@ export function ChatListColumn({
   isLoading: boolean;
   error?: string;
   onRetry: () => void;
+  hasMore: boolean;
+  loadingMore: boolean;
+  moreError?: string;
+  onLoadMore: () => void;
   onFiltersChange: (updates: Record<string, string | number | boolean | undefined>) => void;
   onSelect: (chatId: number) => void;
 }) {
@@ -132,9 +141,6 @@ export function ChatListColumn({
             </label>
           </div>
         </div>
-        {filters.unanswered && thresholdMinutes === undefined && (
-          <p className="text-xs leading-4 text-amber-700">Порог компании ещё не загружен; фильтр применится после загрузки</p>
-        )}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
         {isLoading ? (
@@ -152,8 +158,8 @@ export function ChatListColumn({
             {chats.map((chat) => {
               const selected = filters.chatId === chat.id;
               const statusMeta = getStatusMeta(chatStatusConfig, chat.status, 'Неизвестный статус');
-              const isOverdue = chat.awaiting_reply_since && thresholdMinutes !== undefined &&
-                now.getTime() - new Date(chat.awaiting_reply_since).getTime() > thresholdMinutes * 60_000;
+              const isOverdue = filters.unanswered || (chat.awaiting_reply_since && thresholdMinutes !== undefined &&
+                now.getTime() - new Date(chat.awaiting_reply_since).getTime() > thresholdMinutes * 60_000);
               return (
                 <li key={chat.id} className="min-w-0 max-w-full overflow-hidden">
                   <button
@@ -195,6 +201,12 @@ export function ChatListColumn({
                 </li>
               );
             })}
+            {hasMore && <li className="p-3">
+              {moreError && <p role="alert" className="mb-2 text-xs text-red-700">{moreError}</p>}
+              <Button variant="secondary" className="w-full" disabled={loadingMore} onClick={onLoadMore}>
+                {loadingMore ? 'Загрузка…' : moreError ? 'Повторить загрузку' : 'Показать ещё'}
+              </Button>
+            </li>}
           </ul>
         )}
       </div>

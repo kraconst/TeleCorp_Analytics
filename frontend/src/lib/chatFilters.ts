@@ -1,4 +1,4 @@
-import type { Account, Chat, ChatFilters, ChatListItem, Contact, Employee } from '@/types/api';
+import type { Account, Chat, ChatListItem, Contact, Employee } from '@/types/api';
 
 export function enrichChats(
   chats: Chat[],
@@ -20,24 +20,15 @@ export function enrichChats(
   });
 }
 
-export function filterChats(chats: ChatListItem[], filters: ChatFilters, now = new Date()): ChatListItem[] {
-  const query = filters.query?.trim().toLocaleLowerCase('ru-RU');
-  return chats.filter((chat) => {
-    if (filters.status && chat.status !== filters.status) return false;
-    if (filters.employeeId && chat.account?.employee_id !== filters.employeeId) return false;
-    if (filters.accountId && chat.account_id !== filters.accountId) return false;
-    if (query) {
-      if (isConfirmedPersonalChat(chat)) return false;
-      const haystack = `${chat.contact?.name ?? ''} ${chat.contact?.username ?? ''}`.toLocaleLowerCase('ru-RU');
-      if (!haystack.includes(query)) return false;
+// New activity can shift a chat onto another page. Keep the first (newest) occurrence.
+export function mergeChatPages(pages: Chat[][]): Chat[] {
+  const chats = new Map<number, Chat>();
+  for (const page of pages) {
+    for (const chat of page) {
+      if (!chats.has(chat.id)) chats.set(chat.id, chat);
     }
-    if (filters.unanswered) {
-      if (filters.noReplyThresholdMinutes === undefined || !chat.awaiting_reply_since || isConfirmedPersonalChat(chat)) return false;
-      const waitingMs = now.getTime() - new Date(chat.awaiting_reply_since).getTime();
-      if (waitingMs <= filters.noReplyThresholdMinutes * 60_000) return false;
-    }
-    return true;
-  });
+  }
+  return [...chats.values()];
 }
 
 export const personalChatTagSlug = 'личный-чат';

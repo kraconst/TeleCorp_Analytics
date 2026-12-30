@@ -203,7 +203,6 @@ export interface ChatFilters {
   from?: string;
   to?: string;
   priority?: ChatPriority;
-  noReplyThresholdMinutes?: number;
 }
 
 export interface DateRange {

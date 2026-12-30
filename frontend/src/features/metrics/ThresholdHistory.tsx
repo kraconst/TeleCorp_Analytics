@@ -1,5 +1,7 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { apiRequest, withCompany } from '@/api/client';
+import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
 import { ErrorState, LoadingState } from '@/components/ui/States';
 import { useDevSession } from '@/context/DevSessionContext';
@@ -18,7 +20,15 @@ interface History {
 }
 const number = new Intl.NumberFormat('ru-RU', { maximumSignificantDigits: 15 }).format;
 
-export function ThresholdHistory({ draft: { query, title }, close }: { draft: Draft; close: () => void }) {
+export function ThresholdHistoryButton({ draft }: { draft: Draft }) {
+  const [open, setOpen] = useState(false);
+  return <>
+    <Button size="sm" variant="secondary" onClick={() => setOpen(true)}>Проверить на истории</Button>
+    {open && <ThresholdHistory draft={draft} close={() => setOpen(false)} />}
+  </>;
+}
+
+function ThresholdHistory({ draft: { query, title }, close }: { draft: Draft; close: () => void }) {
   const { session } = useDevSession();
   const company = session.companyId;
   const threshold = query.threshold!;

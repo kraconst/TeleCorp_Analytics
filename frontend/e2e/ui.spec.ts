@@ -178,7 +178,8 @@ async function mockBackend(page: Page, options: {
     if (path === '/chats') {
       const status = url.searchParams.get('status');
       const employeeId = Number(url.searchParams.get('employee_id') ?? 0);
-      const filtered = chats.filter((chat) => (!status || chat.status === status) && (!employeeId || accounts.find((account) => account.id === chat.account_id)?.employee_id === employeeId));
+      const unanswered = url.searchParams.get('unanswered') === 'true';
+      const filtered = chats.filter((chat) => (!unanswered || chat.awaiting_reply_since) && (!status || chat.status === status) && (!employeeId || accounts.find((account) => account.id === chat.account_id)?.employee_id === employeeId));
       return fulfill(route, filtered);
     }
     return fulfill(route, { error: `Not mocked: ${request.method()} ${path}` }, 404);
@@ -365,18 +366,64 @@ test('dashboard distinguishes two custom alerts for the same client', async ({ p
   }
 });
 
+test('overdue filter trusts the server even if the browser clock is behind', async ({ page }) => {
+  const { chats } = await mockBackend(page);
+  chats[0].awaiting_reply_since = new Date(Date.now() + 300_000).toISOString();
+  await page.route('**/api/companies/1*', (route) => fulfill(route, { error: 'unavailable' }, 404));
+  await page.goto('/chats?unanswered=true');
+  const list = page.getByRole('region', { name: 'Список чатов' });
+  await expect(list.getByText('Алексей Смирнов', { exact: true })).toBeVisible();
+  await expect(list.getByText('Марина Белова', { exact: true })).toHaveCount(0);
+  await expect(list.getByText(/Клиент ждёт ответа/)).toHaveClass(/text-red-700/);
+  await expect(list.getByText(/фильтр применится/)).toHaveCount(0);
+});
+
+test('personal chat details load the full directory only on explicit request', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { chats } = await mockBackend(page);
+  Object.assign(chats[0], { tags: [{ id: 5, name: 'Личный чат', slug: 'личный-чат', source: 'manual', state: 'active', color: 'red' }] });
+  const rows = Array.from({ length: 101 }, (_, i) => ({ ...(i === 0 || i === 100 ? chats[0] : chats[1]), id: i + 1 }));
+  const offsets: number[] = [];
+  await page.route('**/api/chats?*', (route) => {
+    const offset = Number(new URL(route.request().url()).searchParams.get('offset'));
+    offsets.push(offset);
+    return fulfill(route, rows.slice(offset, offset + 100));
+  });
+  await page.goto('/chats?chat_id=1');
+  const related = page.getByRole('button', { name: 'Другие чаты этого клиента' });
+  await expect(related).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Показать ещё', exact: true })).toBeVisible();
+  expect(offsets).toEqual([0]);
+  await related.click();
+  await expect(page.getByRole('link', { name: /Чат #101/ })).toBeVisible();
+  expect(offsets).toContain(100);
+});
+
 test('list, kanban and dashboard include chats beyond the first hundred', async ({ page }) => {
   const { chats } = await mockBackend(page);
   const rows = Array.from({ length: 101 }, (_, i) => ({
     ...(i === 100 ? chats[1] : chats[0]), id: i + 1,
   }));
+  const offsets: number[] = [];
   await page.route('**/api/chats?*', (route) => {
     const params = new URL(route.request().url()).searchParams;
     const offset = Number(params.get('offset') ?? 0);
+    offsets.push(offset);
     return fulfill(route, rows.slice(offset, offset + Number(params.get('limit') ?? 50)));
   });
   await page.goto('/chats');
+  const more = page.getByRole('button', { name: 'Показать ещё', exact: true });
+  await expect(more).toBeVisible();
+  expect(offsets).toEqual([0]);
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'CSV', exact: true }).click();
+  const csv = await (await download).createReadStream();
+  let contents = '';
+  for await (const chunk of csv) contents += chunk.toString();
+  expect(contents).toContain('Марина Белова');
+  await more.click();
   await expect(page.getByText('101 чат', { exact: true })).toBeVisible();
+  await expect(more).toHaveCount(0);
   await page.getByRole('button', { name: 'Канбан', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Открыть чат с Марина Белова' })).toBeVisible();
   await page.goto('/dashboard');

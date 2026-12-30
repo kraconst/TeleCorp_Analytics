@@ -6,6 +6,7 @@ import { Dialog } from '@/components/ui/Dialog';
 import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import { ErrorState, LoadingState } from '@/components/ui/States';
+import { ThresholdHistoryButton } from './ThresholdHistory';
 import { FormulaEditor } from './FormulaEditor';
 import { filterGroups } from './filters';
 import { MetricResult, type FilterOptions } from './MetricResult';
@@ -200,7 +201,7 @@ export function WidgetEditor({ initial, company, options, onClose, onSaved }: {
               <p className="text-xs text-stone-500">
                 {isResponseTime(query.metric) && 'Выборка — число измеренных ответов. Время указывайте в секундах. '}
                 {query.metric === 'overdue_share' && 'Выборка — число рабочих чатов. Порог указывайте в процентах. '}
-                {!snapshot && 'После расчёта можно проверить порог без отправки уведомлений.'}
+                {!snapshot && 'Проверка порога на истории доступна за период до 366 дней. Уведомления не отправляются.'}
               </p>
               <label className="flex items-center gap-2">
                 <input type="checkbox" checked={!!threshold.notify}
@@ -224,7 +225,8 @@ export function WidgetEditor({ initial, company, options, onClose, onSaved }: {
               {ready ? <MetricResult draft={draft} result={preview.data} options={options} />
                 : preview.fetchStatus !== 'idle' ? <LoadingState label="Выполняем расчёт…" />
                 : calculated === query && preview.isError ? <ErrorState description={preview.error.message} />
-                : <p className="py-6 text-center text-sm text-stone-500">Нажмите «Рассчитать», чтобы проверить результат перед сохранением.</p>}
+                : <p className="py-6 text-center text-sm text-stone-500">{error ? 'Предпросмотр недоступен с выбранными параметрами.' : 'Нажмите «Рассчитать», чтобы проверить результат перед сохранением.'}</p>}
+              {!ready && !preview.isFetching && !validateQuery(query, 'history') && <ThresholdHistoryButton draft={draft} />}
             </div>
             {save.isError && <ErrorState title="Не удалось сохранить виджет" description={save.error.message} />}
             {!draft.title.trim() && ready && <p className="text-xs text-stone-600">Введите название виджета.</p>}

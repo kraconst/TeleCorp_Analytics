@@ -1,4 +1,4 @@
-import { apiRequest, withCompany } from './client';
+import { ApiError, apiRequest, withCompany } from './client';
 import type { Alert, AlertResolvedFilter, AlertRule, AlertType } from '@/types/api';
 import type { DevSession } from '@/context/DevSessionContext';
 
@@ -37,8 +37,16 @@ export const resolveAlert = (companyId: number, alertId: number, signal?: AbortS
 
 export type AlertRuleFields = Pick<AlertRule, 'name' | 'condition' | 'is_active'>;
 
-export const listAlertRules = (companyId: number, signal?: AbortSignal) =>
-  apiRequest<AlertRule[]>(withCompany('/alert-rules', companyId), { signal });
+export async function listAlertRules(companyId: number, signal?: AbortSignal) {
+  try {
+    return (await apiRequest<AlertRule[] | null>(withCompany('/alert-rules', companyId), { signal })) ?? [];
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) {
+      throw new ApiError(404, 'Настройка правил пока недоступна на сервере.');
+    }
+    throw error;
+  }
+}
 
 export const createAlertRule = (companyId: number, body: AlertRuleFields) =>
   apiRequest<AlertRule>(withCompany('/alert-rules', companyId), { method: 'POST', body });

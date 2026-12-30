@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { ApiError } from './client';
 import { queryKeys } from './queryKeys';
 import { getAccountRatings, getDashboard } from './analytics';
@@ -7,7 +7,7 @@ import { listAlertRules, listAlerts, type AlertQueryFilters } from './alerts';
 import { getCompany } from './company';
 import { listContacts } from './contacts';
 import { listEmployees } from './employees';
-import { getChat, getChatAnalytics, listChats, type ServerChatFilters } from './chats';
+import { CHAT_PAGE_SIZE, getChat, getChatAnalytics, listChats, loadChatPage, type ServerChatFilters } from './chats';
 import { listTags } from './tags';
 import { listTokens } from './tokens';
 import { listUsers } from './users';
@@ -65,6 +65,17 @@ export function useCompany(companyId: number, enabled = true) {
     queryFn: ({ signal }) => getCompany(companyId, signal),
     enabled: enabled && companyId > 0,
     staleTime: 300_000,
+    retry: retryQuery,
+  });
+}
+
+export function useChatPages(companyId: number, filters: ServerChatFilters, enabled: boolean) {
+  return useInfiniteQuery({
+    queryKey: [...queryKeys.chats(companyId, filters), 'pages'],
+    initialPageParam: 0,
+    queryFn: ({ pageParam, signal }) => loadChatPage(companyId, filters, pageParam, signal),
+    getNextPageParam: (last, pages) => last.length === CHAT_PAGE_SIZE ? pages.length * CHAT_PAGE_SIZE : undefined,
+    enabled: enabled && companyId > 0,
     retry: retryQuery,
   });
 }

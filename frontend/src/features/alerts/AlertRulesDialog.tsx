@@ -1,56 +1,14 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Settings2 } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useState } from 'react';
 import { createAlertRule, deleteAlertRule, updateAlertRule, type AlertRuleFields } from '@/api/alerts';
 import { useAlertRules } from '@/api/hooks';
 import { queryKeys } from '@/api/queryKeys';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
-import { Input, Textarea } from '@/components/ui/Input';
 import { ErrorState, LoadingState } from '@/components/ui/States';
-import type { AlertRule } from '@/types/api';
-
-function RuleForm({ rule, pending, onSave, onCancel }: {
-  rule?: AlertRule;
-  pending: boolean;
-  onSave: (fields: AlertRuleFields) => void;
-  onCancel?: () => void;
-}) {
-  const [name, setName] = useState(rule?.name ?? '');
-  const [condition, setCondition] = useState(rule?.condition ?? '');
-  const [active, setActive] = useState(rule?.is_active ?? true);
-  const canSave = name.trim().length > 0 && condition.trim().length >= 5;
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (canSave && !pending) onSave({ name: name.trim(), condition: condition.trim(), is_active: active });
-  };
-
-  return (
-    <form className="space-y-3" onSubmit={submit}>
-      <label className="grid gap-1 text-xs font-medium text-stone-600">
-        {rule ? 'Новое название правила' : 'Название правила'}
-        <Input value={name} maxLength={80} required onChange={(event) => setName(event.target.value)} />
-      </label>
-      <label className="grid gap-1 text-xs font-medium text-stone-600">
-        {rule ? 'Новое условие срабатывания' : 'Условие срабатывания'}
-        <Textarea value={condition} minLength={5} maxLength={500} required rows={3} onChange={(event) => setCondition(event.target.value)} />
-      </label>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <label className="flex items-center gap-2 text-sm text-stone-700">
-          <input type="checkbox" checked={active} onChange={(event) => setActive(event.target.checked)} />
-          {rule ? 'Правило активно' : 'Включить после создания'}
-        </label>
-        <div className="flex gap-2">
-          {onCancel && <Button size="sm" variant="ghost" onClick={onCancel} disabled={pending}>Отмена</Button>}
-          <Button type="submit" size="sm" disabled={!canSave || pending}>
-            {rule ? 'Сохранить правило' : 'Создать правило'}
-          </Button>
-        </div>
-      </div>
-    </form>
-  );
-}
+import { AlertRuleForm } from './AlertRuleForm';
 
 type RuleAction =
   | { kind: 'create'; fields: AlertRuleFields }
@@ -88,7 +46,7 @@ function AlertRules({ companyId }: { companyId: number }) {
 
   return (
     <div className="space-y-4 p-5">
-      <RuleForm key={formVersion} pending={change.isPending} onSave={(fields) => change.mutate({ kind: 'create', fields })} />
+      <AlertRuleForm key={formVersion} pending={change.isPending || !rules.isSuccess} onSave={(fields) => change.mutate({ kind: 'create', fields })} />
       {change.isError && !errorRuleId && <ErrorState description={change.error.message} />}
       {rules.isLoading ? <LoadingState /> : rules.isError ? (
         <ErrorState description={rules.error.message} onRetry={() => void rules.refetch()} />
@@ -112,7 +70,7 @@ function AlertRules({ companyId }: { companyId: number }) {
                 </Button>
                 <Button size="sm" variant="ghost" disabled={change.isPending} onClick={() => { cancel(); setConfirmDelete(rule.id); }}>Удалить</Button>
               </div>
-              {editing === rule.id && <RuleForm rule={rule} pending={change.isPending} onCancel={cancel} onSave={(fields) => change.mutate({ kind: 'update', id: rule.id, fields })} />}
+              {editing === rule.id && <AlertRuleForm rule={rule} pending={change.isPending} onCancel={cancel} onSave={(fields) => change.mutate({ kind: 'update', id: rule.id, fields })} />}
               {confirmDelete === rule.id && (
                 <div className="space-y-2 rounded-lg border border-red-200 bg-red-50 p-3">
                   <p className="text-xs text-red-800">Удалить правило? Уже созданные алерты останутся в очереди и архиве.</p>

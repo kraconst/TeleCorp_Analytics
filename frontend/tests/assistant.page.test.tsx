@@ -7,7 +7,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { clearAuthToken } from '@/api/client';
 import { DevSessionProvider, useDevSession } from '@/context/DevSessionContext';
 import { AssistantPage } from '@/features/assistant/AssistantPage';
-import { ASSISTANT_HISTORY_STORAGE_KEY, clearAssistantHistory } from '@/features/assistant/history';
+import {
+  ASSISTANT_HISTORY_STORAGE_KEY,
+  MAX_HISTORY_SOURCES,
+  clearAssistantHistory,
+  saveAssistantHistory,
+} from '@/features/assistant/history';
 import { chatStatusConfig } from '@/lib/statusConfig';
 import type { AssistantAnswer, AssistantQueryRequest, AuthUser } from '@/types/api';
 import { server } from './server';
@@ -149,6 +154,50 @@ describe('AssistantPage', () => {
     expect(stored()).not.toContain('Скрытый вопрос');
     await userEvent.type(field(), 'Новый вопрос{Enter}');
     await waitFor(() => expect(bodies[1]?.history).toEqual([]));
+  });
+
+  it('displays the 101st source once without storing, resubmitting or replaying its answer', async () => {
+    const ids = Array.from({ length: MAX_HISTORY_SOURCES }, (_, i) => i + 1);
+    saveAssistantHistory('dev:1', [{
+      id: 0, question: 'Первый вопрос', answer: 'Прежний ответ', chats: [],
+      inheritedChatIds: ids, degraded: false, history_truncated: false,
+    }]);
+    const bodies = mockAnswer({ chats: [{ ...answer.chats[0], id: MAX_HISTORY_SOURCES + 1 }] });
+    renderPage();
+    await screen.findByText('Прежний ответ');
+    await userEvent.type(field(), 'Продолжение{Enter}');
+    expect(await screen.findByText(answer.answer)).toBeVisible();
+    expect(screen.getByRole('link', { name: /Марина Белова/ })).toBeVisible();
+    expect(screen.getByRole('status')).toHaveTextContent('История очищена');
+    expect(screen.queryByText('Прежний ответ')).not.toBeInTheDocument();
+    expect(field()).toHaveValue('');
+    expect(stored()).toBeNull();
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0].history).toHaveLength(2);
+
+    const next = mockAnswer({ answer: 'С чистого листа', chats: [] });
+    await userEvent.type(field(), 'Новый вопрос{Enter}');
+    await screen.findByText('С чистого листа');
+    expect(next).toEqual([{ question: 'Новый вопрос', history: [] }]);
+    expect(screen.queryByText(answer.answer)).not.toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(stored()).not.toContain('Продолжение');
+  });
+
+  it('drops inherited history when access is revoked before the next question', async () => {
+    saveAssistantHistory('dev:1', [{
+      id: 0, question: 'Закрытый вопрос', answer: 'Закрытый ответ', chats: [],
+      inheritedChatIds: [17], degraded: false, history_truncated: false,
+    }]);
+    const bodies = mockAnswer();
+    renderPage();
+    await screen.findByText('Закрытый ответ');
+    server.use(http.get('*/api/chats/17', () => HttpResponse.json({}, { status: 403 })));
+    await userEvent.type(field(), 'Рабочий вопрос{Enter}');
+    await screen.findByText(answer.answer);
+    expect(bodies).toEqual([{ question: 'Рабочий вопрос', history: [] }]);
+    expect(screen.queryByText('Закрытый ответ')).not.toBeInTheDocument();
+    expect(stored()).not.toContain('Закрытый ответ');
   });
 
   it('warns about fallback search and truncated history', async () => {

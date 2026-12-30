@@ -8,7 +8,8 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 import { z } from 'zod';
 import { generateChatSummary, upsertChatSummary, type SummaryInput } from '@/api/chats';
 import { ApiError } from '@/api/client';
-import { useChat, useChatAnalytics } from '@/api/hooks';
+import { useDevSession } from '@/context/DevSessionContext';
+import { useAccounts, useChat, useChatAnalytics, useChats, useEmployees } from '@/api/hooks';
 import { queryKeys } from '@/api/queryKeys';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { Badge } from '@/components/ui/Badge';
@@ -17,7 +18,7 @@ import { Input, Textarea } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import { ErrorState, LoadingState } from '@/components/ui/States';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs';
-import { contactDisplayName, isConfirmedPersonalChat } from '@/lib/chatFilters';
+import { enrichChats, contactDisplayName, isConfirmedPersonalChat } from '@/lib/chatFilters';
 import { displayUsername, formatDateTime, formatDuration, formatNumber } from '@/lib/formatters';
 import { getStatusMeta, riskConfig } from '@/lib/statusConfig';
 import type { ChatDetails, ChatListItem, ChatSummary } from '@/types/api';
@@ -172,9 +173,18 @@ function SummaryTab({ companyId, chat }: { companyId: number; chat: ChatDetails 
   );
 }
 
-function ContactAnalyticsTab({ companyId, chat, allChats, personal }: { companyId: number; chat: ChatDetails; allChats: ChatListItem[]; personal: boolean }) {
+function ContactAnalyticsTab({ companyId, chat, employeeId, personal }: { companyId: number; chat: ChatDetails; employeeId?: number; personal: boolean }) {
   const analytics = useChatAnalytics(companyId, personal ? undefined : chat.id);
-  const parallelChats = allChats.filter((item) => item.contact_id === chat.contact_id && item.id !== chat.id);
+  const { session, isAuthenticated } = useDevSession();
+  const accounts = useAccounts(companyId);
+  const employees = useEmployees(companyId, !isAuthenticated || session.role === 'owner');
+  // There is no contact_id filter on GET /chats. Fetch the full directory only on demand.
+  const [showRelated, setShowRelated] = useState(false);
+  const related = useChats(companyId, { employeeId }, showRelated);
+  const parallelChats = enrichChats(
+    (showRelated ? related.data ?? [] : []).filter((item) => item.contact_id === chat.contact_id && item.id !== chat.id),
+    [], accounts.data ?? [], employees.data ?? [],
+  );
   const contact = chat.contact;
   return (
     <div className="space-y-5">
@@ -188,6 +198,10 @@ function ContactAnalyticsTab({ companyId, chat, allChats, personal }: { companyI
           </dl>
         </div>
       </section>
+      {!showRelated && <Button variant="secondary" size="sm" onClick={() => setShowRelated(true)}>Другие чаты этого клиента</Button>}
+      {showRelated && related.isLoading && <LoadingState />}
+      {showRelated && related.isSuccess && !parallelChats.length && <p className="text-xs text-stone-500">Других чатов этого клиента нет</p>}
+      {showRelated && related.isError && <ErrorState title="Не удалось загрузить связанные чаты" description={related.error.message} onRetry={() => void related.refetch()} />}
       {parallelChats.length > 0 && (
         <section className="rounded-lg border border-amber-200 bg-amber-50 p-3">
           <h3 className="text-xs font-medium text-amber-900">Другие чаты этого клиента</h3>
@@ -237,7 +251,7 @@ function ContactAnalyticsTab({ companyId, chat, allChats, personal }: { companyI
   );
 }
 
-export function ChatRightPanel({ companyId, chatId, allChats }: { companyId: number; chatId?: number; allChats: ChatListItem[] }) {
+export function ChatRightPanel({ companyId, chatId, item, employeeId }: { companyId: number; chatId?: number; item?: ChatListItem; employeeId?: number }) {
   const chatQuery = useChat(companyId, chatId);
   if (!chatId) return <div className="p-5 text-sm text-stone-500">Выберите чат, чтобы увидеть детали</div>;
   if (chatQuery.isLoading) return <LoadingState className="h-full" />;
@@ -247,7 +261,7 @@ export function ChatRightPanel({ companyId, chatId, allChats }: { companyId: num
   if (!chatQuery.data || (chatQuery.isError && !temporaryError)) {
     return <ErrorState className="m-4" description={error?.message ?? 'Чат не найден'} onRetry={() => void chatQuery.refetch()} />;
   }
-  const selectedName = chatQuery.data.contact?.name || allChats.find((item) => item.id === chatId)?.contact?.name || contactDisplayName({ contact: null, contact_id: chatQuery.data.contact_id });
+  const selectedName = chatQuery.data.contact?.name || item?.contact?.name || contactDisplayName({ contact: null, contact_id: chatQuery.data.contact_id });
   const personal = isConfirmedPersonalChat(chatQuery.data);
   return (
     <Tabs key={`${chatId}-${personal}`} defaultValue={personal ? 'analytics' : 'summary'} className="flex h-full min-h-0 min-w-0 flex-col">
@@ -264,7 +278,7 @@ export function ChatRightPanel({ companyId, chatId, allChats }: { companyId: num
         )}
         <ChatTagEditor key={chatId} companyId={companyId} chatId={chatId} assigned={chatQuery.data.tags ?? []} />
         {!personal && <TabsContent value="summary"><SummaryTab companyId={companyId} chat={chatQuery.data} /></TabsContent>}
-        <TabsContent value="analytics"><ContactAnalyticsTab companyId={companyId} chat={chatQuery.data} allChats={allChats} personal={personal} /></TabsContent>
+        <TabsContent value="analytics"><ContactAnalyticsTab companyId={companyId} chat={chatQuery.data} employeeId={employeeId} personal={personal} /></TabsContent>
       </div>
     </Tabs>
   );

@@ -9,7 +9,7 @@ import { filterGroups, type FilterOptions } from './filters';
 import { MetricChats, type Detail } from './MetricChats';
 import { dateRange, headings, metricPeriod, periodRows } from './periods';
 import { groupNotes, hasSnapshot, isResponseTime, metricCaption, metrics, operators, sampleLabel, sampleMetric, unitSuffix, unavailableReason, type Draft, type Preview } from './widgets';
-import { ThresholdHistory } from './ThresholdHistory';
+import { ThresholdHistoryButton } from './ThresholdHistory';
 
 const formatNumber = new Intl.NumberFormat('ru-RU', { maximumSignificantDigits: 15 }).format;
 const signed = new Intl.NumberFormat('ru-RU', { maximumSignificantDigits: 8, signDisplay: 'exceptZero' }).format;
@@ -23,7 +23,6 @@ export function MetricResult({ draft, result, options }: { draft: Draft; result:
   const { total, unit, comparison, operands, threshold_triggered: triggered } = result;
   const group = query.group_by ?? 'none';
   const [detail, setDetail] = useState<Detail>();
-  const [history, setHistory] = useState(false);
   const { current, prior, rows } = periodRows(query, result);
   const heading = headings[group];
   const keys = Object.keys({ ...operands, ...comparison?.operands });
@@ -123,10 +122,7 @@ export function MetricResult({ draft, result, options }: { draft: Draft; result:
           {query.threshold.min_sample !== undefined && <p>{sampleLabel(sampleMetric(query)!)} · {result.sample_size ?? '—'} (минимум {query.threshold.min_sample})</p>}
           {hasSnapshot(query)
             ? <p>Для текущего среза нет истории по дням.</p>
-            : <>
-              <Button size="sm" variant="secondary" onClick={() => setHistory(true)}>Проверить на истории</Button>
-              {history && <ThresholdHistory draft={draft} close={() => setHistory(false)} />}
-            </>}
+            : <ThresholdHistoryButton draft={draft} />}
         </div>
       )}
       {groupNotes[group] && <p className="text-xs text-stone-500">{groupNotes[group]}</p>}

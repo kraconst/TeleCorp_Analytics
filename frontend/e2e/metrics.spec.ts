@@ -89,6 +89,42 @@ test('owner switches between maximum delay and current chat metrics', async ({ p
   await expect(editor.getByRole('button', { name: 'Проверить на истории' })).toHaveCount(0);
 });
 
+test('daily history supports 366 days without enabling an oversized preview or save', async ({ page }) => {
+  const backend = await metricsBackend(page, 'owner');
+  await page.route('**/analytics/metrics/history*', (route) => route.fulfill({ json: {
+    triggered_days: 0, evaluated_days: 366, insufficient_days: 0, missing_days: 0, days: [],
+  } }));
+  await page.goto('/metrics');
+  await page.getByRole('button', { name: 'Среднее время ответа' }).click();
+  const editor = page.getByRole('dialog', { name: 'Новый виджет' });
+  await editor.getByLabel('Группировка', { exact: true }).selectOption('day');
+  await editor.getByLabel('Начало периода').fill('2024-01-01');
+  await editor.getByLabel('Конец периода').fill('2024-12-31');
+  await editor.getByLabel('Проверить порог').check();
+  await editor.getByLabel('Сравнить с предыдущим периодом').check();
+  const calculate = editor.getByRole('button', { name: 'Рассчитать' });
+  const save = editor.getByRole('button', { name: 'Сохранить' });
+  const history = editor.getByRole('button', { name: 'Проверить на истории' });
+  await expect(calculate).toBeDisabled();
+  await expect(save).toBeDisabled();
+  const request = page.waitForRequest('**/analytics/metrics/history*');
+  await history.click();
+  expect((await request).postDataJSON()).toMatchObject({
+    group_by: 'day', from: '2024-01-01', to: '2024-12-31', compare_previous: false,
+  });
+  const dialog = page.getByRole('dialog', { name: 'Проверка порога по дням' });
+  await expect(dialog.getByText('Проверено дней')).toContainText('366');
+  await dialog.getByRole('button', { name: 'Закрыть' }).click();
+  await expect(save).toBeDisabled();
+  expect(backend.requests).not.toContain('POST /analytics/metrics/query');
+  await editor.getByLabel('Конец периода').fill('2025-01-01');
+  await expect(history).toHaveCount(0);
+  await expect(calculate).toBeDisabled();
+  await editor.getByLabel('Конец периода').fill('2024-07-18');
+  await expect(calculate).toBeEnabled();
+  await expect(save).toBeDisabled();
+});
+
 test('owner checks daily threshold with a minimum sample and restores it on the saved widget', async ({ page }) => {
   const backend = await metricsBackend(page, 'owner');
   const threshold = { op: 'gt', value: 3600, min_sample: 10, notify: true };

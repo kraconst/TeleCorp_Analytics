@@ -8,6 +8,23 @@ const query: MetricQuery = {
   threshold: { op: 'gt', value: 0.8, min_sample: 10 },
 };
 
+it.each([
+  [200, '2024-07-18', true, true],
+  [201, '2024-07-19', false, true],
+  [366, '2024-12-31', false, true],
+  [367, '2025-01-01', false, false],
+] as const)('validates %i inclusive daily dates separately for preview and history', (_, to, preview, history) => {
+  const daily: MetricQuery = { ...query, group_by: 'day', from: '2024-01-01', to };
+  expect(!validateQuery(daily)).toBe(preview);
+  expect(!validateQuery(daily, 'history')).toBe(history);
+});
+
+it('requires a valid threshold and historical metric for an independent history check', () => {
+  expect(validateQuery({ ...query, threshold: undefined }, 'history')).toMatch(/порог/);
+  expect(validateQuery({ ...query, threshold: { op: 'gt', value: NaN } }, 'history')).toMatch(/значение порога/);
+  expect(validateQuery({ ...query, formula: undefined, metric: 'total_chats' }, 'history')).toMatch(/текущего среза/);
+});
+
 it('keeps maximum response time comparable and blocks snapshots inside formulas', () => {
   expect(sampleLabel('max_response_time')).toBe('Количество ответов');
   expect(validateQuery({ ...query, formula: undefined, metric: 'max_response_time', compare_previous: true, group_by: 'week' })).toBeUndefined();

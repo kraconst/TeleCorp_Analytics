@@ -1,5 +1,6 @@
 import { Columns3, Download, List, RotateCcw } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useToast } from '@/components/feedback/ToastProvider';
 import { Button } from '@/components/ui/Button';
 import { downloadCsv } from '@/lib/csv';
 import { displayUsername, formatDateTime } from '@/lib/formatters';
@@ -13,6 +14,8 @@ const chatPlural = new Intl.PluralRules('ru');
 export function ChatsToolbar({
   view,
   chats,
+  hasMore,
+  loadAll,
   hasFilters,
   onViewChange,
   onReset,
@@ -20,17 +23,38 @@ export function ChatsToolbar({
 }: {
   view: ChatView;
   chats: ChatListItem[];
+  hasMore: boolean;
+  loadAll: (signal: AbortSignal) => Promise<ChatListItem[]>;
   hasFilters: boolean;
   onViewChange: (view: ChatView) => void;
   onReset: () => void;
   tagControls: ReactNode;
 }) {
   const countForm = chatPlural.select(chats.length);
-  const exportChats = () => {
+  const { showToast } = useToast();
+  const [exporting, setExporting] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+
+  const exportChats = async () => {
+    const controller = new AbortController();
+    request.current = controller;
+    setExporting(true);
+    try {
+      const rows = hasMore ? await loadAll(controller.signal) : chats;
+      if (!controller.signal.aborted) saveCsv(rows);
+    } catch {
+      if (!controller.signal.aborted) showToast('Не удалось выгрузить чаты. Повторите попытку.', 'error');
+    } finally {
+      if (!controller.signal.aborted) setExporting(false);
+    }
+  };
+
+  const saveCsv = (rows: ChatListItem[]) => {
     downloadCsv(
       'telecorp-chats.csv',
       ['ID чата', 'Клиент', 'Username', 'Менеджер', 'Аккаунт', 'Статус', 'Источник', 'Приоритет', 'Непрочитано', 'Последнее сообщение', 'Ожидает ответа с'],
-      chats.map((chat) => [
+      rows.map((chat) => [
         chat.id,
         contactDisplayName(chat),
         chat.contact?.username,
@@ -58,14 +82,14 @@ export function ChatsToolbar({
           </Button>
         </div>
         <span className="hidden text-xs tabular-nums text-stone-500 sm:inline">
-          {chats.length} {countForm === 'one' ? 'чат' : countForm === 'few' ? 'чата' : 'чатов'}
+          {hasMore && 'Загружено: '}{chats.length} {countForm === 'one' ? 'чат' : countForm === 'few' ? 'чата' : 'чатов'}
         </span>
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {hasFilters && <Button variant="ghost" size="sm" onClick={onReset}><RotateCcw className="size-4" /> Сбросить</Button>}
         {tagControls}
-        <Button variant="secondary" size="sm" onClick={exportChats} disabled={chats.length === 0}>
-          <Download className="size-4" /> CSV
+        <Button variant="secondary" size="sm" onClick={exportChats} disabled={exporting || chats.length === 0}>
+          <Download className="size-4" /> {exporting ? 'Выгрузка…' : 'CSV'}
         </Button>
       </div>
     </div>
