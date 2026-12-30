@@ -1,4 +1,3 @@
-import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
@@ -7,278 +6,30 @@ import {
   Link2,
   Plus,
   RefreshCw,
-  Send,
   Unplug,
   UserRoundCog,
   WalletCards,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { useForm } from 'react-hook-form';
 import { Link, useSearchParams } from 'react-router-dom';
-import { z } from 'zod';
-import {
-  assignAccount,
-  createAccount,
-  disconnectAccount,
-  syncAccount,
-} from '@/api/accounts';
+import { syncAccount } from '@/api/accounts';
 import { ApiError } from '@/api/client';
 import { useAccounts, useEmployees } from '@/api/hooks';
 import { queryKeys } from '@/api/queryKeys';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
-import { Dialog } from '@/components/ui/Dialog';
-import { Input } from '@/components/ui/Input';
-import { Select } from '@/components/ui/Select';
 import { EmptyState, ErrorState, Skeleton } from '@/components/ui/States';
 import { useDevSession } from '@/context/DevSessionContext';
 import { FirstImportStep, firstImportQuery, useFirstImport } from '@/features/onboarding/firstImport';
 import { displayUsername, formatRelativeTime } from '@/lib/formatters';
 import { accountStatusConfig, getStatusMeta } from '@/lib/statusConfig';
-import type { Account, Employee, SyncResult } from '@/types/api';
+import type { Account, SyncResult } from '@/types/api';
 import { AccountConnectDialog } from './AccountConnectDialog';
 import { AccountMetricsDialog } from './AccountMetricsDialog';
-
-const accountSchema = z.object({
-  phone: z.string().trim().min(5, 'Введите номер телефона').max(32),
-  username: z.string().trim().max(64),
-  employee_id: z.number().int().positive('Выберите сотрудника'),
-});
-type AccountFormValues = z.infer<typeof accountSchema>;
-
-function CreateAccountDialog({
-  companyId,
-  employees,
-  open,
-  onOpenChange,
-  onCreated,
-}: {
-  companyId: number;
-  employees: Employee[];
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  onCreated: (account: Account) => void;
-}) {
-  const queryClient = useQueryClient();
-  const { showToast } = useToast();
-  const activeEmployees = employees.filter((employee) => employee.is_active);
-  const {
-    register,
-    handleSubmit,
-    reset,
-    formState: { errors },
-  } = useForm<AccountFormValues>({
-    resolver: zodResolver(accountSchema),
-    defaultValues: { phone: '', username: '', employee_id: activeEmployees[0]?.id ?? 0 },
-  });
-  const mutation = useMutation({
-    mutationFn: (values: AccountFormValues) => createAccount(companyId, values),
-    onSuccess: (account) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.accounts(companyId) });
-      showToast('Запись аккаунта создана');
-      onOpenChange(false);
-      reset({ phone: '', username: '', employee_id: activeEmployees[0]?.id ?? 0 });
-      onCreated(account);
-    },
-  });
-  const changeOpen = (value: boolean) => {
-    onOpenChange(value);
-    if (!value) {
-      reset({ phone: '', username: '', employee_id: activeEmployees[0]?.id ?? 0 });
-      mutation.reset();
-    }
-  };
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={changeOpen}
-      title="Добавить Telegram-аккаунт"
-      description="Создайте запись и назначьте активного ответственного"
-    >
-      <form
-        className="space-y-4 p-5"
-        onSubmit={handleSubmit((values) => mutation.mutate(values))}
-      >
-        <label className="block text-xs font-medium text-stone-600">
-          Номер телефона
-          <Input
-            className="mt-2"
-            placeholder="+7 999 123-45-67"
-            autoComplete="tel"
-            {...register('phone')}
-          />
-          {errors.phone && (
-            <span className="mt-1 block text-red-600">{errors.phone.message}</span>
-          )}
-        </label>
-        <label className="block text-xs font-medium text-stone-600">
-          Username <span className="font-normal text-stone-500">(необязательно)</span>
-          <Input className="mt-2" placeholder="@sales_anna" {...register('username')} />
-        </label>
-        <label className="block text-xs font-medium text-stone-600">
-          Ответственный
-          <Select
-            className="mt-2 w-full"
-            {...register('employee_id', { valueAsNumber: true })}
-          >
-            <option value={0} disabled>
-              Выберите сотрудника
-            </option>
-            {activeEmployees.map((employee) => (
-              <option key={employee.id} value={employee.id}>
-                {employee.name} · {employee.position}
-              </option>
-            ))}
-          </Select>
-          {errors.employee_id && (
-            <span className="mt-1 block text-red-600">{errors.employee_id.message}</span>
-          )}
-        </label>
-        <div className="rounded-lg bg-blue-50 p-3 text-xs leading-5 text-blue-800">
-          <Send className="mr-2 inline size-4" />
-          После создания откроется мастер подключения Telegram (код по телефону или QR-ссылка).
-        </div>
-        {mutation.isError && <ErrorState title="Не удалось добавить аккаунт" description={mutation.error.message} />}
-        <div className="flex justify-end gap-2 border-t border-stone-200 pt-4">
-          <Button variant="ghost" onClick={() => changeOpen(false)}>
-            Отмена
-          </Button>
-          <Button type="submit" disabled={mutation.isPending || activeEmployees.length === 0}>
-            {mutation.isPending ? 'Создаём…' : 'Создать и подключить'}
-          </Button>
-        </div>
-      </form>
-    </Dialog>
-  );
-}
-
-function ReassignDialog({
-  companyId,
-  account,
-  employees,
-  onClose,
-}: {
-  companyId: number;
-  account?: Account;
-  employees: Employee[];
-  onClose: () => void;
-}) {
-  const queryClient = useQueryClient();
-  const { showToast } = useToast();
-  const [employeeId, setEmployeeId] = useState('');
-  const candidates = employees.filter(
-    (employee) => employee.is_active && employee.id !== account?.employee_id,
-  );
-  const mutation = useMutation({
-    mutationFn: () => assignAccount(companyId, account!.id, Number(employeeId)),
-    onSuccess: async () => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: queryKeys.accounts(companyId) }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.chatLists(companyId) }),
-        queryClient.invalidateQueries({ queryKey: ['analytics'] }),
-      ]);
-      showToast('Ответственный изменён');
-      setEmployeeId('');
-      onClose();
-    },
-  });
-  return (
-    <Dialog
-      open={Boolean(account)}
-      onOpenChange={(open) => {
-        if (!open && !mutation.isPending) onClose();
-      }}
-      title="Передать аккаунт"
-      description={
-        account ? `${displayUsername(account.username)} · ${account.employee_name}` : undefined
-      }
-    >
-      <div className="space-y-4 p-5">
-        <label className="block text-xs font-medium text-stone-600">
-          Новый ответственный
-          <Select
-            className="mt-2 w-full"
-            value={employeeId}
-            onChange={(event) => setEmployeeId(event.target.value)}
-          >
-            <option value="">Выберите активного сотрудника</option>
-            {candidates.map((employee) => (
-              <option key={employee.id} value={employee.id}>
-                {employee.name}
-              </option>
-            ))}
-          </Select>
-        </label>
-        {candidates.length === 0 && (
-          <p className="text-xs text-amber-700">Нет других активных сотрудников для передачи</p>
-        )}
-        {mutation.isError && <ErrorState description={mutation.error.message} />}
-        <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={onClose}>
-            Отмена
-          </Button>
-          <Button disabled={!employeeId || mutation.isPending} onClick={() => mutation.mutate()}>
-            {mutation.isPending ? 'Передаём…' : 'Подтвердить передачу'}
-          </Button>
-        </div>
-      </div>
-    </Dialog>
-  );
-}
-
-function DisconnectDialog({
-  companyId,
-  account,
-  onClose,
-}: {
-  companyId: number;
-  account?: Account;
-  onClose: () => void;
-}) {
-  const queryClient = useQueryClient();
-  const { showToast } = useToast();
-  const mutation = useMutation({
-    mutationFn: () => disconnectAccount(companyId, account!.id),
-    onSuccess: async (result) => {
-      await queryClient.invalidateQueries({ queryKey: queryKeys.accounts(companyId) });
-      const suffix =
-        result.telegram_logout === 'done'
-          ? 'Сессия Telegram завершена.'
-          : result.telegram_logout === 'failed'
-            ? 'Локально отключён, но завершить сессию на стороне Telegram не удалось.'
-            : 'Сессия на стороне Telegram не требовала выхода.';
-      showToast(`Аккаунт отключён. ${suffix}`, result.telegram_logout === 'failed' ? 'error' : 'success');
-      onClose();
-    },
-  });
-
-  return (
-    <Dialog
-      open={Boolean(account)}
-      onOpenChange={(open) => {
-        if (!open && !mutation.isPending) onClose();
-      }}
-      title="Отключить Telegram-аккаунт"
-      description={account ? `${displayUsername(account.username)} · ${account.phone}` : undefined}
-    >
-      <div className="space-y-4 p-5">
-        <p className="text-sm leading-6 text-stone-600">
-          Синхронизация будет остановлена, а сохранённая MTProto-сессия очищена. История переписок и аналитика в базе сохранятся.
-        </p>
-        {mutation.isError && <ErrorState description={mutation.error.message} />}
-        <div className="flex justify-end gap-2 border-t border-stone-200 pt-4">
-          <Button variant="ghost" onClick={onClose} disabled={mutation.isPending}>
-            Отмена
-          </Button>
-          <Button variant="danger" disabled={mutation.isPending} onClick={() => mutation.mutate()}>
-            <Unplug className="size-4" /> {mutation.isPending ? 'Отключаем…' : 'Отключить'}
-          </Button>
-        </div>
-      </div>
-    </Dialog>
-  );
-}
+import { CreateAccountDialog } from './CreateAccountDialog';
+import { ReassignDialog } from './ReassignDialog';
+import { DisconnectDialog } from './DisconnectDialog';
 
 export function AccountsPage() {
   const { session, isAuthenticated } = useDevSession();
