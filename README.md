@@ -51,7 +51,9 @@ go run ./cmd/app
 
 ### Frontend
 
-Требуются Node.js 24.15+ (ветка 24.x, как в CI) и npm. API по умолчанию проксируется на `http://localhost:8080`; другой адрес можно задать через `API_PROXY_TARGET` в `frontend/.env.local` (шаблон — `frontend/.env.example`).
+Основная версия для разработки и CI — Node.js 24.x от 24.15.0. Также поддерживается Node.js 26.x. При использовании nvm выполните `nvm install` и `nvm use` в `frontend/` по файлу `.nvmrc`. После смены версии Node.js или обновления lock-файла повторите `npm ci`.
+
+API по умолчанию проксируется на `http://localhost:8080`. Другой адрес можно задать через `API_PROXY_TARGET` в `frontend/.env.local` (шаблон — `frontend/.env.example`).
 
 ```bash
 cd frontend

@@ -32,6 +32,8 @@ export default defineConfig(({ mode }) => {
     },
     test: {
       environment: 'jsdom',
+      // Let jsdom provide per-window storage instead of Node's process-wide Web Storage.
+      execArgv: ['--no-experimental-webstorage'],
       setupFiles: ['./tests/setup.ts'],
       css: true,
       exclude: ['e2e/**', 'node_modules/**', 'dist/**'],
