@@ -1,33 +1,35 @@
 ---
 name: zone-usecase
-description: Zone Coder (Tier B) skill for GO_server business logic (internal/usecase/). Enforces repository interfaces, input validation, strict company_id isolation, IsActive checks, UTC timestamps, and mock-based unit tests.
+description: Development skill for GO_server business logic (internal/usecase/ including readtools, summary jobs, metrics and search). Enforces repository interfaces, input validation, strict company_id isolation, IsActive checks, UTC timestamps, and mock-based unit tests.
 ---
 
 # Zone Coder: Usecase / Business Logic (`GO_server`)
 
-Implement scoped business logic and repository/integration interfaces strictly inside `internal/usecase/` according to the active RFC and Research Brief.
+Apply these rules to this part of the task. Codex can combine relevant skills and delegate independent work with explicit file ownership under `AGENTS.md`. Only a formal pipeline Coder is limited to one zone and needs a Research Brief and the handoff below. Follow the task's review and testing requirements, including focused tests for local changes.
 
-## Zone Boundaries & Hard Prohibitions
+## Formal Coder scope and zone rules
 
-- **Owned Paths:** `internal/usecase/*.go` (including `internal/usecase/interfaces.go` and `*_test.go`).
+- **Owned Paths:** `internal/usecase/` recursively, including `readtools/` (including `internal/usecase/interfaces.go` and `*_test.go`).
 - **Forbidden:**
   - Never import `github.com/gin-gonic/gin`, `net/http`, `github.com/jmoiron/sqlx`, `github.com/jackc/pgx/v5`, `database/sql`, or `github.com/gotd/td` in `internal/usecase/`.
-  - Never modify files outside `internal/usecase/` (`domain`, `storage`, `handler`, `migrations`, `cmd/`, `go.mod`, `Dockerfile`). Escalate cross-zone needs to the Orchestrator.
-  - **Never declare the task "Done" / "Готово"** — always hand off as `Status: HANDOFF`; final readiness requires independent Reviewer and Tester.
+  - A formal Coder hands off work outside the assigned files. Changes to `cmd/` or `internal/config/` require `BLOCKED` and a human decision.
   - Never hardcode `companyID = 1` or `employeeID = 1` in business logic.
 
 ## Pre-Flight Check
 
-1. Confirm you have the active RFC (Blocks 2 & 3) and Research Brief.
+1. Verify the task requirements and local contracts. In the full pipeline, confirm the active RFC (Blocks 2 & 3) and Research Brief.
 2. Check existing contracts in `internal/usecase/interfaces.go` before adding new methods or interfaces (`TelegramSyncClient`, `ChatSummarizer`, etc.).
 
 ## Zone Rules & Repository Standards
 
-- **Interfaces Only:** Depend exclusively on interfaces declared in `internal/usecase/interfaces.go` and types in `internal/domain/`.
+- **Interfaces:** Use domain types and narrow interfaces. Check `interfaces.go` and feature-local contracts. MCP and assistant share `readtools/catalog.go`, `input.go`, `tools.go` and `result.go`. Preserve read-only operations, trusted caller context, validation, limits and safe clipping. Test both consumers. `internal/mcp/` needs separate explicit scope.
+- **Metrics:** Align preview, history and chat lists by assignment at event time and company timezone. Test owner permissions, notification deduplication and read markers in `metric_notification_test.go`.
+- **Summaries:** Check `chat_summary.go` and `summary_worker.go` for personal exclusion, lease renewal, cancellation, retry and revision changes during work.
+- **Search:** In `search.go` keep explicit mode errors distinct from `auto` degradation to full-text on vector failure or PostgreSQL on index failure. Preserve cancellation, effective mode, degraded flag, PostgreSQL recheck, personal exclusion and access logs.
 - **Input Validation First:** Validate all IDs (`> 0`), required strings (trimmed), enums, date ranges, and pagination bounds before touching repositories. Return wrapped `domain.ErrValidation` (`fmt.Errorf("%w: ...", domain.ErrValidation)`).
 - **Strict Tenant Isolation (`company_id` / IDOR Prevention):**
   - Always verify that the target entity (or its owning account/chat) belongs to the caller's `companyID` **before** returning data or executing any mutation.
-  - On cross-company access, return `domain.ErrForbidden`, using the exact reference path identified by Research in the current checkout.
+  - Preserve `domain.ManagerEmployee(ctx, companyID)` scope. Missing claims yield no employee filter, so verify upstream authorization. Reject mismatches and unbound managers. Preserve contract-specific `ErrForbidden` or scoped `ErrNotFound`.
 - **Active Entity Checks:** When assigning or operating on employees/accounts, verify `IsActive` (and valid status transitions) before mutating state.
 - **UTC & Non-Nil Slices:**
   - Default timestamps using `time.Now().UTC()`.
@@ -37,12 +39,12 @@ Implement scoped business logic and repository/integration interfaces strictly i
   1. Happy path
   2. Validation failure (`domain.ErrValidation`)
   3. Missing entity (`domain.ErrNotFound`)
-  4. Cross-company access / IDOR (`domain.ErrForbidden`)
-  5. Idempotency / caching / conflict edge cases from RFC Block 2
+  4. Cross-company and cross-manager denial according to the contract
+  5. Idempotency / caching / conflict edge cases from the task or RFC Block 2
 
-## Coder Handoff Format
+## Full Pipeline Only — Coder Handoff Format
 
-Use the complete handoff from `docs/agents/roles/coder.md`; the fields below are zone-specific additions, not a replacement.
+Use the complete handoff from `docs/agents/roles/coder.md` and include the following details. Coder cannot declare readiness. Independent Reviewer and Tester follow.
 
 - **Changed Files:** exact list of created/modified files.
 - **RFC Compliance:** mapping of implemented rules to RFC Blocks 2 & 3.

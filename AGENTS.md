@@ -2,33 +2,50 @@
 
 ## Назначение и архитектура
 
-Go HTTP API для контроля корпоративных Telegram-переписок. Module path — case-sensitive `github.com/kraconst/GO_server`; требуется Go 1.26.5 по `go.mod`.
+TeleCorp Analytics включает Go API (`github.com/kraconst/GO_server`, Go 1.26.12 по `go.mod`), веб-клиент в `frontend/` и локальный NER в `services/slovnet/`.
 
 ```text
 Gin Handler → Usecase → Storage (PostgreSQL/sqlx) → Domain
 cmd/app/main.go — composition root
 ```
 
-Repository contracts: `internal/usecase/interfaces.go`; модели и sentinel errors: `internal/domain/`. Account и Employee — основные эталоны; порядок добавления сущности — `CONTRIBUTING.md`. Интеграции находятся в `internal/telegram/` и `internal/ai/`.
+Контракты хранилищ находятся в `internal/usecase/interfaces.go`, модели и ошибки в `internal/domain/`. Сверяйте HTTP с `api/openapi.yaml`. Ассистент и MCP используют `internal/usecase/readtools/`. Интеграции см. в `internal/telegram/`, `internal/ai/`, `internal/search/opensearch/`.
 
 ## Обязательные инварианты
 
-1. Ограничивайте данные `company_id`/`companyID` на каждом соответствующем уровне. Получения по глобальному ID недостаточно, если RFC требует изоляции.
+1. Ограничивайте данные по компании и правам сотрудника на каждом соответствующем уровне, включая повторную выборку результатов поиска и обращения через инструменты.
 2. Handler не содержит SQL/бизнес-логики; Usecase зависит от интерфейсов, не от Gin/sqlx; Domain остаётся dependency-free.
 3. Storage сохраняет проектное преобразование PostgreSQL/`sql.ErrNoRows` в доменные ошибки (`ErrNotFound`, `ErrForbidden`, `ErrConflict`, `ErrValidation`).
 4. Изменения БД требуют согласованных up/down-миграций, ограничений и индексов.
 5. Не проглатывайте ошибки; явно маркируйте частичный успех. Внешние вызовы получают context и таймауты.
 6. Отсутствие внешних ключей не должно ронять сервер, если архитектура предусматривает отключение интеграции.
 7. Не меняйте зависимости, их версии, Dockerfile и Docker-окружение без явного разрешения.
-8. Текущий hard-coded company ID 1 в handlers — известное ограничение, а не доказательство tenant isolation.
-9. Ни один агент не объявляет результат готовым без независимых Reviewer и Tester.
+8. В авторизованном запросе компанию и роль определяют claims. Сверяйте `requestAuth`, `requestCompany` и `createCompanyID` в `internal/handler/middleware.go`. Режим без обязательной авторизации проверяйте отдельно.
+9. Проверяйте исключение личных чатов из анализа и поиска. Маскирование входов AI не гарантирует анонимность или удаление старых документов из OpenSearch.
 
-## Команды
+## Как работать
+
+В Codex основной агент ведёт задачу и собирает результат. Он может сочетать несколько навыков из `.agents/skills/<id>/SKILL.md` и подключать нескольких встроенных субагентов по необходимости. Для независимых вопросов запускайте параллельное исследование. Каждому передавайте конкретную цель, нужные навыки, границы чтения или записи и ожидаемый результат. Зависимые изменения выполняйте последовательно. [Пример для Codex](docs/agents-guide.md#codex).
+
+Сначала проверьте базу и чужие изменения. Выбирайте объём работы по содержанию задачи, даже если она затрагивает один файл. Если обязательный навык отсутствует, сообщите `BLOCKED`.
+
+| Задача | Что делать |
+|---|---|
+| Вопрос, исследование, обзор или аудит | Только чтение в заданных границах. Для поиска используйте `go-researcher`, для ревью — `code-auditor`. Укажите факты, ссылки и ограничения. |
+| Локальная правка | Для кода используйте навык соответствующей зоны. Проверьте diff и запустите целевые тесты затронутого поведения. RFC, формальные роли и отчёты по этапам не нужны. |
+| Сложная новая функциональность | Согласуйте RFC по `docs/rfc/TEMPLATE.md`, реализуйте и проверьте критерии, получите независимое ревью. |
+| Несколько слоёв, миграции, авторизация, права доступа, изоляция компаний или обработка конфиденциальных данных | Обязательны независимые Reviewer и Tester на одном diff и полные проверки ниже, включая применимые интеграционные проверки. |
+
+Требования к функциональности и рискам суммируются. Если объём вырос, пересмотрите проверки. После исправлений повторите обязательные проверки и ревью на актуальном diff. Ошибка или пропуск обязательной проверки блокируют готовность. Кратко сообщите изменения, команды, результаты и ограничения.
+
+Полный [feature-pipeline](docs/agents/workflows/feature-pipeline.md) запускайте **только по явной просьбе** о полном цикле. Для просьбы «Выполни задачу по @файлу» используйте таблицу выше. «Составь RFC» требует только `rfc-writer` и пяти блоков шаблона без правки кода. Порядок независимых проверок и полного цикла описан в [протоколе](docs/agents/protocol.md).
+
+## Полные проверки
 
 ```bash
 go fmt ./...
 go vet ./...
-go test -race ./...
+go test -race -count=1 ./...
 go build ./...
 ```
 
@@ -36,54 +53,27 @@ go build ./...
 
 PostgreSQL: `docker compose up -d postgres`; API: `go run ./cmd/app` (`:8080`). Процесс не загружает `.env` автоматически. Без PostgreSQL сервер не стартует; миграции применяются при старте приложения. `GET /health` проверяет подключение к БД (до 2 секунд) и отвечает `503`, когда база недоступна; `GET /metrics` отдаёт метрики Prometheus. Логи — JSON в stdout, у каждого запроса есть `X-Request-ID` (RFC 06).
 
-## Единый pipeline
-
-```text
-RFC → Orchestrator → Researcher → Coder (по зонам) → Reviewer → Tester → человек
-```
-
-Состояния: `RFC_REQUIRED`, `RFC_READY`, `RESEARCHING`, `RESEARCHED`, `CODING`, `REVIEWING`, `CHANGES_REQUESTED`, `TESTING`, `TEST_FAILED`, `BLOCKED`, `READY_FOR_HUMAN`. Переходы, Task Packet и повторные итерации: `docs/agents/protocol.md`. По умолчанию запись последовательна; Research можно параллелить только для независимых вопросов. `READY_FOR_HUMAN` не означает merge.
-
-| Роль | Может | Не может |
-|---|---|---|
-| Orchestrator | декомпозировать, вызывать четыре роли, собирать отчёт | писать/исправлять код |
-| Researcher | читать, искать, цитировать факты | менять файлы, проектировать новую архитектуру |
-| Coder | менять одну назначенную зону атомарным diff | выходить за owned files, объявлять финальную готовность |
-| Reviewer | анализировать diff и выдавать findings | править код |
-| Tester | запускать проверки и возвращать факты | править код, решать вопросы дизайна |
-
-Подробные протоколы: `docs/agents/roles/{orchestrator,researcher,coder,reviewer,tester}.md`. Каждый вызов получает самодостаточный Task Packet. Reviewer и Tester обязательны после Coder; после исправлений повторяются на актуальном diff. Три непродуктивных цикла одной проблемы → эскалация человеку.
-
 ## Зоны и скиллы
 
-| Зона Coder | Пути | Zone skill |
+| Зона | Пути | Zone skill |
 |---|---|---|
 | domain/migrations | `internal/domain/`, `migrations/` | `zone-domain-migrations` |
 | storage | `internal/storage/postgres/` | `zone-storage-postgres` |
 | usecase | `internal/usecase/` | `zone-usecase` |
 | handler/API | `internal/handler/` | `zone-handler-api` |
 | integrations | `internal/telegram/`, `internal/ai/` | `zone-integrations` |
+| frontend | `frontend/src/`, `frontend/tests/`, `frontend/e2e/` | `zone-frontend` |
+| search | `internal/search/opensearch/` | `zone-search` |
 
-Один Coder загружает ровно один zone skill. `cmd/` и `internal/config/` не входят в зоны: необходимость их изменения → `BLOCKED` и integration blocker человеку, а не неявное расширение зоны.
+В полном цикле каждому Coder назначайте одну зону и один зонный навык. Для обычной задачи выбирайте навыки по затронутым слоям. Пути вне таблицы, включая Slovnet, MCP и OpenAPI, указывайте в задаче явно. Они не расширяют права зонного Coder. По умолчанию пишите последовательно. Изменение `cmd/` или `internal/config/` требует остановки (`BLOCKED`) и отдельного решения человека.
 
-Девять общих скиллов: `rfc-writer` (RFC), `go-researcher` (Researcher), `code-auditor` (Reviewer), `go-test-runner` (Tester) и пять `zone-*` из таблицы. Канонические файлы 3B: `.agents/skills/<id>/SKILL.md`. Отсутствие обязательного скилла → `BLOCKED`, а не универсальный fallback. В Claude Code используются одноимённые тонкие wrappers.
+### Первый запуск
 
-### Режим Antigravity (стандартный расход квоты 1×)
+Codex работает из корня. Для Claude Code, Kimi Code CLI, OpenCode и Antigravity сначала [подключите локальный адаптер](docs/agents/adapters/README.md). Изменения общих навыков вносите в `.agents/skills/`, изменения клиентских шаблонов — в `docs/agents/adapters/`.
 
-- Не используйте `--agent` и пользовательские профили `.agents/agents/*` (директория удалена намеренно: кастомные агенты и их субагенты тарифицируются с повышенным коэффициентом 4×).
-- Работайте через **агента по умолчанию** (читает `AGENTS.md` и `.agents/skills/*`) и делегируйте роли только **встроенным субагентам** (`1×`):
-  - **Researcher (read-only):** встроенный `research` с инструкцией прочитать `.agents/skills/go-researcher/SKILL.md` и `docs/agents/roles/researcher.md`.
-  - **Coder / Reviewer / Tester:** встроенный `self` с Task Packet, явным указанием роли (`docs/agents/roles/{coder,reviewer,tester}.md`) и ровно одного нужного скилла (`.agents/skills/{zone-*,code-auditor,go-test-runner}/SKILL.md`).
-- Для простых правок/вопросов, где не запрошен полный pipeline, выполняйте работу напрямую в агенте по умолчанию без лишнего спавна субагентов.
+### Antigravity 1×
 
-## Короткие команды запуска (строго режим 1×)
-
-- Запрещено вызывать кастомных субагентов по именам (`coder`, `researcher`, `reviewer`, `tester`, `orchestrator`). Использовать только встроенных `research` (read-only поиск) и `self` (правка, аудит, тесты) с подгрузкой ролей из `docs/agents/roles/*` и скиллов из `.agents/skills/*`.
-- Если пользователь пишет «по @файл составь RFC» → действуй как агент по умолчанию по скиллу `rfc-writer` и `docs/rfc/TEMPLATE.md`, код не пиши.
-- Если пользователь пишет «по @файл выполни задачу» или «прогони полный цикл по @файл» → выступи оркестратором и проведи задачу по `docs/agents/workflows/feature-pipeline.md` в режиме 1×.
-- Если задача мелкая (один файл или правка без смены контрактов) → выполняй напрямую агентом по умолчанию без запуска субагентов и пайплайна.
-
-Kimi Code CLI читает канонические skills напрямую и использует свои профили `.kimi-code/agents/` и ручные launchers `.kimi-code/skills/`; Kimi наследует permissions родителя, поэтому нужны tool allowlists и post-check diff.
+Используйте агента по умолчанию без `--agent`, профилей `.agents/agents/*` и вызова кастомных агентов по имени. Для делегирования доступны только встроенные `research` (Researcher, чтение) и `self` (Coder, Reviewer или Tester). Передайте задачу, соответствующий файл из `docs/agents/roles/` и один нужный навык. Настройки других клиентов описаны в [руководстве](docs/agents-guide.md).
 
 ## Глобальные запреты и безопасность
 
@@ -92,12 +82,3 @@ Kimi Code CLI читает канонические skills напрямую и �
 - Read-only роль не получает права писать через shell. Tool allowlist, sandbox/worktree и post-check diff дополняют инструкции; prompt-only запрет не считается технической гарантией.
 - Не запускайте миграции на production/личной БД. Поведенческие тесты Coder выполняйте только в одноразовом worktree/копии.
 - Не скрывайте FAIL/SKIPPED, чужие изменения, непроверенные области и наследование permissions конкретной средой.
-
-## Канонические документы и сценарии
-
-- RFC: `docs/rfc/TEMPLATE.md` — ровно пять основных блоков.
-- Протокол: `docs/agents/protocol.md`.
-- Feature: `docs/agents/workflows/feature-pipeline.md`.
-- Read-only аудит: `docs/agents/workflows/full-audit.md`.
-- Установка, запуск, диагностика и ограничения сред: `docs/agents-guide.md`.
-- Фактические результаты приёмки: `docs/agents/validation-report.md`.

@@ -41,7 +41,12 @@ go.work.sum
 # Local frontend toolchain
 /.tools/
 
-# Local Kimi Code permissions and machine-specific settings
+# Local client copies. Versioned templates live in docs/agents/adapters/.
+/.agent/
+/.claude/
+/CLAUDE.md
+/.kimi-code/
+/.opencode/
 .kimi-code/local.toml
 
 # Temporary agent teamwork artifacts

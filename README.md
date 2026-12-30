@@ -6,6 +6,8 @@
 
 **Wave 3** · [Установка, обновление, резервная копия и откат](docs/wave3-release.md) · [Параметры сервера](DEPLOY.md) · [Ручная приёмка](docs/wave3-manual-test.md)
 
+**Первый запуск агентов.** Codex открывайте из корня проекта. Для Claude Code, Kimi Code CLI, OpenCode и Antigravity сначала [подключите адаптер своего клиента](docs/agents/adapters/README.md). [Руководство по работе с агентами](docs/agents-guide.md).
+
 ## Структура
 
 ```
