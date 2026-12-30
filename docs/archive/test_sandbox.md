@@ -1,3 +1,7 @@
+# Исходное задание для внутренней песочницы
+
+> Исторический документ. Ветка `sandbox` ведётся отдельно от выпуска приложения.
+
 Изучи cmd/app/main.go, internal/config/config.go, internal/usecase/interfaces.go, internal/usecase/sync.go, internal/usecase/chat_summary.go, internal/usecase/alert.go и internal/storage/postgres/telegram_sync.go.
 
 Реализуй изолированную CLI-песочницу для тестирования метрик, алертов, RBAC и AI-саммари без живых Telegram-аккаунтов в новых пакетах cmd/sim и internal/sim. НЕ изменяй существующий прод-код (internal/domain, internal/usecase, internal/storage, internal/handler, internal/telegram, internal/ai) и НЕ добавляй внешние зависимости в go.mod.

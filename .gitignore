@@ -26,8 +26,16 @@ profile.cov
 go.work
 go.work.sum
 
-# env file
+# Local configuration and credentials
 .env
+.env.*
+!.env.example
+
+# Local CI output and Python test caches
+/go-test.json
+__pycache__/
+.pytest_cache/
+*.pyc
 
 # Local Telegram authorization sessions (sensitive account credentials)
 /var/telegram/
@@ -47,7 +55,6 @@ go.work.sum
 /CLAUDE.md
 /.kimi-code/
 /.opencode/
-.kimi-code/local.toml
 
 # Temporary agent teamwork artifacts
 .agents/teamwork/

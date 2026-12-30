@@ -71,6 +71,8 @@ Kimi нативно читает одиннадцать `.agents/skills/` и к�
 
 Проектные custom permission rules Kimi читает из `.kimi-code/local.toml` только для trusted workspace. Этот файл может содержать машинные настройки и не должен коммититься; базовая поставка использует tool allowlists и встроенные guards, без небезопасного `dangerous_command_guard = false`.
 
+Профиль Coder для Kimi ограничивает запуск команд. Проверки фронтенда через `npm` передавайте исполнителю с разрешённым окружением или сверяйте по CI того же коммита.
+
 ### OpenCode V2
 
 1. Запустите `opencode` из корня и выберите primary agent `orchestrator`.

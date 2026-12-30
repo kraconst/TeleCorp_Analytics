@@ -3,7 +3,7 @@
 - **Status:** Implemented (части 3A и 3B)
 - **Date:** 2026-11-29
 - **Owner:** Команда 3 (участник 3A — наблюдаемость; участник 3B — CI, Docker, Caddy, Compose)
-- **Источник требований:** `docs/wave2_group3_ops_deploy.md` (промпты 3A и 3B), `docs/telecorp-spec.docx` (NFR-9, NFR-20, NFR-21, NFR-22, NFR-27)
+- **Источник требований:** `docs/archive/wave2_group3_ops_deploy.md` (промпты 3A и 3B), `docs/telecorp-spec.docx` (NFR-9, NFR-20, NFR-21, NFR-22, NFR-27)
 - **Изменённые файлы (3A):** `cmd/app/main.go`, `cmd/app/main_test.go`, `internal/handler/handler.go`, `internal/handler/observability.go`, `internal/handler/observability_test.go`, `internal/storage/postgres/db.go`, `internal/usecase/chat_summary.go`, `internal/usecase/chat_summary_queue_test.go`, `README.md`, `AGENTS.md`
 - **Изменённые файлы (3B):** `.github/workflows/ci.yml`, `Dockerfile`, `.dockerignore`, `Caddyfile`, `docker-compose.yml`, `Makefile`, `DEPLOY.md` (плюс маппинг `413 Payload Too Large` в `internal/handler/handler.go` и `internal/handler/review_iteration3_test.go`)
 
@@ -79,7 +79,7 @@
 - **Фоновые задачи:** после `srv.Shutdown` контекст приложения отменяется, воркеры ждут до `workerStopTimeout` (5s). При таймауте `run()` возвращает ошибку, и процесс завершается с кодом 1. Счётчики синхронизации обновляются в отчёте планового воркера (`SyncUsecase.RunWorker`). Exec-форма `CMD ["/app/server"]` в `Dockerfile` гарантирует доставку `SIGTERM` процессу Go (PID 1).
 - **Таймауты и внешние отказы:** ping ограничен 2 секундами (`healthCheckTimeout`). Бюджет остановки HTTP (`AI_TIMEOUT + 5s`, по умолчанию 35s) + ожидание воркеров (5s) = 40s, поэтому в `docker-compose.yml` для сервиса `app` задан `stop_grace_period: 45s`.
 - **Открытые вопросы (стыковка с Командой 1):**
-  - Тело `503 /health`: принято `"unavailable"`; при необходимости обновить формулировку в `docs/wave2_group3_ops_deploy.md`.
+  - Тело `503 /health`: принято `"unavailable"`; при необходимости обновить формулировку в `docs/archive/wave2_group3_ops_deploy.md`.
   - Открытые пути auth: при внедрении JWT Командой 1 добавить `/metrics` к открытым путям (или оставить доступным внутри сети), иначе при `AUTH_REQUIRED=true` метрики ответят `401`.
   - Метрика `telecorp_telegram_sync_last_success_timestamp_seconds` закрывает «отставание синхронизации» из NFR-22.
   - Порядок middleware с Командой 1: `RequestID → ObserveRequest → RecoverPanics → ограничение тела → CORS и auth`.

@@ -1,10 +1,8 @@
 # TeleCorp Analytics
 
-Аналитика отдельного чата: `GET /chats/:id/analytics` — счётчики сообщений, время ответа и активность по дням. [Описание API и правил расчёта](docs/chat-analytics.md).
-
 Менеджер корпоративных Telegram-аккаунтов для малого и среднего бизнеса: контроль переписок и активности сотрудников без ручного просмотра чатов.
 
-**Wave 3** · [Установка, обновление, резервная копия и откат](docs/wave3-release.md) · [Параметры сервера](DEPLOY.md) · [Ручная приёмка](docs/wave3-manual-test.md)
+[Документация](docs/README.md) · [Установка, обновление, резервная копия и откат](docs/wave3-release.md) · [Параметры сервера](DEPLOY.md) · [Ручная приёмка](docs/wave3-manual-test.md)
 
 **Первый запуск агентов.** Codex открывайте из корня проекта. Для Claude Code, Kimi Code CLI, OpenCode и Antigravity сначала [подключите адаптер своего клиента](docs/agents/adapters/README.md). [Руководство по работе с агентами](docs/agents-guide.md).
 
@@ -13,7 +11,13 @@
 ```
 frontend/                     React + TypeScript SPA кабинета аналитики
 cmd/app/main.go               точка входа: читает конфиг, подключает БД и запускает сервер
-docs/                         требования и техническое задание проекта
+docs/                         RFC, инструкции, дизайн и архив проекта
+api/openapi.yaml              контракт HTTP API
+services/slovnet/             локальная обработка текста перед отправкой в AI
+internal/ai/                  клиенты моделей и псевдонимизация
+internal/telegram/            интеграция с Telegram
+internal/search/opensearch/   полнотекстовый и векторный поиск
+internal/mcp/                 сервер MCP
 migrations/                   SQL-миграции схемы базы данных
 internal/config/              настройки из переменных окружения
 internal/domain/              сущности и ошибки предметной области
@@ -26,7 +30,7 @@ internal/storage/postgres/    реализация работы с базой д
 
 ### Docker Compose
 
-Для нового локального проекта настройте [`.env`](docs/wave3-release.md#env) и выполните команды из корня. Нужны Docker Compose v2, Node.js 22 и npm. Для регистрации компании понадобится почтовый приёмник. Не используйте локальные настройки авторизации на публичном сервере.
+Для нового локального проекта настройте [`.env`](docs/wave3-release.md#env) и выполните команды из корня. Нужны Docker Compose v2, Node.js 24.15+ (ветка 24.x, как в CI) и npm. Для регистрации компании понадобится почтовый приёмник. Не используйте локальные настройки авторизации на публичном сервере.
 
 ```bash
 ( cd frontend && npm ci && npm run build )
@@ -47,7 +51,7 @@ go run ./cmd/app
 
 ### Frontend
 
-Требуются Node.js 22 LTS и npm. API по умолчанию проксируется на `http://localhost:8080`; другой адрес можно задать через `API_PROXY_TARGET` в `frontend/.env.local` (шаблон — `frontend/.env.example`).
+Требуются Node.js 24.15+ (ветка 24.x, как в CI) и npm. API по умолчанию проксируется на `http://localhost:8080`; другой адрес можно задать через `API_PROXY_TARGET` в `frontend/.env.local` (шаблон — `frontend/.env.example`).
 
 ```bash
 cd frontend
@@ -140,6 +144,8 @@ docker compose up -d postgres
 
 ## API
 
+Аналитика отдельного чата: `GET /chats/:id/analytics` — счётчики сообщений, время ответа и активность по дням. [Описание API и правил расчёта](docs/chat-analytics.md).
+
 | Метод | Путь             | Ответ                                         |
 |-------|------------------|-----------------------------------------------|
 | GET   | `/health`        | `200` — сервис и база доступны, `503` — база недоступна |
@@ -229,11 +235,6 @@ python3 .github/ci/stack.py
 
 ## Как вносить изменения
 
-Подробная инструкция по архитектуре, пошаговый чек-лист создания сущностей и распределение задач между участниками команды описаны в [CONTRIBUTING.md](CONTRIBUTING.md).
+[Как добавить сущность и проверить изменения](CONTRIBUTING.md) · [Правила проекта](AGENTS.md) · [Шаблон RFC](docs/rfc/TEMPLATE.md)
 
-1. Заберите свежий `main`: `git switch main && git pull`.
-2. Создайте ветку под задачу: `git switch -c feature/<что-делаете>`.
-3. Коммитьте и пушьте ветку: `git push -u origin feature/<что-делаете>`.
-4. Откройте Pull Request в `main` и попросите кого-нибудь из команды посмотреть.
-
-Перед коммитом прогоните `gofmt -w .` и `go vet ./...`.
+Перед публикацией проверьте diff и тесты. Отправьте рабочую ветку в origin, откройте pull request в `main` и запросите ревью у команды.

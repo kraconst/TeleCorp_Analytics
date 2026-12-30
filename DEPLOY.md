@@ -8,7 +8,7 @@
 
 ## 1. Предварительные требования
 
-- **Обязательно:** Docker Engine и Docker Compose v2 с поддержкой `env_file.required` и `up --wait`. Для сборки UI нужны Node.js 22 и npm.
+- **Обязательно:** Docker Engine и Docker Compose v2 с поддержкой `env_file.required` и `up --wait`. Для сборки UI нужны Node.js 24.15+ (ветка 24.x, как в CI) и npm.
 - **Опционально (для локальной разработки и целей `Makefile`):** Go версии не ниже указанной в [go.mod](go.mod) и `make`.
 
 ## 2. Локальный запуск
