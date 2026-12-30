@@ -4,6 +4,37 @@ function fulfill(route: Route, data: unknown, status = 200) {
   return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) });
 }
 
+test('failed session storage after invite prevents switching users until successful login', async ({ page }) => {
+  await mockBackend(page);
+  const user = { id: 2, company_id: 1, role: 'manager', employee_id: 2, email: 'invitee@example.invalid' };
+  await page.route('**/api/auth/invite/accept', (route) => fulfill(route, { user, token: 'invite-session' }));
+  await page.route('**/api/auth/login', (route) => fulfill(route, { user, token: 'retry-session' }));
+  await page.addInitScript(() => {
+    const key = 'telecorp.auth-token.v1';
+    localStorage.setItem(key, 'previous-session');
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (name, value) {
+      if (name === key) {
+        Storage.prototype.setItem = write;
+        throw new DOMException('Storage denied', 'QuotaExceededError');
+      }
+      write.call(this, name, value);
+    };
+  });
+  await page.goto('/chats#invite=synthetic');
+  await page.getByLabel(/Новый пароль/).fill('test-invite-password');
+  await page.getByRole('button', { name: 'Принять приглашение' }).click();
+  await expect(page.getByText('Не удалось сохранить сессию')).toBeVisible();
+  await expect(page.getByRole('banner')).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('telecorp.auth-token.v1'))).toBeNull();
+
+  await page.getByLabel('Email', { exact: true }).fill(user.email);
+  await page.getByLabel('Пароль', { exact: true }).fill('test-invite-password');
+  await page.getByRole('button', { name: 'Войти', exact: true }).click();
+  await expect(page.getByRole('banner').getByText(user.email)).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('telecorp.auth-token.v1'))).toBe('retry-session');
+});
+
 async function mockBackend(page: Page, options: {
   secondAlert?: boolean;
   unknownChatStatus?: boolean;

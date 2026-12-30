@@ -94,7 +94,7 @@ export function AuthForms({ onCancel }: { onCancel?: () => void }) {
   const loginMutation = useMutation({
     mutationFn: (values: LoginFormValues) => loginUser(values),
     onSuccess: (result) => {
-      loginWithToken(result.token, result.user);
+      if (!loginWithToken(result.token, result.user)) return;
       showToast(`Вход выполнен: ${result.user.email}`);
     },
   });
@@ -133,7 +133,11 @@ export function AuthForms({ onCancel }: { onCancel?: () => void }) {
           } catch {
             // The owner can open setup manually without local storage.
           }
-          loginWithToken(result.token, result.user, result.company);
+          if (!loginWithToken(result.token, result.user, result.company)) {
+            setChallenge(undefined);
+            setTab('login');
+            return;
+          }
           window.dispatchEvent(new Event('telecorp:onboarding:new'));
           showToast(`Компания «${result.company.name}» создана`);
         }}
@@ -314,6 +318,7 @@ export function AuthDialog({
 }
 
 export function AuthRequiredScreen() {
+  const { sessionStorageError } = useDevSession();
   return (
     <div className="flex min-h-dvh items-center justify-center bg-[#f7f7f5] p-4">
       <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm">
@@ -328,6 +333,12 @@ export function AuthRequiredScreen() {
             </div>
           </div>
         </div>
+        {sessionStorageError && (
+          <ErrorState
+            title="Не удалось сохранить сессию"
+            description="Разрешите сайту хранить данные в браузере или освободите место и войдите заново."
+          />
+        )}
         <AuthForms />
       </div>
     </div>

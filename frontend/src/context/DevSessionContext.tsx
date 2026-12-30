@@ -38,7 +38,8 @@ interface DevSessionContextValue {
   authRequired: boolean;
   authDialogOpen: boolean;
   setAuthDialogOpen: (open: boolean) => void;
-  loginWithToken: (token: string, user: AuthUser, company?: Company) => void;
+  loginWithToken: (token: string, user: AuthUser, company?: Company) => boolean;
+  sessionStorageError: boolean;
   logout: () => void;
 }
 
@@ -50,6 +51,7 @@ export function DevSessionProvider({ children }: { children: ReactNode }) {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(() => Boolean(getAuthToken()));
   const [authCheckError, setAuthCheckError] = useState<string | null>(null);
+  const [sessionStorageError, setSessionStorageError] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
   const [authDialogOpen, setAuthDialogOpen] = useState(false);
   const authCheck = useRef<AbortController | null>(null);
@@ -117,10 +119,15 @@ export function DevSessionProvider({ children }: { children: ReactNode }) {
 
   const loginWithToken = useCallback(
     (token: string, user: AuthUser, company?: Company) => {
+      if (!setAuthToken(token)) {
+        endSession(true);
+        setSessionStorageError(true);
+        return false;
+      }
+      setSessionStorageError(false);
       authCheck.current?.abort();
       void queryClient.cancelQueries();
       queryClient.clear();
-      setAuthToken(token);
       clearAssistantHistory();
       setAuthUser(user);
       setAuthLoading(false);
@@ -130,8 +137,9 @@ export function DevSessionProvider({ children }: { children: ReactNode }) {
       if (company) {
         queryClient.setQueryData(queryKeys.company(user.company_id), company);
       }
+      return true;
     },
-    [queryClient],
+    [endSession, queryClient],
   );
 
   const logout = useCallback(() => {
@@ -162,6 +170,7 @@ export function DevSessionProvider({ children }: { children: ReactNode }) {
       authDialogOpen,
       setAuthDialogOpen,
       loginWithToken,
+      sessionStorageError,
       logout,
     }),
     [
@@ -173,6 +182,7 @@ export function DevSessionProvider({ children }: { children: ReactNode }) {
       authRequired,
       authDialogOpen,
       loginWithToken,
+      sessionStorageError,
       logout,
     ],
   );

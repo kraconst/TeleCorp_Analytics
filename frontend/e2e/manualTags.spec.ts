@@ -29,6 +29,7 @@ test('owner manages tags, applies them to chats and filters both views', async (
       Object.assign(tags[0], request.postDataJSON());
       return respond(tags[0]);
     }
+    if (path === '/tags/2' && method === 'DELETE') return respond({ error: 'resource conflict' }, 409);
     if (path === '/tags/1' && method === 'DELETE') {
       tags.splice(0, 1);
       assigned.delete(1);
@@ -117,4 +118,14 @@ test('owner manages tags, applies them to chats and filters both views', async (
   await catalog.getByRole('button', { name: 'Закрыть' }).click();
   await expect(page).not.toHaveURL(/tag=vip/);
   await expect(page.getByText('2 чата', { exact: true })).toBeVisible();
+
+  tags.push({ id: 2, name: 'Личный чат', slug: 'личный-чат', color: 'red' });
+  await page.reload();
+  await page.getByRole('button', { name: 'Справочник тегов' }).click();
+  const remove = catalog.getByRole('button', { name: 'Удалить тег «Личный чат»' });
+  await remove.click();
+  await expect(catalog.getByText(/нет подтверждённых личных чатов/)).toBeVisible();
+  await catalog.getByRole('button', { name: 'Удалить тег', exact: true }).click();
+  await expect(catalog.getByText(/Тег защищает личные чаты/)).toBeVisible();
+  await expect(remove).toBeVisible();
 });

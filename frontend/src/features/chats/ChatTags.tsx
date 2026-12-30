@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Check, Plus, Tag, X } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
+import { ApiError } from '@/api/client';
 import { useTags } from '@/api/hooks';
 import { queryKeys } from '@/api/queryKeys';
 import { createTag, deleteTag, setChatTag, updateTag, type TagFormValues } from '@/api/tags';
@@ -269,13 +270,21 @@ function CatalogContents({ companyId, onDeleted }: CatalogProps) {
               </div>
               {editing?.id === tag.id && <TagForm tag={tag} busy={change.isPending} onSave={(values) => change.mutate({ type: 'save', tag, values })} onCancel={() => { setEditing(undefined); change.reset(); }} />}
               {confirmDelete?.id === tag.id && <div className="space-y-2 rounded-lg border border-red-200 bg-red-50 p-3">
-                <p className="break-words text-sm text-red-800">Тег «{tagLabel(tag)}» будет снят со всех чатов компании.</p>
+                <p className="break-words text-sm text-red-800">
+                  {tag.slug === personalChatTagSlug
+                    ? 'Тег можно удалить, только если в компании нет подтверждённых личных чатов. Предложения этого тега исчезнут.'
+                    : `Тег «${tagLabel(tag)}» будет снят со всех чатов компании.`}
+                </p>
                 <div className="flex justify-end gap-2">
                   <Button variant="ghost" size="sm" disabled={change.isPending} onClick={() => { setConfirmDelete(undefined); change.reset(); }}>Отмена</Button>
                   <Button variant="danger" size="sm" disabled={change.isPending} onClick={() => change.mutate({ type: 'delete', tag })}>Удалить тег</Button>
                 </div>
               </div>}
-              {change.isError && errorTagId === tag.id && <ErrorState description={change.error.message} />}
+              {change.isError && errorTagId === tag.id && <ErrorState description={
+                action?.type === 'delete' && tag.slug === personalChatTagSlug && change.error instanceof ApiError && change.error.status === 409
+                  ? 'Тег защищает личные чаты. Проверьте их по отдельности и снимайте тег только с рабочих диалогов.'
+                  : change.error.message
+              } />}
             </li>
           ))}
         </ul>

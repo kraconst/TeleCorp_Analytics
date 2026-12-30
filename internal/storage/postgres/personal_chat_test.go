@@ -160,7 +160,23 @@ func TestConfirmedPersonalChatLifecyclePostgres(t *testing.T) {
 		t.Fatalf("working archive not restored after correction: %+v, %v", archive, err)
 	}
 	assertError(chats.AttachTag(manager, 1, 301, personal.ID), nil)
+	assertError(chats.AttachTag(owner, 1, 302, personal.ID), nil)
+	assertOwnerActive(2)
+	assertError(chats.DeleteTag(owner, 1, personal.ID), domain.ErrConflict)
+	assertPersonal(true)
+	assertOwnerActive(2)
+	_, err = summaries.GetByChatID(owner, 1, 301)
+	assertError(err, domain.ErrNotFound)
+
+	// A confirmation in another company must not block an unused tag.
+	other, err := chats.CreateTag(foreign, domain.Tag{CompanyID: 2, Name: "Личный чат", Slug: domain.PersonalChatTagSlug})
+	assertError(err, nil)
+	assertError(chats.DeleteTag(foreign, 2, other.ID), nil)
+
+	assertError(chats.DetachTag(owner, 1, 301, personal.ID), nil)
+	assertError(chats.DeleteTag(owner, 1, personal.ID), domain.ErrConflict)
 	assertOwnerActive(1)
+	assertError(chats.DetachTag(owner, 1, 302, personal.ID), nil)
 	assertError(chats.DeleteTag(owner, 1, personal.ID), nil)
 	assertPersonal(false)
 	assertOwnerActive(0)

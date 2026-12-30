@@ -42,9 +42,9 @@ export function AcceptInviteScreen({ token, onClose }: { token: string; onClose:
     gcTime: 0,
     mutationFn: () => acceptInvite(token, password),
     onSuccess: (result) => {
-      loginWithToken(result.token, result.user);
+      const signedIn = loginWithToken(result.token, result.user);
       onClose();
-      showToast('Приглашение принято');
+      if (signedIn) showToast('Приглашение принято');
     },
   });
 

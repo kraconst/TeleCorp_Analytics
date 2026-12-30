@@ -63,6 +63,29 @@ describe('API client', () => {
     expect(onUnauthorized).toHaveBeenCalledTimes(1);
   });
 
+  it.each([false, true])('blocks requests after failed token storage (previous session: %s)', async (previous) => {
+    if (previous) setAuthToken('previous-token');
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new DOMException('Storage denied', 'QuotaExceededError');
+    });
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response('{}')));
+    vi.stubGlobal('fetch', fetchMock);
+
+    try {
+      expect(setAuthToken('rejected-token')).toBe(false);
+      expect(getAuthToken()).toBeNull();
+      await expect(apiRequest('/me')).rejects.toMatchObject({ status: 401 });
+      expect(fetchMock).not.toHaveBeenCalled();
+      await apiRequest('/auth/login', { method: 'POST', skipAuth: true });
+      expect(fetchMock.mock.calls[0][1].headers).not.toHaveProperty('Authorization');
+    } finally {
+      write.mockRestore();
+      setAuthToken('retry-token');
+    }
+    await apiRequest('/me');
+    expect(fetchMock.mock.calls[1][1].headers).toMatchObject({ Authorization: 'Bearer retry-token' });
+  });
+
   it('ignores a delayed 401 from a previous auth session', async () => {
     const onUnauthorized = vi.fn();
     setUnauthorizedHandler(onUnauthorized);

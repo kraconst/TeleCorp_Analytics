@@ -1339,6 +1339,7 @@ paths:
     delete:
       tags: [Tags]
       summary: Delete a company tag and its chat assignments (owner only)
+      description: Deleting the personal chat tag returns 409 while any chat in this company is confirmed personal.
       responses:
         '200':
           description: Deleted tag
@@ -1358,6 +1359,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalServerError'
 

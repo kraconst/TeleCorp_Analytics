@@ -15,8 +15,9 @@ import (
 
 type tagHTTPRepo struct {
 	*handlerMockChatRepo
-	tags     map[int64]domain.Tag
-	assigned map[[2]int64]bool
+	tags      map[int64]domain.Tag
+	assigned  map[[2]int64]bool
+	deleteErr error
 }
 
 func (r *tagHTTPRepo) ListTags(_ context.Context, companyID int64) ([]domain.Tag, error) {
@@ -59,6 +60,9 @@ func (r *tagHTTPRepo) DeleteTag(_ context.Context, companyID, id int64) error {
 	tag, found := r.tags[id]
 	if !found || tag.CompanyID != companyID {
 		return domain.ErrNotFound
+	}
+	if r.deleteErr != nil {
+		return r.deleteErr
 	}
 	delete(r.tags, id)
 	return nil
@@ -159,6 +163,9 @@ func TestManualTagRoutesHTTP(t *testing.T) {
 	requireBody(http.MethodGet, "/chats?tag=bad%20slug", "", owner, http.StatusBadRequest, "")
 	requireBody(http.MethodDelete, "/tags/1", "", manager, http.StatusForbidden, "")
 	requireBody(http.MethodDelete, "/tags/9", "", owner, http.StatusNotFound, "")
+	repo.deleteErr = domain.ErrConflict
+	requireBody(http.MethodDelete, "/tags/1", "", owner, http.StatusConflict, `"error":"resource conflict"`)
+	repo.deleteErr = nil
 	requireBody(http.MethodDelete, "/tags/1", "", owner, http.StatusOK, `"status":"deleted"`)
 }
 

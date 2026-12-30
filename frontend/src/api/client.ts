@@ -22,6 +22,7 @@ function storedToken(): string | null {
 // A tab may only issue requests under the identity it actually loaded.
 // The storage event can arrive after the next click.
 let tabToken = storedToken();
+let loginBlocked = false;
 
 export function getAuthToken(): string | null {
   return tabToken;
@@ -31,14 +32,21 @@ export function authChangedElsewhere(): boolean {
   return tabToken !== storedToken();
 }
 
-export function setAuthToken(token: string): void {
-  authGeneration += 1;
+export function setAuthToken(token: string): boolean {
   try {
+    if (!token) throw new Error('Missing session token');
     localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
-    tabToken = token;
+    if (storedToken() !== token) throw new Error('Session storage unavailable');
   } catch {
-    // Ignore storage errors in restricted environments.
+    // A failed login must not fall back to the previous user or to anonymous access.
+    clearAuthToken();
+    loginBlocked = true;
+    return false;
   }
+  authGeneration += 1;
+  tabToken = token;
+  loginBlocked = false;
+  return true;
 }
 
 export function clearAuthToken(): void {
@@ -105,6 +113,9 @@ function hasAuthorizationHeader(headers: HeadersInit | undefined): boolean {
 
 export async function apiRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
   const { body, timeoutMs = DEFAULT_TIMEOUT, skipAuth = false, signal: externalSignal, headers, ...init } = options;
+  if (!skipAuth && loginBlocked) {
+    throw new ApiError(401, 'Сессия не сохранена. Войдите заново.');
+  }
   if (!skipAuth && authChangedElsewhere()) {
     unauthorizedHandler?.();
     throw new ApiError(401, 'Сессия изменилась в другой вкладке. Войдите заново.');

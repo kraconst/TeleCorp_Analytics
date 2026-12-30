@@ -149,15 +149,16 @@ func (s *ChatStorage) DeleteTag(ctx context.Context, companyID, id int64) error 
 		return mapPgError(fmt.Errorf("lock tag for deletion: %w", err))
 	}
 	if slug == domain.PersonalChatTagSlug {
-		// The catalogue lock prevents concurrent confirmation while the existing
-		// service alerts are archived before the associations cascade.
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE alerts al SET resolved_at = statement_timestamp()
-			FROM confirmed_personal_chats p
-			WHERE al.company_id = $1 AND al.company_id = p.company_id AND al.chat_id = p.chat_id
-			  AND al.type = 'personal_chat' AND al.resolved_at IS NULL
+		// Check in a separate statement after acquiring the lock. A concurrent
+		// confirmation takes FOR KEY SHARE and may have committed while we waited.
+		var protected bool
+		if err := tx.GetContext(ctx, &protected, `
+			SELECT EXISTS (SELECT 1 FROM confirmed_personal_chats WHERE company_id = $1)
 		`, companyID); err != nil {
-			return mapPgError(fmt.Errorf("archive alerts before deleting personal tag: %w", err))
+			return mapPgError(fmt.Errorf("check confirmed personal chats before tag deletion: %w", err))
+		}
+		if protected {
+			return domain.ErrConflict
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM tags WHERE company_id = $1 AND id = $2`, companyID, id); err != nil {
