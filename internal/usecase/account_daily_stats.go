@@ -147,12 +147,17 @@ func (u *AccountDailyStatsUsecase) GetAccountRatings(ctx context.Context, compan
 	return u.repo.GetAccountRatings(ctx, companyID, from, to)
 }
 
+// DefaultStatsStart counts the end date as one of the 30 calendar dates.
+func DefaultStatsStart(to time.Time) time.Time {
+	return to.AddDate(0, 0, 1-30)
+}
+
 func normalizeStatsDateRange(from, to time.Time) (time.Time, time.Time, error) {
 	if to.IsZero() {
 		to = time.Now().UTC()
 	}
 	if from.IsZero() {
-		from = to.AddDate(0, 0, -30)
+		from = DefaultStatsStart(to)
 	}
 	if from.After(to) {
 		return time.Time{}, time.Time{}, fmt.Errorf("%w: 'from' date must be before or equal to 'to' date", domain.ErrValidation)

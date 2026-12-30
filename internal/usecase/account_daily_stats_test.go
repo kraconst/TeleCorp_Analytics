@@ -298,7 +298,7 @@ func TestAccountDailyStatsUsecase_IndependentDateDefaults(t *testing.T) {
 		}
 	})
 
-	t.Run("only to provided preserves to and defaults from to 30 days before to", func(t *testing.T) {
+	t.Run("only to provided gives 30 dates including to", func(t *testing.T) {
 		customTo := time.Date(2026, 10, 15, 0, 0, 0, 0, time.UTC)
 		var capturedFrom, capturedTo time.Time
 		repo := &mockAccountDailyStatsRepo{
@@ -312,7 +312,7 @@ func TestAccountDailyStatsUsecase_IndependentDateDefaults(t *testing.T) {
 		if _, err := uc.GetByAccountAndDateRange(ctx, 1, 5, time.Time{}, customTo); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		wantFrom := customTo.AddDate(0, 0, -30)
+		wantFrom := time.Date(2026, 9, 16, 0, 0, 0, 0, time.UTC)
 		if !capturedFrom.Equal(wantFrom) || !capturedTo.Equal(customTo) {
 			t.Fatalf("expected [%v, %v], got [%v, %v]", wantFrom, customTo, capturedFrom, capturedTo)
 		}

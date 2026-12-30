@@ -632,6 +632,9 @@ func TestMetrics_ExpositionFormat(t *testing.T) {
 		"# HELP telecorp_ai_summary_queue_depth Задачи генерации саммари, ожидающие обработки.",
 		"# TYPE telecorp_ai_summary_queue_depth gauge",
 		"telecorp_ai_summary_queue_depth 0",
+		"# HELP telecorp_ai_summary_queue_depth_available Доступность измерения глубины очереди саммари.",
+		"# TYPE telecorp_ai_summary_queue_depth_available gauge",
+		"telecorp_ai_summary_queue_depth_available 1",
 		"# HELP telecorp_telegram_sync_runs_total Запуски плановой синхронизации Telegram по аккаунту.",
 		"# TYPE telecorp_telegram_sync_runs_total counter",
 		"# HELP telecorp_telegram_sync_last_success_timestamp_seconds Время последнего успешного запуска плановой синхронизации аккаунта (Unix time).",
@@ -658,6 +661,46 @@ func TestMetrics_UnknownRouteAndErrors(t *testing.T) {
 	} {
 		if !strings.Contains(body, line+"\n") {
 			t.Fatalf("metrics output is missing line %q:\n%s", line, body)
+		}
+	}
+}
+
+type metricsQueue struct {
+	usecase.SummaryQueueRepository
+	depth int
+	err   error
+}
+
+func (q *metricsQueue) SummaryQueueDepth(context.Context) (int, error) {
+	return q.depth, q.err
+}
+
+func TestMetrics_QueueDepthRecovery(t *testing.T) {
+	uc := usecase.NewChatSummaryUsecase(nil, nil, nil)
+	queue := &metricsQueue{}
+	uc.SetSummaryQueue(queue, 0)
+	e := newObsEnv(handler.New(nil, nil, nil, nil, nil, nil, nil, nil, uc, nil))
+	for _, tc := range []struct {
+		depth int
+		err   error
+	}{
+		{0, nil},
+		{7, errors.New("synthetic queue failure")},
+		{0, context.DeadlineExceeded},
+		{4, nil},
+	} {
+		queue.depth, queue.err = tc.depth, tc.err
+		body := metricsBody(t, e)
+		if tc.err != nil {
+			if strings.Contains(body, "telecorp_ai_summary_queue_depth ") ||
+				!strings.Contains(body, "telecorp_ai_summary_queue_depth_available 0\n") ||
+				strings.Contains(body, tc.err.Error()) ||
+				!strings.Contains(body, "# TYPE telecorp_http_requests_total counter") {
+				t.Fatalf("unavailable depth should be omitted without losing other metrics:\n%s", body)
+			}
+		} else if !strings.Contains(body, fmt.Sprintf("telecorp_ai_summary_queue_depth %d\n", tc.depth)) ||
+			!strings.Contains(body, "telecorp_ai_summary_queue_depth_available 1\n") {
+			t.Fatalf("expected available depth %d:\n%s", tc.depth, body)
 		}
 	}
 }

@@ -55,6 +55,8 @@ func (s *SearchStorage) ListPersonalChatIDs(ctx context.Context, companyID int64
 // not return them until the lease expires; concurrent claimers skip locked rows.
 // When more events are due than limit allows, new events (attempts = 0) are
 // picked before retries, then the earliest next_retry_at and the lowest id.
+// message_id is the stable queue key. Each lease gets a fresh BIGSERIAL id,
+// so late CompleteOutbox/FailOutbox calls cannot affect a newer lease.
 // A non-positive limit or lease is rejected with domain.ErrValidation. Events
 // are returned ordered by id. The call is internal and does not check claims.
 func (s *SearchStorage) ClaimOutboxBatch(ctx context.Context, limit int, lease time.Duration) ([]domain.SearchOutboxEvent, error) {
@@ -74,7 +76,7 @@ func (s *SearchStorage) ClaimOutboxBatch(ctx context.Context, limit int, lease t
 			FOR UPDATE SKIP LOCKED
 		), claimed AS (
 			UPDATE search_index_outbox AS o
-			SET next_retry_at = now() + $2::bigint * INTERVAL '1 microsecond'
+			SET id = DEFAULT, next_retry_at = now() + $2::bigint * INTERVAL '1 microsecond'
 			FROM picked
 			WHERE o.id = picked.id
 			RETURNING o.id, o.company_id, o.message_id, o.attempts
@@ -167,8 +169,9 @@ func outboxErrorText(reason string) string {
 // EnqueueCompanyMessages puts working messages of the company into the indexing
 // outbox. Only the company owner (or an internal caller without claims) may do
 // it. Already queued messages are reset to be retried immediately, so repeated
-// calls do not create duplicates. The number of inserted or reset events is
-// returned.
+// calls do not create duplicates. Adopt the insert's new id even on conflict
+// to invalidate any in-flight lease before the next claim. Returns the number
+// of inserted or reset events.
 func (s *SearchStorage) EnqueueCompanyMessages(ctx context.Context, companyID int64) (int64, error) {
 	if companyID <= 0 {
 		return 0, fmt.Errorf("%w: company id must be positive", domain.ErrValidation)
@@ -184,7 +187,7 @@ func (s *SearchStorage) EnqueueCompanyMessages(ctx context.Context, companyID in
 		JOIN accounts a ON a.id = c.account_id
 		WHERE a.company_id = $1 ` + excludePersonalChatSQL + `
 		ON CONFLICT (message_id) DO UPDATE
-		SET attempts = 0, next_retry_at = now(), last_error = NULL
+		SET id = EXCLUDED.id, attempts = 0, next_retry_at = now(), last_error = NULL
 	`
 	res, err := s.db.ExecContext(ctx, query, companyID)
 	if err != nil {

@@ -34,7 +34,7 @@
 - **Граничные случаи:**
   - База недоступна или не отвечает за 2 секунды: `/health` отвечает `503` с фиксированным телом, текст ошибки — только в лог.
   - Проверка не подключена (unit-тесты): `/health` отвечает `200` без поля `db`.
-  - AI отключён или очередь не создана: глубина очереди саммари равна `0`.
+  - Без очереди глубина равна `0`. Если AI отключён, сохранённые задания по-прежнему учитываются. При ошибке или таймауте чтения глубина не публикуется, доступность измерения равна `0`. Остальные метрики доступны с HTTP 200.
   - Синхронизация ещё не запускалась: счётчики запусков и время последнего успеха отсутствуют в выводе.
   - Запрос не сопоставлен ни с одним маршрутом: в логах и метриках `route="unknown"`.
   - Фоновые воркеры не остановились за 5 секунд: процесс завершается с ненулевым кодом.
@@ -124,6 +124,7 @@ Access-log: одна JSON-строка на запрос с `method`, `route`, `
 | `telecorp_http_request_duration_seconds` | summary (`_sum`, `_count`) | `method`, `route` | сумма и число замеров длительности |
 | `telecorp_http_errors_total` | counter | `status_class` (`4xx`, `5xx`) | ответы с ошибками |
 | `telecorp_ai_summary_queue_depth` | gauge | нет | задачи саммари, ожидающие обработки |
+| `telecorp_ai_summary_queue_depth_available` | gauge | нет | `1`, если глубина известна, иначе `0` |
 | `telecorp_telegram_sync_runs_total` | counter | `result` (`ok`, `error`) | запуски плановой синхронизации по аккаунту |
 | `telecorp_telegram_sync_last_success_timestamp_seconds` | gauge | `company_id`, `account_id` | Unix time последнего успешного запуска; отставание — `time() − значение` |
 
@@ -138,7 +139,7 @@ Access-log: одна JSON-строка на запрос с `method`, `route`, `
 | `handler.Handler` | поля `health`, `logger`, `metrics`; сигнатура `New` не меняется |
 | `handler.HealthChecker` | `func(ctx context.Context) error`; подключается через `SetHealthChecker` |
 | `handler.Metrics` | `NewMetrics`, `ObserveRequest`, `ObserveSyncRun`, `Render`; доступ из composition root через `Handler.Metrics()` |
-| `usecase.ChatSummaryUsecase` | read-only метод `QueueLen() int` |
+| `usecase.ChatSummaryUsecase` | read-only метод `QueueLenContext(ctx context.Context) int` возвращает глубину или `-1` при ошибке |
 | `cmd/app` | `newJSONLogger`, `healthCheckTimeout`, `pinger`, `healthChecker`, `waitWorkers`, `finishShutdown`, `errWorkersStuck`; `reportTelegramSync` получает регистр метрик; `config.Load` вместо `config.Must` |
 
 ### Инфраструктурные и CLI-контракты (3B)

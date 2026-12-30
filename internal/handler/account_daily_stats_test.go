@@ -111,34 +111,68 @@ func TestHandler_GetDashboard_WithUsecase(t *testing.T) {
 	}
 }
 
-func TestHandler_GetDashboard_InclusiveRange(t *testing.T) {
-	for _, tc := range []struct{ name, query, first, last string }{
-		{"default", "", "", ""},
-		{"to only", "?to=2026-03-01", "2026-01-31", "2026-03-01"},
-		{"explicit 31 dates", "?from=2026-01-01&to=2026-01-31", "2026-01-01", "2026-01-31"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var first, last time.Time
-			repo := &mockDailyStatsRepoForHandler{
-				getDashboardFunc: func(_ context.Context, _ int64, from, to time.Time) (*domain.DashboardStats, error) {
-					first, last = from, to
-					return &domain.DashboardStats{}, nil
-				},
-			}
-			r := setupStatsTestRouter(usecase.NewAccountDailyStatsUsecase(repo, nil))
-			w := httptest.NewRecorder()
-			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/analytics/dashboard"+tc.query, nil))
-			if w.Code != http.StatusOK || last.IsZero() {
-				t.Fatalf("expected dashboard query, status %d, last %v", w.Code, last)
-			}
-			if tc.query == "" {
-				if last.Sub(first) != 29*24*time.Hour {
-					t.Errorf("expected 30 inclusive dates, got %v through %v", first, last)
+func TestHandler_AnalyticsInclusiveRange(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	accounts := rbacAccountRepo{accounts: []domain.Account{
+		{ID: 1, CompanyID: 1, EmployeeID: 1, Status: domain.StatusActive},
+	}}
+	var first, last time.Time
+	repo := &mockDailyStatsRepoForHandler{
+		getDashboardFunc: func(_ context.Context, _ int64, from, to time.Time) (*domain.DashboardStats, error) {
+			first, last = from, to
+			return &domain.DashboardStats{}, nil
+		},
+		getAccountRatingsFunc: func(_ context.Context, _ int64, from, to time.Time) ([]domain.AccountRating, error) {
+			first, last = from, to
+			return []domain.AccountRating{}, nil
+		},
+		getByAccountAndDateRangeFunc: func(_ context.Context, _, _ int64, from, to time.Time) ([]domain.AccountDailyStats, error) {
+			first, last = from, to
+			return []domain.AccountDailyStats{}, nil
+		},
+	}
+	h := handler.New(usecase.NewAccountUsecase(accounts, nil), nil, nil, nil, nil,
+		usecase.NewAccountDailyStatsUsecase(repo, accounts), nil, nil, nil, nil)
+	r := h.InitRoutes()
+	for _, path := range []string{"/analytics/dashboard", "/analytics/accounts", "/accounts/1"} {
+		for _, tc := range []struct{ name, query, first, last string }{
+			{"default", "", "", ""},
+			{"from only", "?from=2020-01-01", "2020-01-01", ""},
+			{"to only", "?to=2026-03-01", "2026-01-31", "2026-03-01"},
+			{"leap year", "?to=2024-03-01", "2024-02-01", "2024-03-01"},
+			{"year boundary", "?to=2026-01-01", "2025-12-03", "2026-01-01"},
+			{"single date", "?from=2026-01-01&to=2026-01-01", "2026-01-01", "2026-01-01"},
+			{"explicit 31 dates", "?from=2026-01-01&to=2026-01-31", "2026-01-01", "2026-01-31"},
+		} {
+			t.Run(path+"/"+tc.name, func(t *testing.T) {
+				first, last = time.Time{}, time.Time{}
+				before := time.Now().UTC().Truncate(24 * time.Hour)
+				w := httptest.NewRecorder()
+				r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path+tc.query, nil))
+				after := time.Now().UTC().Truncate(24 * time.Hour)
+				if w.Code != http.StatusOK || first.IsZero() || last.IsZero() {
+					t.Fatalf("expected stats query, got status %d and range %v through %v", w.Code, first, last)
 				}
-			} else if first.Format(time.DateOnly) != tc.first || last.Format(time.DateOnly) != tc.last {
-				t.Errorf("got %v through %v, want %s through %s", first, last, tc.first, tc.last)
-			}
-		})
+				if first.Location() != time.UTC || last.Location() != time.UTC ||
+					first != first.Truncate(24*time.Hour) || last != last.Truncate(24*time.Hour) {
+					t.Fatalf("expected UTC midnight boundaries, got %v through %v", first, last)
+				}
+				if tc.last == "" {
+					if last != before && last != after {
+						t.Errorf("expected today's UTC date, got %v", last)
+					}
+				} else if last.Format(time.DateOnly) != tc.last {
+					t.Errorf("got end date %v, want %s", last, tc.last)
+				}
+				if tc.first == "" {
+					if last.Sub(first) != 29*24*time.Hour {
+						t.Errorf("expected 30 inclusive dates, got %v through %v", first, last)
+					}
+				} else if first.Format(time.DateOnly) != tc.first {
+					t.Errorf("got start date %v, want %s", first, tc.first)
+				}
+			})
+		}
 	}
 }
 

@@ -526,18 +526,24 @@ func (u *ChatSummaryUsecase) Enqueue(_ context.Context, companyID, chatID int64)
 }
 
 // QueueLen возвращает число задач, ожидающих обработки в очереди саммари.
-// При отключённом AI сохранённые задания остаются в очереди.
+// При ошибке чтения возвращает -1.
 func (u *ChatSummaryUsecase) QueueLen() int {
+	return u.QueueLenContext(context.Background())
+}
+
+// QueueLenContext возвращает глубину очереди или -1, если измерение недоступно.
+// При отключённом AI сохранённые задания остаются в очереди.
+func (u *ChatSummaryUsecase) QueueLenContext(ctx context.Context) int {
 	if u == nil {
 		return 0
 	}
 	if u.durable != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), summaryQueueTimeout)
+		ctx, cancel := context.WithTimeout(ctx, summaryQueueTimeout)
 		defer cancel()
 		depth, err := u.durable.SummaryQueueDepth(ctx)
 		if err != nil {
 			log.Printf("chat summary: queue depth unavailable: %v", err)
-			return 0
+			return -1
 		}
 		return depth
 	}

@@ -346,7 +346,7 @@ func counterFor[K comparable](metrics *sync.Map, key K) *atomic.Uint64 {
 
 // Render возвращает метрики в текстовом формате Prometheus. Семейства идут в фиксированном порядке,
 // серии — по возрастанию меток, поэтому вывод стабилен между вызовами. Глубина очереди саммари
-// передаётся параметром: сборщик не обращается к usecase.
+// передаётся параметром. Отрицательное значение означает ошибку измерения.
 func (m *Metrics) Render(queueDepth int) []byte {
 	if m == nil {
 		m = &Metrics{}
@@ -376,8 +376,14 @@ func (m *Metrics) Render(queueDepth int) []byte {
 		}
 	}
 
-	writeFamily(&buf, "telecorp_ai_summary_queue_depth", "gauge", "Задачи генерации саммари, ожидающие обработки.")
-	writeCounter(&buf, "telecorp_ai_summary_queue_depth", uint64(max(queueDepth, 0)))
+	available := "0"
+	if queueDepth >= 0 {
+		available = "1"
+		writeFamily(&buf, "telecorp_ai_summary_queue_depth", "gauge", "Задачи генерации саммари, ожидающие обработки.")
+		writeCounter(&buf, "telecorp_ai_summary_queue_depth", uint64(queueDepth))
+	}
+	writeFamily(&buf, "telecorp_ai_summary_queue_depth_available", "gauge", "Доступность измерения глубины очереди саммари.")
+	writeSample(&buf, "telecorp_ai_summary_queue_depth_available", available)
 
 	writeFamily(&buf, "telecorp_telegram_sync_runs_total", "counter", "Запуски плановой синхронизации Telegram по аккаунту.")
 	for _, result := range []string{"ok", "error"} {
@@ -400,7 +406,7 @@ func (m *Metrics) Render(queueDepth int) []byte {
 func (h *Handler) ServeMetrics(c *gin.Context) {
 	queueDepth := 0
 	if h.summaryUsecase != nil {
-		queueDepth = h.summaryUsecase.QueueLen()
+		queueDepth = h.summaryUsecase.QueueLenContext(c.Request.Context())
 	}
 	c.Data(http.StatusOK, metricsContentType, h.metrics.Render(queueDepth))
 }

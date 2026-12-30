@@ -7,6 +7,27 @@ import (
 	"github.com/kraconst/GO_server/internal/usecase"
 )
 
+type canceledDepthQueue struct {
+	usecase.SummaryQueueRepository
+}
+
+func (*canceledDepthQueue) SummaryQueueDepth(ctx context.Context) (int, error) {
+	return 0, ctx.Err()
+}
+
+func TestQueueLenContextCanceled(t *testing.T) {
+	uc := usecase.NewChatSummaryUsecase(nil, nil, nil)
+	uc.SetSummaryQueue(&canceledDepthQueue{}, 0)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := uc.QueueLenContext(ctx); got != -1 {
+		t.Fatalf("canceled queue depth = %d, want unavailable", got)
+	}
+	if got := uc.QueueLen(); got != 0 {
+		t.Fatalf("fresh queue depth = %d, want empty", got)
+	}
+}
+
 func TestChatSummaryUsecase_QueueLen(t *testing.T) {
 	t.Run("counts jobs waiting in the queue", func(t *testing.T) {
 		uc := newGenEnv().uc(50)

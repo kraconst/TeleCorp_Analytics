@@ -179,7 +179,7 @@ func TestSearchStorageQueriesWithMockDriver(t *testing.T) {
 		for _, fragment := range []string{
 			"insert into search_index_outbox (company_id, message_id) select a.company_id, m.id",
 			"where a.company_id = $1",
-			"on conflict (message_id) do update set attempts = 0, next_retry_at = now(), last_error = null",
+			"on conflict (message_id) do update set id = excluded.id, attempts = 0, next_retry_at = now(), last_error = null",
 		} {
 			if !strings.Contains(clean, fragment) {
 				t.Errorf("query is missing %q: %s", fragment, clean)
@@ -205,7 +205,7 @@ func TestSearchStorageQueriesWithMockDriver(t *testing.T) {
 			t.Fatalf("claim: %+v, %v", events, err)
 		}
 		clean := normalizeSearchQuery(query)
-		for _, fragment := range []string{"where next_retry_at <= now()", "order by (attempts > 0), next_retry_at, id limit $1 for update skip locked", "set next_retry_at = now() + $2::bigint * interval '1 microsecond'"} {
+		for _, fragment := range []string{"where next_retry_at <= now()", "order by (attempts > 0), next_retry_at, id limit $1 for update skip locked", "set id = default, next_retry_at = now() + $2::bigint * interval '1 microsecond'"} {
 			if !strings.Contains(clean, fragment) {
 				t.Errorf("query is missing %q: %s", fragment, clean)
 			}
@@ -587,7 +587,7 @@ func TestSearchOutboxPostgres(t *testing.T) {
 			t.Fatalf("repeated reindex duplicated events: %+v", again)
 		}
 		for i, row := range again {
-			if row.ID != rows[i].ID || row.Attempts != 0 || row.LastError != nil || row.DueIn > 0 {
+			if row.MessageID != rows[i].MessageID || row.ID == rows[i].ID || row.Attempts != 0 || row.LastError != nil || row.DueIn > 0 {
 				t.Fatalf("repeated reindex did not reset the event: %+v", row)
 			}
 		}
@@ -651,6 +651,19 @@ func TestSearchOutboxPostgres(t *testing.T) {
 		expired, err := repo.ClaimOutboxBatch(ctx, 10, time.Minute)
 		if err != nil || len(expired) != 4 {
 			t.Fatalf("expired leases must be claimable again: %+v, %v", expired, err)
+		}
+		// An expired worker may finish after another worker has claimed its batch.
+		if err := repo.CompleteOutbox(ctx, []int64{first[0].ID}); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.FailOutbox(ctx, []int64{first[1].ID}, "stale failure"); err != nil {
+			t.Fatal(err)
+		}
+		for _, event := range expired {
+			row := rowByID(t, event.ID)
+			if row.Attempts != 0 || row.LastError != nil || row.DueIn < 50 {
+				t.Fatalf("expired worker changed a renewed lease: %+v", row)
+			}
 		}
 		claimed = expired
 	})

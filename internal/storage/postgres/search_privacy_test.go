@@ -109,4 +109,25 @@ func TestSearchPersonalChatLifecyclePostgres(t *testing.T) {
 	if n, err := f.repo.EnqueueCompanyMessages(f.owner, searchCompanyA); err != nil || n != 5 {
 		t.Fatalf("reindex after correction = %d, %v", n, err)
 	}
+	// The original worker skipped personal messages and failed the working
+	// one. Its late acknowledgements must not touch the owner's new request.
+	for _, ev := range events {
+		if ev.MessageID == f.b1 {
+			err = f.repo.FailOutbox(f.ctx, []int64{ev.ID}, "stale failure")
+		} else {
+			err = f.repo.CompleteOutbox(f.ctx, []int64{ev.ID})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	fresh, err := f.repo.ClaimOutboxBatch(f.ctx, 10, time.Minute)
+	if err != nil || len(fresh) != 5 {
+		t.Fatalf("reindex lost or delayed messages after late acknowledgement: %+v, %v", fresh, err)
+	}
+	for _, ev := range fresh {
+		if ev.Attempts != 0 {
+			t.Fatalf("new event inherited an old failure: %+v", ev)
+		}
+	}
 }
